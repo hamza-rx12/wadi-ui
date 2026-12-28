@@ -14,7 +14,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use compositor::EVERYTHING;
-use compositor::keymap::{DOWN, END, ENTER, ESCAPE, HOME, LEFT, RIGHT, SPACE, TAB, UP};
+use compositor::keymap::{CTRL_MASK, DOWN, END, ENTER, ESCAPE, HOME, LEFT, RIGHT, SPACE, TAB, UP};
 use session::{Session, options};
 use wadi_ui::{
     Align, BoxStyle, Color, ElementId, Insets, Look, Menu, PopupOptions, Role, Tree, TreeError,
@@ -246,6 +246,33 @@ fn a_key_that_is_held_chooses_nothing() {
     assert_eq!(desk.chosen(), ["copy"]);
 }
 
+/// Without a press, the menu does not take the keyboard. So a key goes on in the next menu.
+#[test]
+fn a_key_that_is_held_opens_only_one_menu() {
+    let mut desk = Desk::new();
+    let options = PopupOptions::beside(desk.button);
+    let entries = menu(&desk.chosen);
+    let look = Look::default();
+    look.open_menu(&desk.window, options, entries).unwrap();
+    desk.session.settle();
+    let menu = desk.open()[0];
+    assert!(!desk.session.compositor.desk.surfaces[menu].has_grab);
+    // With a modifier, a key means something else.
+    desk.session.compositor.desk.modifiers(CTRL_MASK, 0);
+    desk.press(DOWN);
+    assert_eq!(desk.highlighted(menu), None);
+    desk.session.compositor.desk.modifiers(0, 0);
+    desk.press(DOWN);
+    desk.press(DOWN);
+    assert_eq!(desk.highlighted(menu), Some(SIZES));
+    desk.session.compositor.desk.key(ENTER, true);
+    desk.session.settle();
+    desk.wait(700);
+    desk.session.compositor.desk.key(ENTER, false);
+    desk.session.settle();
+    assert_eq!((desk.open().len(), desk.chosen()), (2, vec![]));
+}
+
 #[test]
 fn submenus_open_and_close_with_the_keyboard() {
     let mut desk = Desk::new();
@@ -313,7 +340,14 @@ fn a_submenu_waits_for_the_pointer_to_rest() {
     assert_eq!(desk.highlighted(menu), Some(SIZES));
     desk.wait(300);
     assert_eq!(desk.open(), [sizes, menu]);
-    // And beside of both.
+    // And beside of all entries.
+    desk.point_at_entry(menu, SIZES);
+    desk.session.compositor.desk.point_away(menu);
+    desk.session.settle();
+    desk.wait(300);
+    assert_eq!(desk.open(), [sizes, menu]);
+    assert_eq!(desk.highlighted(menu), Some(SIZES));
+    desk.point_at_entry(sizes, SMALL);
     desk.session.compositor.desk.point_away(sizes);
     desk.session.settle();
     desk.wait(300);
@@ -337,6 +371,16 @@ fn a_submenu_waits_for_the_pointer_to_rest() {
     desk.click();
     assert_eq!(desk.chosen(), ["small"]);
     desk.is_at_rest();
+
+    // Somebody goes on with the keyboard before the submenu opens.
+    desk.open_by_pointer();
+    let menu = desk.open()[0];
+    desk.point_at_entry(menu, SIZES);
+    desk.press(DOWN);
+    desk.wait(300);
+    assert_eq!(desk.open(), [menu]);
+    assert_eq!(desk.highlighted(menu), Some(NOTHING));
+    desk.press(ESCAPE);
 
     // A menu can close while a timer runs.
     desk.open_by_pointer();
@@ -388,6 +432,9 @@ fn what_was_chosen_can_do_everything() {
     desk.session.settle();
     for _ in 0..2 {
         let menu = desk.open()[0];
+        // It is a menu, whatever the options say.
+        let input = &desk.session.compositor.desk.surfaces[menu].input;
+        assert_ne!(input.as_deref(), Some(&[][..]));
         desk.point_at_entry(menu, 4);
         desk.click();
     }
@@ -408,6 +455,7 @@ fn a_look_that_is_not_possible_leaves_nothing() {
     let menu = menu(&desk.chosen);
     let result = look.open_menu(&desk.window, options, menu);
     assert!(result.is_err(), "{result:?}");
+    desk.session.settle();
     assert_eq!(Rc::strong_count(&desk.chosen), 2);
     desk.is_at_rest();
 }
@@ -487,6 +535,36 @@ fn a_tooltip_waits_and_goes_away() {
     assert_eq!(desk.open(), [menu]);
     desk.press(ESCAPE);
     desk.is_at_rest();
+}
+
+#[test]
+fn a_key_for_the_button_hides_its_tooltip() {
+    let mut desk = with_tooltip();
+    desk.press(TAB);
+    desk.point_at(0, 20.0, 20.0);
+    desk.wait(600);
+    assert_eq!(desk.open().len(), 1);
+    desk.press(LEFT);
+    desk.is_at_rest();
+}
+
+/// Such as one for a right click, after somebody used the keyboard.
+#[test]
+fn a_menu_under_the_pointer_starts_without_a_highlight() {
+    let mut desk = Desk::new();
+    desk.press(TAB);
+    let options = PopupOptions {
+        point: Some((5.0, 5.0)),
+        ..PopupOptions::beside(desk.button)
+    };
+    let entries = menu(&desk.chosen);
+    let look = Look::default();
+    look.open_menu(&desk.window, options, entries).unwrap();
+    desk.session.settle();
+    let menu = desk.open()[0];
+    assert_eq!(desk.highlighted(menu), None);
+    desk.point_at_entry(menu, COPY);
+    assert_eq!(desk.highlighted(menu), Some(COPY));
 }
 
 #[test]

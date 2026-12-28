@@ -665,6 +665,7 @@ const DESK: Screen = Screen {
     pixels: (2560, 1600),
     size: (1600, 1000),
     at: (0, 0),
+    is_turned: false,
 };
 
 #[test]
@@ -709,9 +710,24 @@ fn an_application_sees_the_monitors() {
         pixels: (1920, 1080),
         size: (1920, 1080),
         at: (1600, 0),
+        is_turned: false,
     });
     session.settle();
     assert_eq!(text(), "DP-1, HDMI-A-1");
+
+    // The sizes are whole numbers, so 768 / 614 is not quite the scale.
+    session.compositor.plug_monitor(Screen {
+        name: "eDP-1",
+        pixels: (1366, 768),
+        size: (614, 1093),
+        at: (3520, 0),
+        is_turned: true,
+    });
+    session.settle();
+    let turned = monitors.get()[2].clone();
+    assert_eq!((turned.size, turned.scale), ((614, 1093), 1.25));
+    session.compositor.unplug_monitor(2);
+    session.settle();
 
     let projector = monitors.get()[1].id;
     window.set_fullscreen_on(projector);

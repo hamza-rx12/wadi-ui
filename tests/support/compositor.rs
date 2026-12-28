@@ -155,6 +155,8 @@ pub struct Screen {
     pub pixels: (i32, i32),
     pub size: (i32, i32),
     pub at: (i32, i32),
+    /// It stands on its side.
+    pub is_turned: bool,
 }
 
 /// A surface.
@@ -401,7 +403,11 @@ impl Desk {
     }
 
     /// Checks what a new popup, or one that moves, asks for.
-    fn check_rules(&mut self, rules: &Rules, parent: Option<&WlSurface>) {
+    fn check_rules(&mut self, rules: &Rules, parent: Option<&WlSurface>, version: u32) {
+        if version >= 3 && !rules.is_reactive {
+            let why = "a popup that stays where it is when its window moves";
+            self.mistakes.push(why.to_owned());
+        }
         let (width, height) = rules.size;
         let [x, y, w, h] = rules.beside;
         if width < 1 || height < 1 || w < 1 || h < 1 {
@@ -796,7 +802,11 @@ impl GlobalDispatch<WlOutput, Screen> for Desk {
     ) {
         let output = init.init(resource, screen.clone());
         let (width, height) = screen.pixels;
-        let (none, normal) = (Subpixel::Unknown, Transform::Normal);
+        let none = Subpixel::Unknown;
+        let turn = match screen.is_turned {
+            true => Transform::_90,
+            false => Transform::Normal,
+        };
         let (x, y) = screen.at;
         output.geometry(
             x,
@@ -806,7 +816,7 @@ impl GlobalDispatch<WlOutput, Screen> for Desk {
             none,
             "Maker".to_owned(),
             "Model".to_owned(),
-            normal,
+            turn,
         );
         output.mode(Mode::Current, width, height, 60_000);
         output.scale((f64::from(width) / f64::from(screen.size.0)).ceil() as i32);
@@ -995,7 +1005,7 @@ serve! {
             let popup = init.init(id, wl.clone());
             let rules = positioner.data::<Asked>().unwrap().lock().unwrap().clone();
             let parent = parent.map(|parent| parent.data::<WlSurface>().unwrap().clone());
-            desk.check_rules(&rules, parent.as_ref());
+            desk.check_rules(&rules, parent.as_ref(), popup.version());
             let sheet = desk.sheet(wl);
             sheet.popup = Some(popup);
             sheet.parent = parent;
@@ -1067,7 +1077,7 @@ serve! {
         xdg_popup::Request::Reposition { positioner, token } => {
             let rules = positioner.data::<Asked>().unwrap().lock().unwrap().clone();
             let parent = desk.sheet(wl).parent.clone();
-            desk.check_rules(&rules, parent.as_ref());
+            desk.check_rules(&rules, parent.as_ref(), own.version());
             let sheet = desk.sheet(wl);
             sheet.rules = rules;
             sheet.moves += 1;
