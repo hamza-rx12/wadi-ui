@@ -139,13 +139,20 @@ tables of Unicode.
 - Emoji that are stored as pictures are decoded for every frame, about 33 us each. Partial
   drawing (U04) hides most of it. A cache can come with images (U07).
 - A changed text always runs layout, also if the label keeps its size.
-- A long text with a line limit is still shaped completely.
+- A long text with a line limit is still shaped completely. 10,000 letters take 2 ms, and 1 ms
+  more for each new width.
+- A tab is shown as a single space. Tab stops can come with text fields (U11).
+- Labels of different sizes cannot stand on one common line. `Align` has no value for it.
 - Thai and similar scripts wrap in the middle of words. The dictionaries of `parley` for them
   would add 3 MB to every program.
 - All paragraphs of a label have the alignment and direction of the first one.
 - In debug builds, `icu_provider` prints a warning when Chinese or Japanese text is shaped.
   This repository turns it off in `Cargo.toml`. Applications have to do the same.
 - A font made on purpose to use much memory or time is not stopped.
+- Overwriting a font file in place can end the program, because the file is mapped. It happened
+  in a test in which the new file was smaller. A copy would be safe, but the Chinese font alone
+  has 19 MB. Decide before the first program that runs for days.
+- Fonts that are installed while the program runs are not noticed.
 - Frames do not say what changed or when to wake up. Nothing needs it before U04 and U09.
 - No minimum and maximum size, percentages, wrapping of boxes, or corners that differ.
   They come with their first user.
