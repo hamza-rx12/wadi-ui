@@ -7,12 +7,19 @@
 
 use std::collections::BTreeSet;
 use std::fs::File;
+use std::io::Write;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+pub use wayland_protocols::wp::cursor_shape::v1::server::wp_cursor_shape_device_v1::Shape;
+use wayland_protocols::wp::cursor_shape::v1::server::{
+    wp_cursor_shape_device_v1::{self, WpCursorShapeDeviceV1},
+    wp_cursor_shape_manager_v1::{self, WpCursorShapeManagerV1},
+};
 use wayland_protocols::wp::fractional_scale::v1::server::{
     wp_fractional_scale_manager_v1::{self, WpFractionalScaleManagerV1},
     wp_fractional_scale_v1::{self, WpFractionalScaleV1},
@@ -28,11 +35,15 @@ use wayland_protocols::xdg::shell::server::{
     xdg_toplevel::{self, XdgToplevel},
     xdg_wm_base::{self, XdgWmBase},
 };
+pub use wayland_server::protocol::wl_seat::Capability;
 use wayland_server::protocol::{
     wl_buffer::{self, WlBuffer},
     wl_callback::{self, WlCallback},
     wl_compositor::{self, WlCompositor},
+    wl_keyboard::{self, KeyState, KeymapFormat, WlKeyboard},
+    wl_pointer::{self, ButtonState, WlPointer},
     wl_region::{self, WlRegion},
+    wl_seat::{self, WlSeat},
     wl_shm::{self, WlShm},
     wl_shm_pool::{self, WlShmPool},
     wl_surface::{self, WlSurface},
@@ -41,6 +52,9 @@ use wayland_server::{
     Client, DataInit, Dispatch, Display, DisplayHandle, GlobalDispatch, New, Resource, WEnum,
 };
 
+#[path = "keymap.rs"]
+pub mod keymap;
+
 /// What the compositor offers.
 #[derive(Clone, Copy, Debug)]
 pub struct Offer {
@@ -48,6 +62,10 @@ pub struct Offer {
     pub shm: bool,
     pub windows: bool,
     pub fractional: bool,
+    /// Somebody with a pointer and a keyboard.
+    pub seat: bool,
+    /// The compositor knows the shapes of pointers by name.
+    pub shapes: bool,
 }
 
 pub const EVERYTHING: Offer = Offer {
@@ -55,6 +73,8 @@ pub const EVERYTHING: Offer = Offer {
     shm: true,
     windows: true,
     fractional: true,
+    seat: true,
+    shapes: true,
 };
 
 pub struct Compositor {
@@ -65,7 +85,10 @@ pub struct Compositor {
 
 /// What can be seen, and how the compositor behaves.
 pub struct Desk {
+    /// Everything with a role, in the order in which it got it.
     pub surfaces: Vec<Sheet>,
+    /// The rest, such as the pictures of pointers.
+    others: Vec<Sheet>,
     /// Nobody can see a window, so none has to draw.
     pub is_hidden: bool,
     /// So many buffers stay in use after they were replaced. 0 gives them back at once.
@@ -77,6 +100,13 @@ pub struct Desk {
     /// The number of requests of clients.
     pub requests: usize,
     serial: u32,
+    seats: Vec<WlSeat>,
+    pub pointers: Vec<WlPointer>,
+    pub keyboards: Vec<WlKeyboard>,
+    /// The shapes that windows chose for the pointer.
+    pub cursors: Vec<Shape>,
+    /// The number of the last `enter`, which a shape has to name.
+    entered: u32,
 }
 
 /// A surface.
@@ -140,16 +170,28 @@ impl Compositor {
             handle.create_global::<Desk, WpFractionalScaleManagerV1, ()>(1, ());
             handle.create_global::<Desk, WpViewporter, ()>(1, ());
         }
+        if offer.seat {
+            handle.create_global::<Desk, WlSeat, ()>(8, ());
+        }
+        if offer.shapes {
+            handle.create_global::<Desk, WpCursorShapeManagerV1, ()>(1, ());
+        }
         let (ours, theirs) = UnixStream::pair().unwrap();
         let client = handle.insert_client(ours, Arc::new(())).unwrap();
         let desk = Desk {
             surfaces: Vec::new(),
+            others: Vec::new(),
             is_hidden: false,
             keeps: 0,
             mistakes: Vec::new(),
             pools: 0,
             requests: 0,
             serial: 0,
+            seats: Vec::new(),
+            pointers: Vec::new(),
+            keyboards: Vec::new(),
+            cursors: Vec::new(),
+            entered: 0,
         };
         let compositor = Self {
             display,
@@ -199,7 +241,7 @@ impl Compositor {
 
 impl Desk {
     fn sheet(&mut self, wl: &WlSurface) -> &mut Sheet {
-        let mut sheets = self.surfaces.iter_mut();
+        let mut sheets = self.surfaces.iter_mut().chain(&mut self.others);
         sheets.find(|sheet| sheet.wl == *wl).unwrap()
     }
 
@@ -240,6 +282,83 @@ impl Desk {
         }
     }
 
+    /// Says which devices there are.
+    pub fn plug(&mut self, devices: Capability) {
+        for seat in &self.seats {
+            seat.capabilities(devices);
+        }
+    }
+
+    fn serial(&mut self) -> u32 {
+        self.serial += 1;
+        self.serial
+    }
+
+    pub fn pointer(&self) -> &WlPointer {
+        self.pointers.last().unwrap()
+    }
+
+    pub fn keyboard(&self) -> &WlKeyboard {
+        self.keyboards.last().unwrap()
+    }
+
+    /// Moves the pointer onto a surface.
+    pub fn point_at(&mut self, index: usize, x: f64, y: f64) {
+        self.entered = self.serial();
+        let wl = &self.surfaces[index].wl;
+        self.pointer().enter(self.entered, wl, x, y);
+        self.pointer().frame();
+    }
+
+    pub fn point_away(&mut self, index: usize) {
+        let serial = self.serial();
+        self.pointer().leave(serial, &self.surfaces[index].wl);
+        self.pointer().frame();
+    }
+
+    pub fn move_to(&self, x: f64, y: f64) {
+        self.pointer().motion(0, x, y);
+        self.pointer().frame();
+    }
+
+    pub fn button(&mut self, is_down: bool) {
+        let serial = self.serial();
+        let state = match is_down {
+            true => ButtonState::Pressed,
+            false => ButtonState::Released,
+        };
+        self.pointer().button(serial, 0, 0x110, state);
+        self.pointer().frame();
+    }
+
+    /// Gives the keyboard to a surface. Some keys can be held already.
+    pub fn type_into(&mut self, index: usize, held: &[u32]) {
+        let serial = self.serial();
+        let held = held.iter().flat_map(|key| key.to_ne_bytes()).collect();
+        let wl = &self.surfaces[index].wl;
+        self.keyboard().enter(serial, wl, held);
+        self.modifiers(0, 0);
+    }
+
+    pub fn type_elsewhere(&mut self, index: usize) {
+        let serial = self.serial();
+        self.keyboard().leave(serial, &self.surfaces[index].wl);
+    }
+
+    pub fn key(&mut self, key: u32, is_down: bool) {
+        let serial = self.serial();
+        let state = match is_down {
+            true => KeyState::Pressed,
+            false => KeyState::Released,
+        };
+        self.keyboard().key(serial, 0, key, state);
+    }
+
+    pub fn modifiers(&mut self, held: u32, layout: u32) {
+        let serial = self.serial();
+        self.keyboard().modifiers(serial, held, 0, 0, layout);
+    }
+
     /// Gives back the buffers of a surface, except for the newest `keeps`.
     pub fn release(&mut self, index: usize, keeps: usize) {
         let sheet = &mut self.surfaces[index];
@@ -263,7 +382,9 @@ impl Desk {
     fn commit(&mut self, wl: &WlSurface) {
         let (keeps, is_hidden) = (self.keeps, self.is_hidden);
         let index = self.surfaces.iter().position(|sheet| sheet.wl == *wl);
-        let index = index.unwrap();
+        let Some(index) = index else {
+            return;
+        };
         let sheet = &mut self.surfaces[index];
         sheet.commits += 1;
         let next = std::mem::take(&mut sheet.next);
@@ -317,6 +438,19 @@ impl Desk {
         self.mistakes.extend(mistakes);
         self.release(index, keeps);
     }
+}
+
+/// A file without a name.
+fn memory() -> OwnedFd {
+    let directory = std::env::temp_dir();
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let number = COUNT.fetch_add(1, Ordering::Relaxed);
+    let path = directory.join(format!("wadi-ui-keymap-{}-{number}", std::process::id()));
+    let mut options = File::options();
+    let file = options.read(true).write(true).create_new(true).open(&path);
+    let file = file.unwrap();
+    std::fs::remove_file(path).unwrap();
+    file.into()
 }
 
 /// What a buffer consists of.
@@ -382,6 +516,22 @@ offer! {
     XdgWmBase: |_new| {};
     WpFractionalScaleManagerV1: |_new| {};
     WpViewporter: |_new| {};
+    WpCursorShapeManagerV1: |_new| {};
+}
+
+impl GlobalDispatch<WlSeat, ()> for Desk {
+    fn bind(
+        desk: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<WlSeat>,
+        (): &(),
+        init: &mut DataInit<'_, Self>,
+    ) {
+        let seat = init.init(resource, ());
+        seat.capabilities(Capability::Pointer | Capability::Keyboard);
+        desk.seats.push(seat);
+    }
 }
 
 /// Whether a region covers everything.
@@ -391,7 +541,7 @@ serve! {
     WlCompositor, (), wl_compositor::Request: |desk, _own, what, _with, init| match what {
         wl_compositor::Request::CreateSurface { id } => {
             let wl = init.init(id, ());
-            desk.surfaces.push(Sheet {
+            desk.others.push(Sheet {
                 wl,
                 xdg: None,
                 toplevel: None,
@@ -454,6 +604,47 @@ serve! {
         }
         _ => {}
     };
+    WlSeat, (), wl_seat::Request: |desk, _own, what, _with, init| match what {
+        wl_seat::Request::GetPointer { id } => {
+            let pointer = init.init(id, ());
+            desk.pointers.push(pointer);
+        }
+        wl_seat::Request::GetKeyboard { id } => {
+            let keyboard = init.init(id, ());
+            let mut file = File::from(memory());
+            // The end of the file is where others stopped to write. It has a zero at its end.
+            file.write_all(keymap::KEYMAP.as_bytes()).unwrap();
+            file.write_all(&[0]).unwrap();
+            let size = keymap::KEYMAP.len() as u32 + 1;
+            keyboard.keymap(KeymapFormat::XkbV1, file.as_fd(), size);
+            keyboard.repeat_info(50, 100);
+            desk.keyboards.push(keyboard);
+        }
+        _ => {}
+    };
+    WlPointer, (), wl_pointer::Request: |desk, own, what, _with, _init| match what {
+        wl_pointer::Request::Release => desk.pointers.retain(|pointer| pointer != own),
+        wl_pointer::Request::SetCursor { .. } => desk.cursors.push(Shape::Default),
+        _ => {}
+    };
+    WlKeyboard, (), wl_keyboard::Request: |desk, own, what, _with, _init| {
+        if let wl_keyboard::Request::Release = what {
+            desk.keyboards.retain(|keyboard| keyboard != own);
+        }
+    };
+    WpCursorShapeManagerV1, (), wp_cursor_shape_manager_v1::Request: |_desk, _own, what, _with, init| {
+        if let wp_cursor_shape_manager_v1::Request::GetPointer { cursor_shape_device, .. } = what {
+            init.init(cursor_shape_device, ());
+        }
+    };
+    WpCursorShapeDeviceV1, (), wp_cursor_shape_device_v1::Request: |desk, _own, what, _with, _init| {
+        if let wp_cursor_shape_device_v1::Request::SetShape { serial, shape } = what {
+            if serial != desk.entered {
+                desk.mistakes.push("chose a shape for an earlier visit of the pointer".to_owned());
+            }
+            desk.cursors.push(shape.into_result().unwrap());
+        }
+    };
     WlCallback, (), wl_callback::Request: |_desk, _own, _what, _with, _init| {};
     WlShm, (), wl_shm::Request: |desk, _own, what, _with, init| {
         if let wl_shm::Request::CreatePool { id, fd, .. } = what {
@@ -474,7 +665,10 @@ serve! {
     XdgWmBase, (), xdg_wm_base::Request: |desk, _own, what, _with, init| match what {
         xdg_wm_base::Request::GetXdgSurface { id, surface } => {
             let xdg = init.init(id, surface.clone());
-            desk.sheet(&surface).xdg = Some(xdg);
+            let at = desk.others.iter().position(|sheet| sheet.wl == surface).unwrap();
+            let mut sheet = desk.others.remove(at);
+            sheet.xdg = Some(xdg);
+            desk.surfaces.push(sheet);
         }
         xdg_wm_base::Request::CreatePositioner { id } => {
             init.init(id, ());

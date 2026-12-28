@@ -7,6 +7,7 @@ use std::os::fd::BorrowedFd;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
+use std::time::Instant;
 
 use smithay_client_toolkit::compositor::{
     CompositorHandler, CompositorState, Surface as OwnedSurface,
@@ -14,13 +15,14 @@ use smithay_client_toolkit::compositor::{
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
+use smithay_client_toolkit::seat::SeatState;
 use smithay_client_toolkit::shell::xdg::XdgShell;
 use smithay_client_toolkit::shell::xdg::window::{
     Window, WindowConfigure, WindowDecorations, WindowHandler,
 };
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
-use wadi_ui_core::{Areas, Frame, Viewport};
+use wadi_ui_core::{Areas, Cursor, Frame, Input, Viewport};
 use wayland_client::backend::{ReadEventsGuard, WaylandError as Failure};
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::wl_output::{Transform, WlOutput};
@@ -34,6 +36,7 @@ use wayland_protocols::wp::viewporter::client::wp_viewporter::{self, WpViewporte
 
 use crate::error::lost;
 use crate::role::sendable;
+use crate::seat::Seats;
 use crate::surface::{Role, Scaled, Scaling, Surface};
 use crate::{RoleEvent, SurfaceRole, WaylandError, WindowOptions};
 
@@ -42,8 +45,10 @@ use crate::{RoleEvent, SurfaceRole, WaylandError, WindowOptions};
 pub struct SurfaceId(u64);
 
 /// Something that the application has to know.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
+    /// Somebody did something with the pointer or the keyboard on a surface.
+    Input(SurfaceId, Input),
     /// Somebody wants to close the window. It stays open until [`Wayland::close`].
     CloseRequested(SurfaceId),
     /// The compositor does not show the surface any more.
@@ -57,7 +62,6 @@ pub struct Wayland {
     connection: Connection,
     queue: EventQueue<State>,
     state: State,
-    compositor: CompositorState,
     shell: Option<XdgShell>,
     /// What a scale like 1.6 needs. Without it, scales are whole numbers.
     scaling: Option<(WpFractionalScaleManagerV1, WpViewporter)>,
@@ -68,9 +72,10 @@ pub struct Wayland {
 pub(crate) struct State {
     registry: RegistryState,
     outputs: OutputState,
-    shm: Shm,
+    pub(crate) shm: Shm,
+    pub(crate) seats: Seats,
     surfaces: BTreeMap<SurfaceId, Surface>,
-    events: Vec<Event>,
+    pub(crate) events: Vec<Event>,
 }
 
 impl std::fmt::Debug for Wayland {
@@ -110,6 +115,7 @@ impl Wayland {
             registry: RegistryState::new(&globals),
             outputs: OutputState::new(&globals, &handle),
             shm,
+            seats: Seats::new(SeatState::new(&globals, &handle), compositor),
             surfaces: BTreeMap::new(),
             events: Vec::new(),
         };
@@ -119,7 +125,6 @@ impl Wayland {
             connection,
             queue,
             state,
-            compositor,
             next: 0,
         })
     }
@@ -130,7 +135,7 @@ impl Wayland {
             return Err(WaylandError::Missing("windows (xdg_wm_base)".to_owned()));
         };
         let handle = self.queue.handle();
-        let wl = self.compositor.create_surface(&handle);
+        let wl = self.state.seats.compositor.create_surface(&handle);
         let window = shell.create_window(wl, WindowDecorations::RequestServer, &handle);
         window.set_title(sendable(&options.title));
         window.set_app_id(sendable(&options.app_id));
@@ -156,7 +161,8 @@ impl Wayland {
         mut role: Box<dyn SurfaceRole>,
         size: (u32, u32),
     ) -> Result<SurfaceId, WaylandError> {
-        let wl = self.compositor.create_surface(&self.queue.handle());
+        let compositor = &self.state.seats.compositor;
+        let wl = compositor.create_surface(&self.queue.handle());
         let surface = OwnedSurface::from(wl.clone());
         role.attach(&self.connection, &wl)
             .map_err(|why| WaylandError::Role(why.to_string()))?;
@@ -184,6 +190,7 @@ impl Wayland {
 
     /// Closes a surface. The compositor removes it at once.
     pub fn close(&mut self, id: SurfaceId) {
+        self.state.seats.forget(id);
         self.state.surfaces.remove(&id);
         // If this was the last one, nobody may use the connection again. A failure shows up
         // the next time that somebody does.
@@ -242,7 +249,8 @@ impl Wayland {
         let Some(surface) = self.state.surfaces.get_mut(&id) else {
             return Ok(());
         };
-        surface.draw(frame, &self.state.shm, &self.compositor, &handle, paint)
+        let compositor = &self.state.seats.compositor;
+        surface.draw(frame, &self.state.shm, compositor, &handle, paint)
     }
 
     /// Says that there is nothing to draw. The compositor may still wait for an answer.
@@ -267,10 +275,23 @@ impl Wayland {
         }
     }
 
+    /// Chooses the shape of the pointer while it is over a surface.
+    pub fn set_cursor(&mut self, id: SurfaceId, cursor: Cursor) {
+        self.state.seats.set_cursor(&self.connection, id, cursor);
+    }
+
+    /// When a key that is held counts as pressed again. Call [`Wayland::dispatch`] then.
+    pub fn next_repeat(&self) -> Option<Instant> {
+        self.state.seats.next_repeat()
+    }
+
     /// Handles everything that has arrived. Never waits.
     pub fn dispatch(&mut self) -> Result<Vec<Event>, WaylandError> {
         self.handle()?;
-        Ok(std::mem::take(&mut self.state.events))
+        let mut events = std::mem::take(&mut self.state.events);
+        // After the rest, because the key may have gone up.
+        events.extend(self.state.seats.repeat(Instant::now()));
+        Ok(events)
     }
 
     /// Handles what was read, in our queue and in those of roles from outside. Returns whether
@@ -403,6 +424,12 @@ fn is_window(surface: &Surface, window: &Window) -> bool {
 }
 
 impl State {
+    pub(crate) fn id(&self, wl: &WlSurface) -> Option<SurfaceId> {
+        let mut all = self.surfaces.iter();
+        all.find(|(_, surface)| surface.wl() == wl)
+            .map(|(id, _)| *id)
+    }
+
     fn find(&mut self, is_it: impl Fn(&Surface) -> bool) -> Option<(SurfaceId, &mut Surface)> {
         let mut all = self.surfaces.iter_mut();
         all.find(|(_, surface)| is_it(surface))
@@ -477,7 +504,7 @@ impl ProvidesRegistryState for State {
         &mut self.registry
     }
 
-    registry_handlers![OutputState];
+    registry_handlers![OutputState, SeatState];
 }
 
 /// For objects that never say anything.

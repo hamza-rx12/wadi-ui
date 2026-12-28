@@ -10,6 +10,7 @@ wadi-ui-core.workspace = true
 smithay-client-toolkit.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
+xkbcommon.workspace = true
 
 [lints]
 workspace = true

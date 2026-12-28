@@ -1,0 +1,344 @@
+//! What the keys of a keyboard mean, and when a held one counts again.
+
+use std::fs::File;
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::FileExt;
+use std::time::{Duration, Instant};
+
+use wadi_ui_core::{Input, Key, KeyCode, Modifiers};
+use xkbcommon::xkb::{self, Keycode, Keymap, Keysym};
+
+/// Wayland counts keys from 0, and keymaps count the same keys from 8.
+const OFFSET: u32 = 8;
+
+/// No keymap is this large. The one with every layout that a person could want has 100 KB.
+const MAX_KEYMAP: u32 = 16 << 20;
+
+/// The layouts of a keyboard and the modifiers that are held.
+pub(crate) struct Layouts {
+    keymap: Keymap,
+    state: xkb::State,
+}
+
+impl Layouts {
+    /// Reads the keymap that a compositor sent. `None` if it makes no sense.
+    pub(crate) fn read(file: OwnedFd, size: u32) -> Option<Self> {
+        if size > MAX_KEYMAP {
+            return None;
+        }
+        let mut text = vec![0; size as usize];
+        // The compositor may have shared the file with others, so its position means nothing.
+        File::from(file).read_exact_at(&mut text, 0).ok()?;
+        while text.last() == Some(&0) {
+            text.pop();
+        }
+        Self::parse(String::from_utf8(text).ok()?)
+    }
+
+    pub(crate) fn parse(text: String) -> Option<Self> {
+        // The text is complete, so there is no reason to look for files.
+        let flags = xkb::CONTEXT_NO_DEFAULT_INCLUDES | xkb::CONTEXT_NO_ENVIRONMENT_NAMES;
+        let keymap = Keymap::new_from_string(
+            &xkb::Context::new(flags),
+            text,
+            xkb::KEYMAP_FORMAT_TEXT_V1,
+            xkb::KEYMAP_COMPILE_NO_FLAGS,
+        )?;
+        let state = xkb::State::new(&keymap);
+        Some(Self { keymap, state })
+    }
+
+    pub(crate) fn update(&mut self, held: u32, latched: u32, locked: u32, layout: u32) {
+        self.state.update_mask(held, latched, locked, 0, 0, layout);
+    }
+
+    pub(crate) fn modifiers(&self) -> Modifiers {
+        let is_held = |name| {
+            self.state
+                .mod_name_is_active(name, xkb::STATE_MODS_EFFECTIVE)
+        };
+        Modifiers {
+            shift: is_held(xkb::MOD_NAME_SHIFT),
+            ctrl: is_held(xkb::MOD_NAME_CTRL),
+            alt: is_held(xkb::MOD_NAME_ALT),
+            logo: is_held(xkb::MOD_NAME_LOGO),
+        }
+    }
+
+    /// What a key means now.
+    pub(crate) fn key(&self, key: u32) -> Key {
+        let key = keycode(key);
+        let first = |layout| {
+            let symbols = self.keymap.key_get_syms_by_level(key, layout, 0);
+            symbols.first().copied().and_then(character)
+        };
+        let current = self.state.key_get_layout(key);
+        let others = 0..self.keymap.num_layouts_for_key(key);
+        let mut layouts = std::iter::once(current).chain(others);
+        Key {
+            code: code(self.state.key_get_one_sym(key)),
+            latin: layouts.find_map(|layout| first(layout).filter(char::is_ascii)),
+        }
+    }
+
+    pub(crate) fn repeats(&self, key: u32) -> bool {
+        self.keymap.key_repeats(keycode(key))
+    }
+}
+
+fn keycode(key: u32) -> Keycode {
+    Keycode::new(key.saturating_add(OFFSET))
+}
+
+fn character(symbol: Keysym) -> Option<char> {
+    let character = char::from_u32(xkb::keysym_to_utf32(symbol))?;
+    (!character.is_control()).then_some(character)
+}
+
+fn code(symbol: Keysym) -> KeyCode {
+    match symbol {
+        Keysym::Return | Keysym::KP_Enter => KeyCode::Enter,
+        // Most layouts have a symbol of its own for Tab together with Shift.
+        Keysym::Tab | Keysym::KP_Tab | Keysym::ISO_Left_Tab => KeyCode::Tab,
+        Keysym::Escape => KeyCode::Escape,
+        Keysym::BackSpace => KeyCode::Backspace,
+        Keysym::Delete | Keysym::KP_Delete => KeyCode::Delete,
+        Keysym::Insert | Keysym::KP_Insert => KeyCode::Insert,
+        Keysym::Left | Keysym::KP_Left => KeyCode::Left,
+        Keysym::Right | Keysym::KP_Right => KeyCode::Right,
+        Keysym::Up | Keysym::KP_Up => KeyCode::Up,
+        Keysym::Down | Keysym::KP_Down => KeyCode::Down,
+        Keysym::Home | Keysym::KP_Home => KeyCode::Home,
+        Keysym::End | Keysym::KP_End => KeyCode::End,
+        Keysym::Page_Up | Keysym::KP_Page_Up => KeyCode::PageUp,
+        Keysym::Page_Down | Keysym::KP_Page_Down => KeyCode::PageDown,
+        _ => {
+            let number = symbol.raw().wrapping_sub(Keysym::F1.raw());
+            match u8::try_from(number) {
+                Ok(number @ 0..35) => KeyCode::Function(number + 1),
+                _ => character(symbol).map_or(KeyCode::Other, KeyCode::Character),
+            }
+        }
+    }
+}
+
+/// When a held key counts as pressed again. It never looks at a clock.
+#[derive(Debug, Default)]
+pub(crate) struct Repeat {
+    /// The time until the first repetition, and between two of them. `None` for never.
+    times: Option<(Duration, Duration)>,
+    held: Option<(u32, Instant)>,
+}
+
+impl Repeat {
+    /// The rate is in keys per second, and the delay in milliseconds.
+    pub(crate) fn set(&mut self, rate: i32, delay: i32) {
+        let rate = u32::try_from(rate).ok().filter(|rate| *rate > 0);
+        let delay = u64::try_from(delay).unwrap_or(0);
+        self.times = rate.map(|rate| (Duration::from_millis(delay), Duration::from_secs(1) / rate));
+        if self.times.is_none() {
+            self.held = None;
+        }
+    }
+
+    pub(crate) fn press(&mut self, key: u32, now: Instant) {
+        self.held = self.times.map(|(delay, _)| (key, now + delay));
+    }
+
+    /// Another key may go up without an end to this.
+    pub(crate) fn release(&mut self, key: u32) {
+        self.held = self.held.filter(|(held, _)| *held != key);
+    }
+
+    pub(crate) fn stop(&mut self) {
+        self.held = None;
+    }
+
+    pub(crate) fn due(&self) -> Option<Instant> {
+        self.held.map(|(_, due)| due)
+    }
+
+    /// The key that counts again now. After a long pause it does only once, because nobody
+    /// wants the rest in one go.
+    pub(crate) fn take(&mut self, now: Instant) -> Option<u32> {
+        let (_, interval) = self.times?;
+        let (key, due) = self.held.filter(|(_, due)| *due <= now)?;
+        // The usual small delay does not add up.
+        let next = (due + interval).max(now);
+        self.held = Some((key, next));
+        Some(key)
+    }
+}
+
+/// A keyboard without its connection.
+#[derive(Default)]
+pub(crate) struct Keys {
+    pub(crate) layouts: Option<Layouts>,
+    pub(crate) repeat: Repeat,
+    /// The keys that went down while one of our surfaces had the keyboard. Others go up without
+    /// anybody hearing of it.
+    down: Vec<u32>,
+}
+
+impl Keys {
+    fn key(&self, key: u32) -> Key {
+        let nothing = Key {
+            code: KeyCode::Other,
+            latin: None,
+        };
+        self.layouts
+            .as_ref()
+            .map_or(nothing, |layouts| layouts.key(key))
+    }
+
+    pub(crate) fn press(&mut self, key: u32, now: Instant) -> Option<Input> {
+        if self.down.contains(&key) {
+            return None;
+        }
+        self.down.push(key);
+        if self.layouts.as_ref().is_some_and(|all| all.repeats(key)) {
+            self.repeat.press(key, now);
+        }
+        Some(Input::KeyDown(self.key(key)))
+    }
+
+    pub(crate) fn release(&mut self, key: u32) -> Option<Input> {
+        self.repeat.release(key);
+        let at = self.down.iter().position(|down| *down == key)?;
+        self.down.remove(at);
+        Some(Input::KeyUp(self.key(key)))
+    }
+
+    /// The compositor repeats keys itself.
+    pub(crate) fn repeated(&self, key: u32) -> Option<Input> {
+        let is_down = self.down.contains(&key);
+        is_down.then(|| Input::KeyRepeat(self.key(key)))
+    }
+
+    pub(crate) fn take_repeat(&mut self, now: Instant) -> Option<Input> {
+        let key = self.repeat.take(now)?;
+        Some(Input::KeyRepeat(self.key(key)))
+    }
+
+    /// The surface lost the keyboard.
+    pub(crate) fn leave(&mut self) {
+        self.repeat.stop();
+        self.down.clear();
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/support/keymap.rs"]
+mod keymap;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn character(code: char, latin: char) -> Key {
+        Key {
+            code: KeyCode::Character(code),
+            latin: Some(latin),
+        }
+    }
+
+    #[test]
+    fn keys_mean_what_the_layout_says() {
+        let mut layouts = Layouts::parse(keymap::KEYMAP.to_owned()).unwrap();
+        assert_eq!(layouts.key(keymap::N), character('n', 'n'));
+        assert_eq!(layouts.key(keymap::ONE), character('1', '1'));
+        assert_eq!(layouts.key(keymap::TAB).code, KeyCode::Tab);
+        assert_eq!(layouts.key(keymap::SPACE).code, KeyCode::Character(' '));
+        assert_eq!(layouts.key(keymap::F2).code, KeyCode::Function(2));
+        assert_eq!(layouts.key(keymap::SHIFT).code, KeyCode::Other);
+        assert_eq!(layouts.key(9999).code, KeyCode::Other);
+        assert_eq!(layouts.key(u32::MAX).code, KeyCode::Other);
+        layouts.update(keymap::SHIFT_MASK, 0, 0, 0);
+        assert_eq!(layouts.modifiers(), Modifiers::SHIFT);
+        assert_eq!(layouts.key(keymap::N), character('N', 'n'));
+        assert_eq!(layouts.key(keymap::ONE), character('!', '1'));
+        assert_eq!(layouts.key(keymap::TAB).code, KeyCode::Tab);
+        // Ctrl does not turn letters into control characters.
+        layouts.update(keymap::CTRL_MASK, 0, 0, 0);
+        assert_eq!(layouts.modifiers(), Modifiers::CTRL);
+        assert_eq!(layouts.key(keymap::N), character('n', 'n'));
+        // The second layout is Arabic.
+        layouts.update(0, 0, 0, 1);
+        assert_eq!(layouts.key(keymap::N), character('ى', 'n'));
+        assert_eq!(layouts.key(keymap::ENTER).code, KeyCode::Enter);
+        assert!(layouts.repeats(keymap::N) && !layouts.repeats(keymap::SHIFT));
+    }
+
+    #[test]
+    fn a_damaged_keymap_is_no_keymap() {
+        assert!(Layouts::parse("xkb_keymap {".to_owned()).is_none());
+        assert!(Layouts::parse(String::new()).is_none());
+        let empty = || OwnedFd::from(File::open("/dev/null").unwrap());
+        assert!(Layouts::read(empty(), 100).is_none());
+        assert!(Layouts::read(empty(), 0).is_none());
+        assert!(Layouts::read(empty(), u32::MAX).is_none());
+        // Keys still work then, but mean nothing.
+        let mut keys = Keys::default();
+        let now = Instant::now();
+        let nothing = Key {
+            code: KeyCode::Other,
+            latin: None,
+        };
+        assert_eq!(keys.press(keymap::N, now), Some(Input::KeyDown(nothing)));
+        assert_eq!(keys.repeat.due(), None);
+    }
+
+    #[test]
+    fn a_held_key_repeats_until_it_goes_up() {
+        let start = Instant::now();
+        let at = |time| start + Duration::from_millis(time);
+        let mut keys = Keys {
+            layouts: Layouts::parse(keymap::KEYMAP.to_owned()),
+            ..Keys::default()
+        };
+        keys.repeat.set(20, 300);
+        let n = character('n', 'n');
+        assert_eq!(keys.press(keymap::N, at(0)), Some(Input::KeyDown(n)));
+        assert_eq!(keys.repeat.due(), Some(at(300)));
+        assert_eq!(keys.take_repeat(at(299)), None);
+        assert_eq!(keys.take_repeat(at(301)), Some(Input::KeyRepeat(n)));
+        assert_eq!(keys.repeat.due(), Some(at(350)));
+        // The application was busy for a second.
+        assert!(keys.take_repeat(at(1350)).is_some());
+        assert_eq!(keys.repeat.due(), Some(at(1350)));
+        assert!(keys.take_repeat(at(1350)).is_some());
+        assert_eq!(keys.repeat.due(), Some(at(1400)));
+
+        // A modifier changes what repeats, and does not repeat itself.
+        assert!(keys.press(keymap::SHIFT, at(1360)).is_some());
+        let layouts = keys.layouts.as_mut().unwrap();
+        layouts.update(keymap::SHIFT_MASK, 0, 0, 0);
+        let large = character('N', 'n');
+        assert_eq!(keys.take_repeat(at(1400)), Some(Input::KeyRepeat(large)));
+        assert!(keys.release(keymap::SHIFT).is_some());
+        assert!(keys.repeat.due().is_some());
+        assert_eq!(keys.release(keymap::N), Some(Input::KeyUp(large)));
+        assert_eq!(keys.repeat.due(), None);
+        assert_eq!(keys.take_repeat(at(5000)), None);
+
+        // The last key that went down is the one that repeats.
+        keys.press(keymap::N, at(6000));
+        keys.press(keymap::ONE, at(6100));
+        assert_eq!(keys.repeat.due(), Some(at(6400)));
+        keys.release(keymap::N);
+        assert_eq!(keys.repeat.due(), Some(at(6400)));
+        keys.leave();
+        assert_eq!(keys.repeat.due(), None);
+        // It went up somewhere else.
+        assert_eq!(keys.release(keymap::ONE), None);
+        // A rate of 0 turns it off.
+        keys.press(keymap::N, at(7000));
+        keys.repeat.set(0, 300);
+        assert_eq!(keys.repeat.due(), None);
+        keys.release(keymap::N);
+        keys.press(keymap::N, at(8000));
+        assert_eq!(keys.repeat.due(), None);
+        assert!(keys.repeated(keymap::N).is_some());
+        assert_eq!(keys.repeated(keymap::ONE), None);
+    }
+}

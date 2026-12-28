@@ -22,14 +22,14 @@ use wayland_protocols::xdg::shell::client::{
     xdg_wm_base::{self, XdgWmBase},
 };
 
-use compositor::{ACTIVATED, Compositor, EVERYTHING, FULLSCREEN, Offer};
+use compositor::{ACTIVATED, Capability, Compositor, EVERYTHING, FULLSCREEN, Offer, Shape, keymap};
 use wadi_ui::wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wadi_ui::wayland_client::protocol::{wl_registry::WlRegistry, wl_surface::WlSurface};
 use wadi_ui::wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wadi_ui::{
-    App, BoxStyle, Color, Direction, Headless, Insets, Justify, Length, Property, RoleEvent,
-    Signal, SurfaceRole, TextStyle, Tree, Viewport, WaylandError, Window, WindowError,
-    WindowOptions,
+    App, BoxStyle, Color, Cursor, Direction, Event, Headless, Insets, Justify, Length, Modifiers,
+    Property, Reply, RoleEvent, Shortcut, Signal, SurfaceRole, TextStyle, Tree, Viewport,
+    WaylandError, Window, WindowError, WindowOptions,
 };
 
 const PAPER: Color = Color::rgb(244, 241, 234);
@@ -919,4 +919,273 @@ fn a_compositor_can_be_slow_to_read() {
     session.settle();
     let title = &session.compositor.desk.surfaces[0].title;
     assert!(title.starts_with("999 "));
+}
+
+/// A window with a button of 60x20 at the top left, and what happened to it.
+fn button(session: &mut Session, options: &WindowOptions) -> (Window, Rc<RefCell<Vec<String>>>) {
+    let window = session.open(options);
+    let log = Rc::new(RefCell::new(Vec::new()));
+    window.tree(|tree| {
+        let root = tree.root();
+        let style = BoxStyle {
+            align: wadi_ui::Align::Start,
+            background: PAPER,
+            ..BoxStyle::default()
+        };
+        tree.set_style(root, style).unwrap();
+        let style = BoxStyle {
+            width: Length::Px(60.0),
+            height: Length::Px(20.0),
+            ..BoxStyle::default()
+        };
+        let button = tree.add(root, style).unwrap();
+        tree.set_focusable(button, true).unwrap();
+        tree.set_cursor(button, Some(Cursor::Pointer)).unwrap();
+        let states = tree.states(button).unwrap();
+        let color = states.map(|states| if states.hovered { ORANGE } else { PAPER });
+        tree.bind(button, Property::Background, color).unwrap();
+        let log = Rc::clone(&log);
+        let write = move |event: &Event| {
+            let text = match event {
+                Event::Move(at) => format!("move {}", at.x),
+                Event::Press(_, at) => format!("press {}", at.x),
+                Event::Release(_, at) => format!("release {}", at.x),
+                Event::KeyDown(press) => format!("{:?} {}", press.key.code, press.is_repeat),
+                Event::KeyUp(press) => format!("up {:?}", press.key.code),
+                other => format!("{other:?}").to_lowercase(),
+            };
+            log.borrow_mut().push(text);
+            Reply::Pass
+        };
+        tree.on_event(button, write).unwrap();
+    });
+    session.settle();
+    (window, log)
+}
+
+#[test]
+fn the_pointer_reaches_elements() {
+    for shapes in [true, false] {
+        let mut session = Session::new(Offer {
+            shapes,
+            ..EVERYTHING
+        });
+        let (window, log) = button(&mut session, &options(200, 100));
+        session.compositor.desk.point_at(0, 10.0, 5.0);
+        session.compositor.desk.button(true);
+        session.compositor.desk.button(false);
+        session.settle();
+        assert_eq!(
+            log.take(),
+            ["enter", "move 10", "press 10", "release 10", "click"]
+        );
+        if shapes {
+            assert_eq!(session.compositor.desk.cursors, [Shape::Pointer]);
+        }
+        // Leaving and coming back needs the shape again, even if it is the same.
+        session.compositor.desk.point_away(0);
+        session.settle();
+        session.compositor.desk.point_at(0, 11.0, 5.0);
+        session.settle();
+        session.compositor.desk.move_to(100.0, 5.0);
+        session.settle();
+        assert_eq!(log.take(), ["leave", "enter", "move 11", "leave"]);
+        if shapes {
+            let expected = [Shape::Pointer, Shape::Pointer, Shape::Default];
+            assert_eq!(session.compositor.desk.cursors, expected);
+        }
+        assert!(window.is_open());
+    }
+}
+
+#[test]
+fn movements_wait_for_the_next_picture_and_presses_do_not() {
+    let mut session = Session::new(EVERYTHING);
+    let (window, log) = button(&mut session, &options(200, 100));
+    // The compositor does not show the next picture yet.
+    session.compositor.desk.is_hidden = true;
+    session.compositor.desk.point_at(0, 10.0, 5.0);
+    session.settle();
+    assert_eq!(log.take(), ["enter", "move 10"]);
+    let frames = window.counters().frames;
+    for step in 0..1000 {
+        session.compositor.desk.move_to(f64::from(step % 50), 5.0);
+        if step % 100 == 0 {
+            session.settle();
+        }
+    }
+    session.settle();
+    assert_eq!(log.take(), [""; 0]);
+    // The press is where it was, and the movement after it still waits.
+    session.compositor.desk.move_to(33.0, 5.0);
+    session.compositor.desk.button(true);
+    session.compositor.desk.move_to(44.0, 5.0);
+    session.settle();
+    assert_eq!(log.take(), ["move 33", "press 33"]);
+    session.compositor.desk.hide(false);
+    session.settle();
+    assert_eq!(log.take(), ["move 44"]);
+    assert_eq!(window.counters().frames, frames);
+}
+
+#[test]
+fn keys_reach_the_window_that_has_the_keyboard() {
+    let mut session = Session::new(EVERYTHING);
+    let (first, log) = button(&mut session, &options(200, 100));
+    let (_second, other) = button(&mut session, &options(200, 100));
+    let shortcuts = Rc::new(Cell::new(0));
+    let count = Rc::clone(&shortcuts);
+    let shortcut = Shortcut::new(Modifiers::CTRL, 'n');
+    first.tree(|tree| tree.on_shortcut(shortcut, move || count.set(count.get() + 1)));
+    let desk = &mut session.compositor.desk;
+    // Enter opened this window, and is still held.
+    desk.type_into(0, &[keymap::ENTER]);
+    desk.key(keymap::ENTER, false);
+    desk.key(keymap::TAB, true);
+    desk.key(keymap::TAB, false);
+    desk.key(keymap::ENTER, true);
+    desk.key(keymap::ENTER, false);
+    session.settle();
+    assert_eq!(log.take(), ["up Tab", "Enter false", "click", "up Enter"]);
+    // Ctrl+N in both layouts. The second one is Arabic.
+    for layout in 0..2 {
+        let desk = &mut session.compositor.desk;
+        desk.modifiers(keymap::CTRL_MASK, layout);
+        desk.key(keymap::N, true);
+        desk.key(keymap::N, false);
+        session.settle();
+        let letter = ['n', 'ى'][layout as usize];
+        let expected = [
+            format!("Character({letter:?}) false"),
+            format!("up Character({letter:?})"),
+        ];
+        assert_eq!(log.take(), expected);
+    }
+    assert_eq!(shortcuts.get(), 2);
+    // Both windows have a ring only while they have the keyboard.
+    let frames = first.counters().frames;
+    session.compositor.desk.type_elsewhere(0);
+    session.compositor.desk.type_into(1, &[]);
+    session.compositor.desk.key(keymap::N, true);
+    session.settle();
+    assert_eq!(first.counters().frames, frames + 1);
+    assert_eq!((log.take().len(), other.take().len()), (0, 0));
+}
+
+#[test]
+fn a_held_key_repeats_until_something_ends_it() {
+    let mut session = Session::new(EVERYTHING);
+    let (window, log) = button(&mut session, &options(200, 100));
+    let hold = |session: &mut Session| {
+        session.compositor.desk.type_into(0, &[]);
+        session.compositor.desk.key(keymap::TAB, true);
+        session.compositor.desk.key(keymap::TAB, false);
+        session.compositor.desk.key(keymap::RIGHT, true);
+        session.settle();
+        log.take();
+    };
+    let wait = |session: &mut Session| {
+        let end = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < end && log.borrow().len() < 3 {
+            session.app.turn(Some(Duration::from_millis(20))).unwrap();
+            session.compositor.turn();
+        }
+        log.take()
+    };
+    hold(&mut session);
+    let wakeups = session.app.wakeups();
+    assert_eq!(wait(&mut session), ["Right true"; 3]);
+    assert!(session.app.wakeups() - wakeups < 40);
+    session.compositor.desk.key(keymap::RIGHT, false);
+    session.compositor.turn();
+    assert_eq!(wait(&mut session), ["up Right"]);
+    // The window loses the keyboard.
+    hold(&mut session);
+    session.compositor.desk.type_elsewhere(0);
+    session.compositor.turn();
+    assert_eq!(wait(&mut session), [""; 0]);
+    // The keyboard is gone.
+    hold(&mut session);
+    session.compositor.desk.plug(Capability::Pointer);
+    session.compositor.turn();
+    assert_eq!(wait(&mut session), [""; 0]);
+    assert!(session.compositor.desk.keyboards.is_empty());
+    // It comes back, and then the window goes.
+    let both = Capability::Pointer | Capability::Keyboard;
+    session.compositor.desk.plug(both);
+    session.settle();
+    let _other = session.open(&options(50, 50));
+    hold(&mut session);
+    window.close();
+    assert_eq!(wait(&mut session), [""; 0]);
+    // The compositor may still talk about a window that is gone.
+    session.compositor.desk.key(keymap::RIGHT, false);
+    session.settle();
+}
+
+#[test]
+fn a_pointer_can_go_away() {
+    let mut session = Session::new(EVERYTHING);
+    let (_window, log) = button(&mut session, &options(200, 100));
+    session.compositor.desk.point_at(0, 10.0, 5.0);
+    session.compositor.desk.button(true);
+    session.settle();
+    log.take();
+    session.compositor.desk.plug(Capability::Keyboard);
+    session.settle();
+    assert_eq!(log.take(), ["cancel", "leave"]);
+    assert!(session.compositor.desk.pointers.is_empty());
+}
+
+#[test]
+fn a_function_of_an_element_can_do_anything() {
+    let mut session = Session::new(EVERYTHING);
+    let (window, log) = button(&mut session, &options(200, 100));
+    let other = session.open(&options(50, 50));
+    session.settle();
+    let turns = Rc::new(Cell::new(0));
+    let (app, this, count) = (session.app.clone(), window.clone(), Rc::clone(&turns));
+    window.tree(|tree| {
+        let button = tree.children(tree.root()).unwrap()[0];
+        let click = move || {
+            // It shows a new page, lets the loop turn inside of it, and closes the window.
+            count.set(count.get() + 1);
+            this.tree(|tree| tree.remove(button).unwrap());
+            app.turn(Some(Duration::ZERO)).unwrap();
+            this.close();
+            assert!(app.turn(Some(Duration::ZERO)).unwrap());
+        };
+        tree.on_click(button, click).unwrap();
+    });
+    session.compositor.desk.point_at(0, 10.0, 5.0);
+    session.compositor.desk.button(true);
+    session.compositor.desk.button(false);
+    session.compositor.desk.button(true);
+    session.settle();
+    assert_eq!(turns.get(), 1);
+    assert!(!window.is_open() && other.is_open());
+    assert_eq!(log.take().last().unwrap(), "click");
+}
+
+#[test]
+fn a_function_of_an_element_that_panics_is_not_lost() {
+    let mut session = Session::new(EVERYTHING);
+    let (window, log) = button(&mut session, &options(200, 100));
+    window.tree(|tree| {
+        let button = tree.children(tree.root()).unwrap()[0];
+        tree.on_click(button, || panic!("this is a test")).unwrap();
+    });
+    for _ in 0..2 {
+        session.compositor.desk.point_at(0, 10.0, 5.0);
+        session.compositor.desk.button(true);
+        session.compositor.desk.button(false);
+        session.compositor.turn();
+        let turn = || session.app.turn(None);
+        assert!(catch_unwind(AssertUnwindSafe(turn)).is_err());
+        session.settle();
+        session.compositor.desk.point_away(0);
+        session.settle();
+        let log = log.take();
+        assert_eq!(log[log.len() - 2..], ["click", "leave"]);
+    }
 }

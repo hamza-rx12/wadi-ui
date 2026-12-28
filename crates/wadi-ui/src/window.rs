@@ -5,7 +5,7 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
-use wadi_ui_core::{Tree, View, Viewport};
+use wadi_ui_core::{Input, Tree, View, Viewport};
 use wadi_ui_wayland::SurfaceId;
 
 use crate::timers::Call;
@@ -24,6 +24,8 @@ pub struct Window {
 pub(crate) struct Shown {
     pub(crate) id: SurfaceId,
     pub(crate) view: RefCell<View>,
+    /// What happened while the view was in use.
+    pub(crate) inputs: RefCell<Vec<Input>>,
     pub(crate) painted_pixels: Cell<u64>,
     /// When the last picture was drawn.
     pub(crate) drawn_at: Cell<Duration>,
@@ -38,6 +40,7 @@ impl Window {
             shown: Rc::new(Shown {
                 id,
                 view: RefCell::new(View::new(viewport, app.runtime())),
+                inputs: RefCell::new(Vec::new()),
                 painted_pixels: Cell::new(0),
                 drawn_at: Cell::new(Duration::ZERO),
                 is_open: Cell::new(true),

@@ -12,7 +12,9 @@
 mod buffer;
 mod connection;
 mod error;
+mod keyboard;
 mod role;
+mod seat;
 mod surface;
 
 pub use connection::{Event, Reading, SurfaceId, Wayland};

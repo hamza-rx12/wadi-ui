@@ -14,11 +14,12 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
-use wadi_ui_core::BindingError;
+use wadi_ui_core::{BindingError, Viewport};
 use wadi_ui_render::{PaintError, PixelOrder};
 use wadi_ui_wayland::{Event, Wayland, WaylandError};
 
 use crate::App;
+use crate::app::MAX_ROUNDS;
 use crate::messages::{Inbox, Waker, Watched};
 use crate::timers::{Timers, run};
 use crate::window::Shown;
@@ -143,7 +144,9 @@ impl Events {
             let quiet = has_spare.then(|| window.drawn_at.get().saturating_add(self.quiet.get()));
             first = [first, next, quiet].into_iter().flatten().min();
         }
-        first
+        let repeat = wayland.as_ref().and_then(Wayland::next_repeat);
+        let repeat = repeat.map(|due| due.saturating_duration_since(self.start));
+        [first, repeat].into_iter().flatten().min()
     }
 
     /// Sleeps until something happens, or until `longest` is over.
@@ -204,13 +207,17 @@ impl Events {
             None => Vec::new(),
         };
         for event in events {
-            let (Event::CloseRequested(id) | Event::Closed(id)) = event;
+            let (Event::CloseRequested(id) | Event::Closed(id) | Event::Input(id, _)) = event;
             let windows = self.windows.borrow();
             let window = windows.iter().find(|window| window.id == id).cloned();
             drop(windows);
             let Some(window) = window else {
                 continue;
             };
+            if let Event::Input(_, input) = event {
+                window.inputs.borrow_mut().push(input);
+                continue;
+            }
             let on_close = window.on_close.borrow().clone();
             match (event, on_close) {
                 (Event::CloseRequested(_), Some(ask)) => run(&ask),
@@ -267,7 +274,53 @@ impl Events {
         Ok(())
     }
 
+    /// Runs the functions of the elements for what somebody did.
+    ///
+    /// A pointer can move a thousand times per second. While the last picture was not shown yet,
+    /// movements wait, and only the last one before the next picture counts. Everything else is
+    /// handled at once, and in its order.
+    fn deliver(&self, app: &App, window: &Shown) {
+        let can_draw = |wayland: &mut Wayland| wayland.time_to_draw(window.id).is_some();
+        let can_draw = app.with_backend(can_draw).unwrap_or(false);
+        while window.is_open.get() {
+            // If the elements are in use, the function that uses them made the loop turn.
+            let Ok(mut view) = window.view.try_borrow_mut() else {
+                return;
+            };
+            for input in window.inputs.take() {
+                view.input(input);
+            }
+            let Some(call) = view.next_call(can_draw) else {
+                break;
+            };
+            drop(view);
+            let answer = call.run();
+            if let Ok(mut view) = window.view.try_borrow_mut() {
+                view.answer(answer);
+            }
+        }
+    }
+
+    /// Brings the elements up to date, together with what is under the pointer.
+    fn arrange(&self, app: &App, window: &Shown, viewport: Viewport) {
+        for _ in 0..MAX_ROUNDS {
+            let Ok(mut view) = window.view.try_borrow_mut() else {
+                return;
+            };
+            view.set_viewport(viewport);
+            app.arrange(&mut view);
+            let is_settled = !view.has_input();
+            drop(view);
+            if is_settled {
+                return;
+            }
+            // An element came to the pointer, or went away from it.
+            self.deliver(app, window);
+        }
+    }
+
     fn draw_window(&self, app: &App, window: &Shown) -> Result<(), WindowError> {
+        self.deliver(app, window);
         let is_quiet = self.now().saturating_sub(window.drawn_at.get()) >= self.quiet.get();
         let time = |wayland: &mut Wayland| {
             if is_quiet {
@@ -278,12 +331,11 @@ impl Events {
         let Some(viewport) = app.with_backend(time).flatten() else {
             return Ok(());
         };
+        self.arrange(app, window, viewport);
         let Ok(mut view) = window.view.try_borrow_mut() else {
             // The function that uses the elements made the loop turn. It will be back.
             return Ok(());
         };
-        view.set_viewport(viewport);
-        view.tree_mut().update();
         let errors = view.tree_mut().take_errors();
         if window.is_open.get() {
             let now = self.now();
@@ -309,6 +361,7 @@ impl Events {
             } else {
                 wayland.skip(window.id);
             }
+            wayland.set_cursor(window.id, view.cursor());
         }
         drop(view);
         self.report(&errors);

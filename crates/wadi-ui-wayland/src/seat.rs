@@ -1,0 +1,355 @@
+//! The pointers and keyboards of the people in front of the computer.
+
+use std::time::Instant;
+
+use smithay_client_toolkit::compositor::CompositorState;
+use smithay_client_toolkit::dispatch2::Dispatch2;
+use smithay_client_toolkit::seat::pointer::{
+    AxisScroll, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, CursorIcon, PointerEvent, PointerEventKind,
+    PointerHandler, ThemeSpec, ThemedPointer,
+};
+use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
+use wadi_ui_core::{Button, Cursor, Input, Scroll};
+use wayland_client::protocol::wl_keyboard::{self, KeyState, KeymapFormat, WlKeyboard};
+use wayland_client::protocol::wl_pointer::WlPointer;
+use wayland_client::protocol::wl_seat::WlSeat;
+use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_client::{Connection, Proxy, QueueHandle, WEnum};
+
+use crate::connection::State;
+use crate::keyboard::{Keys, Layouts};
+use crate::{Event, SurfaceId};
+
+/// Everything that somebody uses. Most sessions have one seat, and every seat has the same
+/// rights here.
+pub(crate) struct Seats {
+    pub(crate) known: SeatState,
+    /// Makes the surfaces for pointers, if the compositor does not know shapes by name.
+    pub(crate) compositor: CompositorState,
+    seats: Vec<Seat>,
+}
+
+struct Seat {
+    wl: WlSeat,
+    pointer: Option<Mouse>,
+    keyboard: Option<Keyboard>,
+}
+
+struct Mouse {
+    pointer: ThemedPointer,
+    /// The surface that the pointer is over.
+    on: Option<SurfaceId>,
+    /// The compositor forgets it whenever the pointer enters a surface.
+    cursor: Option<Cursor>,
+}
+
+struct Keyboard {
+    wl: WlKeyboard,
+    keys: Keys,
+    /// The surface that has the keyboard.
+    on: Option<SurfaceId>,
+}
+
+impl Drop for Keyboard {
+    fn drop(&mut self) {
+        if self.wl.version() >= wl_keyboard::REQ_RELEASE_SINCE {
+            self.wl.release();
+        }
+    }
+}
+
+impl Seats {
+    pub(crate) fn new(known: SeatState, compositor: CompositorState) -> Self {
+        Self {
+            known,
+            compositor,
+            seats: Vec::new(),
+        }
+    }
+
+    /// A surface is about to go. The compositor does not say so for pointers and keyboards.
+    pub(crate) fn forget(&mut self, surface: SurfaceId) {
+        for seat in &mut self.seats {
+            if let Some(mouse) = &mut seat.pointer {
+                mouse.on = mouse.on.filter(|on| *on != surface);
+            }
+            if let Some(keyboard) = &mut seat.keyboard
+                && keyboard.on == Some(surface)
+            {
+                keyboard.on = None;
+                keyboard.keys.leave();
+            }
+        }
+    }
+
+    /// Changes the shape of every pointer over a surface.
+    pub(crate) fn set_cursor(&mut self, connection: &Connection, on: SurfaceId, cursor: Cursor) {
+        let mice = self
+            .seats
+            .iter_mut()
+            .filter_map(|seat| seat.pointer.as_mut());
+        for mouse in mice.filter(|mouse| mouse.on == Some(on)) {
+            if mouse.cursor != Some(cursor) {
+                mouse.cursor = Some(cursor);
+                // A theme without this shape is no reason to stop. The old one stays.
+                let _ = mouse.pointer.set_cursor(connection, icon(cursor));
+            }
+        }
+    }
+
+    fn keyboards(&mut self) -> impl Iterator<Item = &mut Keyboard> {
+        let seats = self.seats.iter_mut();
+        seats.filter_map(|seat| seat.keyboard.as_mut())
+    }
+
+    /// When a held key counts again.
+    pub(crate) fn next_repeat(&self) -> Option<Instant> {
+        let keyboards = self.seats.iter().filter_map(|seat| seat.keyboard.as_ref());
+        keyboards.filter_map(|board| board.keys.repeat.due()).min()
+    }
+
+    /// The keys that count again now.
+    pub(crate) fn repeat(&mut self, now: Instant) -> Vec<Event> {
+        let repeat = |board: &mut Keyboard| {
+            let (on, input) = (board.on?, board.keys.take_repeat(now)?);
+            Some(Event::Input(on, input))
+        };
+        self.keyboards().filter_map(repeat).collect()
+    }
+
+    fn seat(&mut self, wl: &WlSeat) -> &mut Seat {
+        let known = self.seats.iter().position(|seat| seat.wl == *wl);
+        let at = known.unwrap_or_else(|| {
+            self.seats.push(Seat {
+                wl: wl.clone(),
+                pointer: None,
+                keyboard: None,
+            });
+            self.seats.len() - 1
+        });
+        &mut self.seats[at]
+    }
+}
+
+/// What a pointer or a keyboard leaves behind when it goes away.
+fn end(on: Option<SurfaceId>, input: Input) -> Option<Event> {
+    on.map(|on| Event::Input(on, input))
+}
+
+impl SeatHandler for State {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seats.known
+    }
+
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
+
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        queue: &QueueHandle<Self>,
+        wl: WlSeat,
+        capability: Capability,
+    ) {
+        match capability {
+            Capability::Pointer => {
+                let surface = self.seats.compositor.create_surface(queue);
+                let shm = self.shm.wl_shm();
+                let theme = ThemeSpec::System;
+                let known = &mut self.seats.known;
+                let pointer =
+                    known.get_pointer_with_theme::<_, ()>(queue, &wl, shm, surface, theme);
+                self.seats.seat(&wl).pointer = pointer.ok().map(|pointer| Mouse {
+                    pointer,
+                    on: None,
+                    cursor: None,
+                });
+            }
+            Capability::Keyboard => {
+                self.seats.seat(&wl).keyboard = Some(Keyboard {
+                    wl: wl.get_keyboard(queue, Typed),
+                    keys: Keys::default(),
+                    on: None,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        wl: WlSeat,
+        capability: Capability,
+    ) {
+        let seat = self.seats.seat(&wl);
+        let event = match capability {
+            Capability::Pointer => {
+                let mouse = seat.pointer.take();
+                end(mouse.and_then(|mouse| mouse.on), Input::PointerLeave)
+            }
+            Capability::Keyboard => {
+                let keyboard = seat.keyboard.take();
+                end(keyboard.and_then(|board| board.on), Input::Active(false))
+            }
+            _ => None,
+        };
+        self.events.extend(event);
+    }
+
+    fn remove_seat(&mut self, connection: &Connection, queue: &QueueHandle<Self>, wl: WlSeat) {
+        for capability in [Capability::Pointer, Capability::Keyboard] {
+            self.remove_capability(connection, queue, wl.clone(), capability);
+        }
+        self.seats.seats.retain(|seat| seat.wl != wl);
+    }
+}
+
+impl PointerHandler for State {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        pointer: &WlPointer,
+        events: &[PointerEvent],
+    ) {
+        for event in events {
+            let id = self.id(&event.surface);
+            let mut mice = self.seats.seats.iter_mut();
+            let mouse = mice.find_map(|seat| {
+                let mouse = seat.pointer.as_mut()?;
+                (mouse.pointer.pointer() == pointer).then_some(mouse)
+            });
+            let (Some(id), Some(mouse)) = (id, mouse) else {
+                continue;
+            };
+            let (x, y) = event.position;
+            let input = match event.kind {
+                PointerEventKind::Enter { .. } => {
+                    mouse.on = Some(id);
+                    mouse.cursor = None;
+                    Input::PointerMove { x, y }
+                }
+                PointerEventKind::Leave { .. } => {
+                    mouse.on = None;
+                    Input::PointerLeave
+                }
+                PointerEventKind::Motion { .. } => Input::PointerMove { x, y },
+                PointerEventKind::Press { button, .. } => Input::ButtonDown(name(button)),
+                PointerEventKind::Release { button, .. } => Input::ButtonUp(name(button)),
+                PointerEventKind::Axis {
+                    horizontal,
+                    vertical,
+                    ..
+                } => {
+                    let scroll = Scroll {
+                        x: horizontal.absolute as f32,
+                        y: vertical.absolute as f32,
+                        steps_x: steps(&horizontal),
+                        steps_y: steps(&vertical),
+                    };
+                    if scroll == Scroll::default() {
+                        continue; // Fingers were lifted.
+                    }
+                    Input::Scroll(scroll)
+                }
+            };
+            self.events.push(Event::Input(id, input));
+        }
+    }
+}
+
+fn name(button: u32) -> Button {
+    match button {
+        BTN_LEFT => Button::Primary,
+        BTN_RIGHT => Button::Secondary,
+        BTN_MIDDLE => Button::Middle,
+        other => Button::Other(other),
+    }
+}
+
+/// Newer compositors send fine steps, and older ones whole steps.
+fn steps(scroll: &AxisScroll) -> f32 {
+    match scroll.value120 {
+        0 => scroll.discrete as f32,
+        fine => fine as f32 / 120.0,
+    }
+}
+
+fn icon(cursor: Cursor) -> CursorIcon {
+    match cursor {
+        Cursor::Pointer => CursorIcon::Pointer,
+        Cursor::Text => CursorIcon::Text,
+        Cursor::Grab => CursorIcon::Grab,
+        Cursor::Grabbing => CursorIcon::Grabbing,
+        Cursor::NotAllowed => CursorIcon::NotAllowed,
+        Cursor::ResizeHorizontal => CursorIcon::EwResize,
+        Cursor::ResizeVertical => CursorIcon::NsResize,
+        _ => CursorIcon::Default,
+    }
+}
+
+/// Marks our keyboards.
+struct Typed;
+
+impl Dispatch2<WlKeyboard, State> for Typed {
+    fn event(
+        &self,
+        state: &mut State,
+        wl: &WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &Connection,
+        _: &QueueHandle<State>,
+    ) {
+        let id = |surface: &WlSurface| state.id(surface);
+        let entered = match &event {
+            wl_keyboard::Event::Enter { surface, .. } => id(surface),
+            _ => None,
+        };
+        let Some(board) = state.seats.keyboards().find(|board| board.wl == *wl) else {
+            return;
+        };
+        let input = match event {
+            wl_keyboard::Event::Keymap { format, fd, size } => {
+                let is_known = format == WEnum::Value(KeymapFormat::XkbV1);
+                board.keys.layouts = is_known.then(|| Layouts::read(fd, size)).flatten();
+                board.keys.repeat.stop();
+                None
+            }
+            wl_keyboard::Event::Enter { .. } => {
+                // Keys that are held already were meant for somebody else.
+                board.keys.leave();
+                board.on = entered;
+                Some(Input::Active(true))
+            }
+            wl_keyboard::Event::Leave { .. } => {
+                board.keys.leave();
+                let event = end(board.on.take(), Input::Active(false));
+                state.events.extend(event);
+                return;
+            }
+            wl_keyboard::Event::Key { key, state, .. } => match state {
+                WEnum::Value(KeyState::Pressed) => board.keys.press(key, Instant::now()),
+                WEnum::Value(KeyState::Repeated) => board.keys.repeated(key),
+                _ => board.keys.release(key),
+            },
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+                ..
+            } => board.keys.layouts.as_mut().map(|layouts| {
+                layouts.update(mods_depressed, mods_latched, mods_locked, group);
+                Input::Modifiers(layouts.modifiers())
+            }),
+            wl_keyboard::Event::RepeatInfo { rate, delay } => {
+                board.keys.repeat.set(rate, delay);
+                None
+            }
+            _ => None,
+        };
+        let event = input.and_then(|input| end(board.on, input));
+        state.events.extend(event);
+    }
+}

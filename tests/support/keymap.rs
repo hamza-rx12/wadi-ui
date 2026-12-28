@@ -1,0 +1,59 @@
+//! A keyboard with a few keys, a Latin and an Arabic layout. Real keymaps are written in the same
+//! way, but have thousands of lines.
+
+#![allow(dead_code)]
+
+/// Keys as Wayland counts them.
+pub const ESCAPE: u32 = 1;
+pub const ONE: u32 = 2;
+pub const TAB: u32 = 15;
+pub const ENTER: u32 = 28;
+pub const CTRL: u32 = 29;
+pub const SHIFT: u32 = 42;
+pub const N: u32 = 49;
+pub const SPACE: u32 = 57;
+pub const F2: u32 = 60;
+pub const LEFT: u32 = 105;
+pub const RIGHT: u32 = 106;
+
+pub const SHIFT_MASK: u32 = 1;
+pub const CTRL_MASK: u32 = 4;
+
+pub const KEYMAP: &str = r#"xkb_keymap {
+xkb_keycodes "test" {
+    minimum = 8;
+    maximum = 255;
+    <ESC> = 9; <AE01> = 10; <TAB> = 23; <RTRN> = 36; <LCTL> = 37; <LFSH> = 50;
+    <AB06> = 57; <SPCE> = 65; <FK02> = 68; <LEFT> = 113; <RGHT> = 114;
+};
+xkb_types "test" {
+    type "ONE_LEVEL" { modifiers = none; level_name[1] = "Any"; };
+    type "TWO_LEVEL" {
+        modifiers = Shift;
+        map[Shift] = 2;
+        level_name[1] = "Base";
+        level_name[2] = "Shift";
+    };
+};
+xkb_compatibility "test" {
+    interpret Any + AnyOf(all) { action = SetMods(modifiers = modMapMods, clearLocks); };
+};
+xkb_symbols "test" {
+    name[1] = "Latin";
+    name[2] = "Arabic";
+    key <ESC> { type = "ONE_LEVEL", [ Escape ] };
+    key <AE01> { type = "TWO_LEVEL", [ 1, exclam ], [ Arabic_1, exclam ] };
+    key <TAB> { type = "TWO_LEVEL", [ Tab, ISO_Left_Tab ] };
+    key <RTRN> { type = "ONE_LEVEL", [ Return ] };
+    key <LCTL> { type = "ONE_LEVEL", repeat = no, [ Control_L ] };
+    key <LFSH> { type = "ONE_LEVEL", repeat = no, [ Shift_L ] };
+    key <AB06> { type = "TWO_LEVEL", [ n, N ], [ Arabic_alefmaksura, Arabic_maddaonalef ] };
+    key <SPCE> { type = "ONE_LEVEL", [ space ] };
+    key <FK02> { type = "ONE_LEVEL", [ F2 ] };
+    key <LEFT> { type = "ONE_LEVEL", [ Left ] };
+    key <RGHT> { type = "ONE_LEVEL", [ Right ] };
+    modifier_map Shift { <LFSH> };
+    modifier_map Control { <LCTL> };
+};
+};
+"#;
