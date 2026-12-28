@@ -1,0 +1,502 @@
+//! The connection to a compositor, and everything that arrives on it.
+
+use std::collections::BTreeMap;
+use std::io::ErrorKind;
+use std::num::NonZeroU32;
+use std::os::fd::BorrowedFd;
+use std::os::unix::net::UnixStream;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
+
+use smithay_client_toolkit::compositor::{
+    CompositorHandler, CompositorState, Surface as OwnedSurface,
+};
+use smithay_client_toolkit::dispatch2::Dispatch2;
+use smithay_client_toolkit::output::{OutputHandler, OutputState};
+use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
+use smithay_client_toolkit::shell::xdg::XdgShell;
+use smithay_client_toolkit::shell::xdg::window::{
+    Window, WindowConfigure, WindowDecorations, WindowHandler,
+};
+use smithay_client_toolkit::shm::{Shm, ShmHandler};
+use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
+use wadi_ui_core::{Areas, Frame, Viewport};
+use wayland_client::backend::{ReadEventsGuard, WaylandError as Failure};
+use wayland_client::globals::registry_queue_init;
+use wayland_client::protocol::wl_output::{Transform, WlOutput};
+use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_client::{Connection, EventQueue, Proxy, QueueHandle};
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::{
+    self, WpFractionalScaleManagerV1,
+};
+use wayland_protocols::wp::viewporter::client::wp_viewport::{self, WpViewport};
+use wayland_protocols::wp::viewporter::client::wp_viewporter::{self, WpViewporter};
+
+use crate::error::lost;
+use crate::role::sendable;
+use crate::surface::{Role, Scaled, Scaling, Surface};
+use crate::{RoleEvent, SurfaceRole, WaylandError, WindowOptions};
+
+/// Names one surface of a connection. It is never used again after the surface is closed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SurfaceId(u64);
+
+/// Something that the application has to know.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// Somebody wants to close the window. It stays open until [`Wayland::close`].
+    CloseRequested(SurfaceId),
+    /// The compositor does not show the surface any more.
+    Closed(SurfaceId),
+}
+
+/// A connection to a compositor with all surfaces that were opened on it.
+///
+/// Requests for a surface that is closed do nothing.
+pub struct Wayland {
+    connection: Connection,
+    queue: EventQueue<State>,
+    state: State,
+    compositor: CompositorState,
+    shell: Option<XdgShell>,
+    /// What a scale like 1.6 needs. Without it, scales are whole numbers.
+    scaling: Option<(WpFractionalScaleManagerV1, WpViewporter)>,
+    next: u64,
+}
+
+/// Everything that events can change.
+pub(crate) struct State {
+    registry: RegistryState,
+    outputs: OutputState,
+    shm: Shm,
+    surfaces: BTreeMap<SurfaceId, Surface>,
+    events: Vec<Event>,
+}
+
+impl std::fmt::Debug for Wayland {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Wayland")
+            .field("surfaces", &self.state.surfaces.keys())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Wayland {
+    /// Connects to the compositor of the session, as `WAYLAND_DISPLAY` says.
+    pub fn connect() -> Result<Self, WaylandError> {
+        let connection = Connection::connect_to_env();
+        Self::with(connection.map_err(|why| WaylandError::NoCompositor(why.to_string()))?)
+    }
+
+    /// Uses a connection that is open already.
+    pub fn connect_to(socket: UnixStream) -> Result<Self, WaylandError> {
+        let connection = Connection::from_socket(socket);
+        Self::with(connection.map_err(|why| WaylandError::NoCompositor(why.to_string()))?)
+    }
+
+    fn with(connection: Connection) -> Result<Self, WaylandError> {
+        let (globals, queue) = registry_queue_init::<State>(&connection).map_err(lost)?;
+        let handle = queue.handle();
+        let missing = |what: &str| WaylandError::Missing(what.to_owned());
+        let compositor =
+            CompositorState::bind(&globals, &handle).map_err(|_| missing("wl_compositor"))?;
+        // Saying in pixels what changed needs this version, from the year 2015.
+        if compositor.wl_compositor().version() < 4 {
+            return Err(missing("version 4 of wl_compositor"));
+        }
+        let shm = Shm::bind(&globals, &handle).map_err(|_| missing("wl_shm"))?;
+        let scale = globals.bind(&handle, 1..=1, Ignored).ok();
+        let state = State {
+            registry: RegistryState::new(&globals),
+            outputs: OutputState::new(&globals, &handle),
+            shm,
+            surfaces: BTreeMap::new(),
+            events: Vec::new(),
+        };
+        Ok(Self {
+            shell: XdgShell::bind(&globals, &handle).ok(),
+            scaling: scale.zip(globals.bind(&handle, 1..=1, Ignored).ok()),
+            connection,
+            queue,
+            state,
+            compositor,
+            next: 0,
+        })
+    }
+
+    /// Opens a window. It shows up with its first picture.
+    pub fn open_window(&mut self, options: &WindowOptions) -> Result<SurfaceId, WaylandError> {
+        let Some(shell) = &self.shell else {
+            return Err(WaylandError::Missing("windows (xdg_wm_base)".to_owned()));
+        };
+        let handle = self.queue.handle();
+        let wl = self.compositor.create_surface(&handle);
+        let window = shell.create_window(wl, WindowDecorations::RequestServer, &handle);
+        window.set_title(sendable(&options.title));
+        window.set_app_id(sendable(&options.app_id));
+        let [min, max] = options.limits();
+        window.set_min_size(min);
+        window.set_max_size(max);
+        if options.fullscreen {
+            window.set_fullscreen(None);
+        }
+        Ok(self.add(Role::Window(window), options.size))
+    }
+
+    /// Opens a surface with a role from outside of this library.
+    pub fn open_with_role(
+        &mut self,
+        mut role: Box<dyn SurfaceRole>,
+        size: (u32, u32),
+    ) -> Result<SurfaceId, WaylandError> {
+        let wl = self.compositor.create_surface(&self.queue.handle());
+        let surface = OwnedSurface::from(wl.clone());
+        role.attach(&self.connection, &wl)
+            .map_err(|why| WaylandError::Role(why.to_string()))?;
+        Ok(self.add(Role::Other(role, surface), size))
+    }
+
+    fn add(&mut self, role: Role, size: (u32, u32)) -> SurfaceId {
+        let handle = self.queue.handle();
+        // 1, until the compositor says something else.
+        let exact = Arc::new(AtomicU32::new(120));
+        let mut surface = Surface::new(role, size, Arc::clone(&exact));
+        if let Some((manager, viewporter)) = &self.scaling {
+            surface.set_scaling(Scaling {
+                scale: manager.get_fractional_scale(surface.wl(), &handle, Scaled(exact)),
+                viewport: viewporter.get_viewport(surface.wl(), &handle, Ignored),
+            });
+        }
+        // Without a picture this only says that the surface is ready to get its size.
+        surface.wl().commit();
+        let id = SurfaceId(self.next);
+        self.next += 1;
+        self.state.surfaces.insert(id, surface);
+        id
+    }
+
+    /// Closes a surface. The compositor removes it at once.
+    pub fn close(&mut self, id: SurfaceId) {
+        self.state.surfaces.remove(&id);
+        // If this was the last one, nobody may use the connection again. A failure shows up
+        // the next time that somebody does.
+        let _ = self.read_first().map(|()| self.connection.flush());
+    }
+
+    /// Changes what title bars and window lists show.
+    pub fn set_title(&self, id: SurfaceId, title: &str) {
+        if let Some(window) = self.window(id) {
+            window.set_title(sendable(title));
+        }
+    }
+
+    /// Asks for a window as large as the screen, or for the size that it had before.
+    pub fn set_fullscreen(&self, id: SurfaceId, fullscreen: bool) {
+        match self.window(id) {
+            Some(window) if fullscreen => window.set_fullscreen(None),
+            Some(window) => window.unset_fullscreen(),
+            None => {}
+        }
+    }
+
+    /// Whether the compositor made the window as large as the screen.
+    pub fn is_fullscreen(&self, id: SurfaceId) -> bool {
+        let surface = self.state.surfaces.get(&id);
+        surface.is_some_and(|surface| surface.is_fullscreen)
+    }
+
+    fn window(&self, id: SurfaceId) -> Option<&Window> {
+        match &self.state.surfaces.get(&id)?.role {
+            Role::Window(window) => Some(window),
+            Role::Other(..) => None,
+        }
+    }
+
+    /// The size and scale for the next picture, if this is a good moment to draw one.
+    ///
+    /// It is not before the compositor chose the first size, while the last picture was not
+    /// shown yet, or while nobody can see the surface.
+    pub fn time_to_draw(&mut self, id: SurfaceId) -> Option<Viewport> {
+        let surface = self.state.surfaces.get_mut(&id)?;
+        surface.can_draw().then(|| surface.viewport())
+    }
+
+    /// Shows a frame. Call it only after [`Wayland::time_to_draw`], with a frame of that size.
+    ///
+    /// `paint` gets the areas to draw, and memory that has the right pixels everywhere else. Each
+    /// pixel is blue, green, red and alpha, with alpha multiplied into the others.
+    pub fn draw<E: From<WaylandError>>(
+        &mut self,
+        id: SurfaceId,
+        frame: &Frame<'_>,
+        paint: impl FnOnce(&Areas, &mut [u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let handle = self.queue.handle();
+        let Some(surface) = self.state.surfaces.get_mut(&id) else {
+            return Ok(());
+        };
+        surface.draw(frame, &self.state.shm, &self.compositor, &handle, paint)
+    }
+
+    /// Says that there is nothing to draw. The compositor may still wait for an answer.
+    pub fn skip(&mut self, id: SurfaceId) {
+        if let Some(surface) = self.state.surfaces.get_mut(&id)
+            && surface.owes_commit
+        {
+            surface.commit();
+        }
+    }
+
+    /// Whether a surface has memory that is of no use while nothing changes.
+    pub fn has_spare(&self, id: SurfaceId) -> bool {
+        let surface = self.state.surfaces.get(&id);
+        surface.is_some_and(Surface::has_spare)
+    }
+
+    /// Gives that memory back. The next change then needs new memory.
+    pub fn drop_spare(&mut self, id: SurfaceId) {
+        if let Some(surface) = self.state.surfaces.get_mut(&id) {
+            surface.drop_spare();
+        }
+    }
+
+    /// Handles everything that has arrived. Never waits.
+    pub fn dispatch(&mut self) -> Result<Vec<Event>, WaylandError> {
+        self.handle()?;
+        Ok(std::mem::take(&mut self.state.events))
+    }
+
+    /// Handles what was read, in our queue and in those of roles from outside. Returns whether
+    /// there was something.
+    fn handle(&mut self) -> Result<bool, WaylandError> {
+        let handled = self.queue.dispatch_pending(&mut self.state);
+        let mut any = handled.map_err(lost)? > 0;
+        for (id, surface) in &mut self.state.surfaces {
+            let Role::Other(role, _) = &mut surface.role else {
+                continue;
+            };
+            let events = role.dispatch();
+            for event in events.map_err(|why| WaylandError::Role(why.to_string()))? {
+                any = true;
+                match event {
+                    RoleEvent::Configured { width, height } => {
+                        surface.configure((width, height), true);
+                    }
+                    RoleEvent::Closed => self.state.events.push(Event::Closed(*id)),
+                }
+            }
+        }
+        Ok(any)
+    }
+
+    /// Sends every request, and gets ready to wait for the compositor. `None` means that
+    /// something has arrived already: call [`Wayland::dispatch`] instead of waiting.
+    pub fn prepare(&mut self) -> Result<Option<Reading>, WaylandError> {
+        self.read_first()?;
+        // Whoever reads for one queue fills the others too, so there can be something even if
+        // nothing was read here. The library does not tell.
+        let any = self.handle()?;
+        let is_full = match self.connection.flush() {
+            Ok(()) => false,
+            Err(Failure::Io(why)) if why.kind() == ErrorKind::WouldBlock => true,
+            Err(why) => return Err(lost(why)),
+        };
+        if any {
+            return Ok(None);
+        }
+        let guard = self.queue.prepare_read();
+        Ok(guard.map(|guard| Reading { guard, is_full }))
+    }
+
+    /// Reads what arrived. `is_ready` says whether the wait found something. If not, this only
+    /// gives up the turn.
+    pub fn read(&mut self, reading: Reading, is_ready: bool) -> Result<(), WaylandError> {
+        if !is_ready {
+            return Ok(());
+        }
+        match reading.guard.read() {
+            Ok(_) => Ok(()),
+            Err(Failure::Io(why)) if why.kind() == ErrorKind::WouldBlock => Ok(()),
+            Err(why) => Err(lost(why)),
+        }
+    }
+
+    /// Reads what is there already.
+    ///
+    /// A compositor says what was wrong before it ends the connection. After a request that
+    /// could not be sent, nobody can read this any more, so it has to happen before.
+    fn read_first(&mut self) -> Result<(), WaylandError> {
+        let guard = self.queue.prepare_read();
+        let reading = guard.map(|guard| Reading {
+            guard,
+            is_full: false,
+        });
+        reading.map_or(Ok(()), |reading| self.read(reading, true))
+    }
+}
+
+/// The right to wait for the compositor, and to read what it sent. See [`Wayland::prepare`].
+#[derive(Debug)]
+pub struct Reading {
+    guard: ReadEventsGuard,
+    is_full: bool,
+}
+
+impl Reading {
+    /// What to wait for. It becomes readable.
+    pub fn socket(&self) -> BorrowedFd<'_> {
+        self.guard.connection_fd()
+    }
+
+    /// Whether to wait until the socket is writable too. Some requests did not fit into it.
+    pub fn wants_to_write(&self) -> bool {
+        self.is_full
+    }
+}
+
+impl Surface {
+    /// The compositor chose a size, or left some of it to the application.
+    fn configure(&mut self, size: (Option<NonZeroU32>, Option<NonZeroU32>), is_own: bool) {
+        let side = |wish: Option<NonZeroU32>, own: u32| wish.map_or(own, NonZeroU32::get);
+        self.size = (side(size.0, self.own_size.0), side(size.1, self.own_size.1));
+        if is_own {
+            self.own_size = self.size;
+        }
+        self.is_configured = true;
+        self.owes_commit = true;
+    }
+}
+
+impl WindowHandler for State {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, window: &Window) {
+        if let Some((id, _)) = self.find(|surface| is_window(surface, window)) {
+            self.events.push(Event::CloseRequested(id));
+        }
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        window: &Window,
+        configure: WindowConfigure,
+        _: u32,
+    ) {
+        let is_forced =
+            configure.is_fullscreen() || configure.is_maximized() || configure.is_tiled();
+        if let Some((_, surface)) = self.find(|surface| is_window(surface, window)) {
+            surface.is_fullscreen = configure.is_fullscreen();
+            surface.configure(configure.new_size, !is_forced);
+        }
+    }
+}
+
+fn is_window(surface: &Surface, window: &Window) -> bool {
+    matches!(&surface.role, Role::Window(known) if known.xdg_toplevel() == window.xdg_toplevel())
+}
+
+impl State {
+    fn find(&mut self, is_it: impl Fn(&Surface) -> bool) -> Option<(SurfaceId, &mut Surface)> {
+        let mut all = self.surfaces.iter_mut();
+        all.find(|(_, surface)| is_it(surface))
+            .map(|(id, surface)| (*id, surface))
+    }
+}
+
+impl CompositorHandler for State {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        wl: &WlSurface,
+        scale: i32,
+    ) {
+        if let Some((_, surface)) = self.find(|surface| surface.wl() == wl) {
+            surface.whole_scale = u32::try_from(scale).unwrap_or(1).max(1);
+        }
+    }
+
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: Transform,
+    ) {
+    }
+
+    /// Only called for the callbacks of the toolkit. Ours are in `Shown`.
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: u32) {}
+
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: &WlOutput,
+    ) {
+    }
+
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlSurface,
+        _: &WlOutput,
+    ) {
+    }
+}
+
+impl OutputHandler for State {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.outputs
+    }
+
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+}
+
+impl ShmHandler for State {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+impl ProvidesRegistryState for State {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry
+    }
+
+    registry_handlers![OutputState];
+}
+
+/// For objects that never say anything.
+struct Ignored;
+
+macro_rules! ignore {
+    ($($object:ty, $event:ty;)*) => {$(
+        impl Dispatch2<$object, State> for Ignored {
+            fn event(
+                &self,
+                _: &mut State,
+                _: &$object,
+                _: $event,
+                _: &Connection,
+                _: &QueueHandle<State>,
+            ) {
+            }
+        }
+    )*};
+}
+
+ignore! {
+    WpFractionalScaleManagerV1, wp_fractional_scale_manager_v1::Event;
+    WpViewporter, wp_viewporter::Event;
+    WpViewport, wp_viewport::Event;
+}
+
+delegate_registry!(State);
+delegate_dispatch2!(State);

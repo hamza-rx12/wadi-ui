@@ -10,6 +10,7 @@ publish = false
 [workspace.dependencies]
 wadi-ui-core = { path = "crates/wadi-ui-core" }
 wadi-ui-render = { path = "crates/wadi-ui-render" }
+wadi-ui-wayland = { path = "crates/wadi-ui-wayland" }
 taffy = { version = "0.17.0", default-features = false, features = ["std", "flexbox"] }
 parley = { version = "0.14.0", default-features = false, features = ["std"] }
 # Only to choose features for `parley`: loading fontconfig when the first text appears saves
@@ -21,6 +22,10 @@ vello_cpu = { version = "=0.5.0", default-features = false, features = ["std", "
 glifo = { version = "=0.6.0", default-features = false }
 # Reads fonts for `glifo` and `parley`. Here it finds damaged glyphs, on which `glifo` panics.
 skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
+# Without its event loop. Ours is one call of `poll`, see `docs/roadmap.md`.
+smithay-client-toolkit = { version = "0.21.1", default-features = false }
+wayland-client = "0.31.15"
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 # Only for tests and examples, to read and write pictures.
 png = "0.18.1"
 

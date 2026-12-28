@@ -1,0 +1,22 @@
+//! Shows pictures in windows of a Wayland compositor.
+//!
+//! This crate knows no elements and no painter. It says how large a surface is and when it is
+//! time to draw, and it lends the memory to draw into. It never waits by itself: the loop that
+//! uses it does, see [`Wayland::prepare`].
+//!
+//! Applications use it through `wadi-ui`. Only a crate that gives surfaces a new role, such as
+//! panels, needs this one, for [`SurfaceRole`].
+
+#![forbid(unsafe_code)]
+
+mod buffer;
+mod connection;
+mod error;
+mod role;
+mod surface;
+
+pub use connection::{Event, Reading, SurfaceId, Wayland};
+pub use error::WaylandError;
+pub use role::{RoleEvent, SurfaceRole, WindowOptions};
+/// The version of the library whose types [`SurfaceRole`] uses.
+pub use wayland_client;

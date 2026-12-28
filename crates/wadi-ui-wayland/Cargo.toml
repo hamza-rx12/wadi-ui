@@ -1,0 +1,15 @@
+[package]
+name = "wadi-ui-wayland"
+description = "The Wayland backend of wadi-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+wadi-ui-core.workspace = true
+smithay-client-toolkit.workspace = true
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+
+[lints]
+workspace = true
