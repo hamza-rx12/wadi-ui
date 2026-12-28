@@ -28,18 +28,29 @@ fn read(path: &Path) -> (u32, u32, Vec<u8>) {
     (info.width, info.height, pixels)
 }
 
+/// PNG files hold colours without alpha multiplied in, so that they look right when opened.
+fn png_pixels(picture: Picture<'_>) -> Vec<u8> {
+    let mut pixels = picture.pixels.to_vec();
+    for pixel in pixels.chunks_exact_mut(4) {
+        let alpha = u32::from(pixel[3]);
+        for color in &mut pixel[..3] {
+            let divided = (u32::from(*color) * 255 + alpha / 2).checked_div(alpha);
+            *color = divided.unwrap_or(0).min(255) as u8;
+        }
+    }
+    pixels
+}
+
 fn write(path: &Path, picture: Picture<'_>) {
     let file = BufWriter::new(File::create(path).unwrap());
     let mut encoder = png::Encoder::new(file, picture.width, picture.height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     let mut writer = encoder.write_header().unwrap();
-    writer.write_image_data(picture.pixels).unwrap();
+    writer.write_image_data(&png_pixels(picture)).unwrap();
 }
 
 fn assert_matches(name: &str, picture: Picture<'_>) {
-    // The stored files hold colours without alpha multiplied in. Opaque ones are the same.
-    assert!(picture.pixels.chunks(4).all(|pixel| pixel[3] == 255));
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/references");
     let stored = folder.join(format!("{name}.png"));
     if std::env::var_os("WADI_UI_UPDATE").is_some() {
@@ -48,7 +59,8 @@ fn assert_matches(name: &str, picture: Picture<'_>) {
     }
     let (width, height, pixels) = read(&stored);
     let same_size = (width, height) == (picture.width, picture.height);
-    let pairs = pixels.chunks(4).zip(picture.pixels.chunks(4));
+    let actual = png_pixels(picture);
+    let pairs = pixels.chunks(4).zip(actual.chunks(4));
     let different = pairs.filter(|(a, b)| a != b).count();
     if !same_size || different > 0 {
         let actual = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}.png"));
@@ -179,6 +191,57 @@ fn boxes_look_right_at_every_scale() {
         build(ui.tree_mut()).unwrap();
         assert_eq!(ui.draw(), Ok(true));
         assert_matches(&format!("boxes-{scale}"), ui.picture());
+    }
+}
+
+/// A window that is see-through, with a panel that has all kinds of edges on it.
+#[test]
+fn transparent_windows_keep_their_alpha() {
+    for scale in [1.0, 1.6] {
+        let mut ui = Headless::new(Viewport::new(120, 60, scale).unwrap());
+        let tree = ui.tree_mut();
+        let window = BoxStyle {
+            padding: Insets::all(6.0),
+            ..BoxStyle::default()
+        };
+        tree.set_style(tree.root(), window).unwrap();
+        let panel = BoxStyle {
+            grow: 1.0,
+            align: Align::Center,
+            justify: Justify::SpaceBetween,
+            padding: Insets::all(8.0),
+            border: 1.0,
+            border_color: INK,
+            radius: 12.0,
+            background: Color::rgba(244, 241, 234, 160),
+            ..BoxStyle::default()
+        };
+        let panel = tree.add(tree.root(), panel).unwrap();
+        let glass = BoxStyle {
+            border: 3.0,
+            border_color: Color::rgba(44, 48, 60, 128),
+            radius: 6.0,
+            ..px(22.0, 22.0, Color::rgba(214, 74, 58, 128))
+        };
+        let solid = BoxStyle {
+            border_color: INK,
+            background: YELLOW,
+            ..glass
+        };
+        let frame = BoxStyle {
+            background: Color::TRANSPARENT,
+            ..solid
+        };
+        for style in [glass, solid, frame] {
+            tree.add(panel, style).unwrap();
+        }
+        assert_eq!(ui.draw(), Ok(true));
+        let picture = ui.picture();
+        assert_eq!(picture.pixel(0, 0), Some([0; 4]));
+        // Multiplied into the colours, alpha is never smaller than one of them.
+        let mut pixels = picture.pixels.chunks(4);
+        assert!(pixels.all(|pixel| pixel[..3].iter().all(|color| *color <= pixel[3])));
+        assert_matches(&format!("transparent-{scale}"), picture);
     }
 }
 

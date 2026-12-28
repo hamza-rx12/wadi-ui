@@ -13,7 +13,9 @@ use vello_cpu::peniko::Fill;
 use vello_cpu::{PixmapMut, RenderContext, RenderSettings, ResetOptions, Resources};
 use wadi_ui_core::{BoxShape, Color, Command, Frame, MAX_PIXELS, PixelRect};
 
-/// Curves may be this far from their exact shape, in pixels. Less cannot be seen.
+/// Curves may be this far from their exact shape, in pixels. `vello_cpu` then draws them with
+/// straight lines that may be 0.25 pixels off. A value of 0.001 here took 12 to 37% longer and
+/// made only one of three measured corners better.
 const TOLERANCE: f64 = 0.1;
 
 /// Why a frame could not be painted.
