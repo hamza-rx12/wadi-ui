@@ -42,6 +42,21 @@ pub struct Counters {
     pub marked: u64,
 }
 
+impl Counters {
+    pub(crate) fn new(view: &View, painted_pixels: u64) -> Self {
+        let view = view.counters();
+        Self {
+            layouts: view.layouts,
+            placed: view.placed,
+            frames: view.frames,
+            painted_pixels,
+            shaped: view.shaped,
+            bindings: view.bindings,
+            marked: view.marked,
+        }
+    }
+}
+
 /// What a [`Headless`] drew last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Picture<'a> {
@@ -151,15 +166,6 @@ impl Headless {
 
     /// Work done so far.
     pub fn counters(&self) -> Counters {
-        let view = self.view.counters();
-        Counters {
-            layouts: view.layouts,
-            placed: view.placed,
-            frames: view.frames,
-            painted_pixels: self.painted_pixels,
-            shaped: view.shaped,
-            bindings: view.bindings,
-            marked: view.marked,
-        }
+        Counters::new(&self.view, self.painted_pixels)
     }
 }

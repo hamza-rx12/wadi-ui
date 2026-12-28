@@ -1,0 +1,415 @@
+//! The loop: it sleeps until something happens, handles it, and draws what changed.
+//!
+//! Nothing in here is borrowed while a function of the application runs, except the elements of a
+//! window while its bindings run. So those functions can do everything: open and close windows,
+//! start and stop timers, or let the loop turn.
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::fmt;
+use std::io;
+use std::ops::ControlFlow;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
+use wadi_ui_core::BindingError;
+use wadi_ui_render::{PaintError, PixelOrder};
+use wadi_ui_wayland::{Event, Wayland, WaylandError};
+
+use crate::App;
+use crate::messages::{Inbox, Waker, Watched};
+use crate::timers::Timers;
+use crate::window::Shown;
+
+/// A window that draws often needs memory for two or three pictures. After this time without a
+/// change it keeps one.
+const QUIET: Duration = Duration::from_secs(5);
+
+/// Why a window cannot be shown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WindowError {
+    /// Something is wrong with the compositor.
+    Wayland(WaylandError),
+    /// A picture could not be drawn.
+    Paint(PaintError),
+    /// The system could not wait for the next event.
+    System(String),
+}
+
+impl fmt::Display for WindowError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Wayland(error) => write!(f, "{error}"),
+            Self::Paint(error) => write!(f, "cannot draw a window: {error}"),
+            Self::System(error) => write!(f, "cannot wait for events: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for WindowError {}
+
+impl From<WaylandError> for WindowError {
+    fn from(error: WaylandError) -> Self {
+        Self::Wayland(error)
+    }
+}
+
+impl From<PaintError> for WindowError {
+    fn from(error: PaintError) -> Self {
+        Self::Paint(error)
+    }
+}
+
+pub(crate) type OnError = Rc<dyn Fn(&BindingError)>;
+
+/// Everything that can make something happen.
+pub(crate) struct Events {
+    start: Instant,
+    /// Connected with the first window.
+    pub(crate) wayland: RefCell<Option<Wayland>>,
+    /// The open windows.
+    pub(crate) windows: RefCell<Vec<Rc<Shown>>>,
+    pub(crate) timers: RefCell<Timers>,
+    pub(crate) inboxes: RefCell<Vec<Rc<dyn Inbox>>>,
+    pub(crate) watches: RefCell<Vec<Rc<dyn Watched>>>,
+    waker: OnceCell<Arc<Waker>>,
+    pub(crate) on_error: RefCell<Option<OnError>>,
+    pub(crate) wakeups: Cell<u64>,
+    /// [`QUIET`], or less in tests.
+    quiet: Cell<Duration>,
+}
+
+impl fmt::Debug for Events {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Events")
+            .field("windows", &self.windows.borrow().len())
+            .field("wakeups", &self.wakeups.get())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the sleep ended for.
+#[derive(Default)]
+struct Ready {
+    messages: bool,
+    files: Vec<Rc<dyn Watched>>,
+}
+
+impl Events {
+    pub(crate) fn new() -> Self {
+        Self {
+            start: Instant::now(),
+            wayland: RefCell::new(None),
+            windows: RefCell::new(Vec::new()),
+            timers: RefCell::new(Timers::default()),
+            inboxes: RefCell::new(Vec::new()),
+            watches: RefCell::new(Vec::new()),
+            waker: OnceCell::new(),
+            on_error: RefCell::new(None),
+            wakeups: Cell::new(0),
+            quiet: Cell::new(QUIET),
+        }
+    }
+
+    /// The time since the application began.
+    pub(crate) fn now(&self) -> Duration {
+        self.start.elapsed()
+    }
+
+    pub(crate) fn waker(&self) -> io::Result<&Arc<Waker>> {
+        if let Some(waker) = self.waker.get() {
+            return Ok(waker);
+        }
+        let new = Arc::new(Waker::new()?);
+        Ok(self.waker.get_or_init(|| new))
+    }
+
+    /// When something has to happen even if nothing arrives.
+    fn deadline(&self) -> Option<Duration> {
+        let mut first = self.timers.borrow().next_due();
+        let mut wayland = self.wayland.borrow_mut();
+        for window in self.windows.borrow().iter() {
+            let Some(wayland) = wayland.as_mut() else {
+                break;
+            };
+            // Nobody can see the others change. Their time comes when they are shown. And if
+            // the elements are in use, the function that uses them made the loop turn.
+            let view = window.view.try_borrow().ok();
+            let view = view.filter(|_| wayland.time_to_draw(window.id).is_some());
+            let next = view.and_then(|view| view.next_frame());
+            let has_spare = wayland.has_spare(window.id);
+            let quiet = has_spare.then(|| window.drawn_at.get().saturating_add(self.quiet.get()));
+            first = [first, next, quiet].into_iter().flatten().min();
+        }
+        first
+    }
+
+    /// Sleeps until something happens, or until `longest` is over.
+    fn wait(&self, longest: Option<Duration>) -> Result<Ready, WindowError> {
+        let left = self.deadline().map(|due| due.saturating_sub(self.now()));
+        let timeout = [left, longest].into_iter().flatten().min();
+        // A time that is too long for the system is as good as for ever.
+        let timeout = timeout.and_then(|time| Timespec::try_from(time).ok());
+        let mut wayland = self.wayland.borrow_mut();
+        let reading = match wayland.as_mut().map(Wayland::prepare).transpose()? {
+            // Something arrived already.
+            Some(None) => return Ok(Ready::default()),
+            other => other.flatten(),
+        };
+        let watches = self.watches.borrow().clone();
+        let mut files = Vec::with_capacity(watches.len() + 2);
+        for watch in &watches {
+            files.push(PollFd::from_borrowed_fd(watch.file(), PollFlags::IN));
+        }
+        if let Some(waker) = self.waker.get() {
+            files.push(PollFd::new(waker, PollFlags::IN));
+        }
+        if let Some(reading) = &reading {
+            let mut flags = PollFlags::IN;
+            flags.set(PollFlags::OUT, reading.wants_to_write());
+            files.push(PollFd::from_borrowed_fd(reading.socket(), flags));
+        }
+        match poll(&mut files, timeout.as_ref()) {
+            // A signal is a reason to look around.
+            Ok(_) | Err(Errno::INTR) => {}
+            Err(error) => return Err(WindowError::System(error.to_string())),
+        }
+        self.wakeups.set(self.wakeups.get() + 1);
+        let is_ready = |file: &PollFd<'_>| !file.revents().is_empty();
+        let mut others = files[watches.len()..].iter();
+        let messages = self.waker.get().is_some() && others.next().is_some_and(is_ready);
+        let socket = others.next().is_some_and(|file| {
+            let found = file.revents();
+            found.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
+        });
+        let is_file_ready: Vec<_> = files[..watches.len()].iter().map(is_ready).collect();
+        drop(files);
+        if let (Some(wayland), Some(reading)) = (wayland.as_mut(), reading) {
+            wayland.read(reading, socket)?;
+        }
+        let ready = watches.into_iter().zip(is_file_ready);
+        let files = ready.filter(|(_, is_ready)| *is_ready);
+        Ok(Ready {
+            messages,
+            files: files.map(|(watch, _)| watch).collect(),
+        })
+    }
+
+    /// Runs the functions of the application for everything that happened.
+    fn handle(&self, app: &App, ready: Ready) -> Result<(), WindowError> {
+        let events = match self.wayland.borrow_mut().as_mut() {
+            Some(wayland) => wayland.dispatch()?,
+            None => Vec::new(),
+        };
+        for event in events {
+            let (Event::CloseRequested(id) | Event::Closed(id)) = event;
+            let windows = self.windows.borrow();
+            let window = windows.iter().find(|window| window.id == id).cloned();
+            drop(windows);
+            let Some(window) = window else {
+                continue;
+            };
+            let ask = window.on_close.borrow_mut().take();
+            match (event, ask) {
+                (Event::CloseRequested(_), Some(mut ask)) => {
+                    ask();
+                    // It may have closed the window, or chosen another function.
+                    if window.is_open.get() {
+                        window.on_close.borrow_mut().get_or_insert(ask);
+                    }
+                }
+                _ => app.close(&window),
+            }
+        }
+        if ready.messages {
+            if let Some(waker) = self.waker.get() {
+                waker.reset();
+            }
+            let inboxes = self.inboxes.borrow().clone();
+            for inbox in inboxes {
+                if inbox.handle() == ControlFlow::Break(()) {
+                    let mut inboxes = self.inboxes.borrow_mut();
+                    inboxes.retain(|other| !Rc::ptr_eq(other, &inbox));
+                }
+            }
+        }
+        for watch in ready.files {
+            if watch.call() == ControlFlow::Break(()) {
+                let mut watches = self.watches.borrow_mut();
+                watches.retain(|other| !Rc::ptr_eq(other, &watch));
+            }
+        }
+        self.run_timers();
+        Ok(())
+    }
+
+    fn run_timers(&self) {
+        let now = self.now();
+        let end = self.timers.borrow().end();
+        loop {
+            let due = self.timers.borrow_mut().take_due(now, end);
+            let Some((due, id, mut waiting)) = due else {
+                return;
+            };
+            waiting.run();
+            let now = self.now();
+            self.timers.borrow_mut().put_back(due, id, waiting, now);
+        }
+    }
+
+    /// Draws every window that looks different, if the compositor wants a picture.
+    fn draw(&self, app: &App) -> Result<(), WindowError> {
+        let mut index = 0;
+        // Functions of the application can open and close windows meanwhile.
+        while let Some(window) = {
+            let windows = self.windows.borrow();
+            windows.get(index).cloned()
+        } {
+            self.draw_window(app, &window)?;
+            if window.is_open.get() {
+                index += 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn draw_window(&self, app: &App, window: &Shown) -> Result<(), WindowError> {
+        let is_quiet = self.now().saturating_sub(window.drawn_at.get()) >= self.quiet.get();
+        let time = |wayland: &mut Wayland| {
+            if is_quiet {
+                wayland.drop_spare(window.id);
+            }
+            wayland.time_to_draw(window.id)
+        };
+        let Some(viewport) = app.with_backend(time).flatten() else {
+            return Ok(());
+        };
+        let Ok(mut view) = window.view.try_borrow_mut() else {
+            // The function that uses the elements made the loop turn. It will be back.
+            return Ok(());
+        };
+        view.set_viewport(viewport);
+        view.tree_mut().update();
+        let errors = view.tree_mut().take_errors();
+        if window.is_open.get() {
+            let now = self.now();
+            let mut shared = app.shared();
+            let shared = &mut *shared;
+            let mut wayland = self.wayland.borrow_mut();
+            let Some(wayland) = wayland.as_mut() else {
+                return Ok(());
+            };
+            if let Some(frame) = view.frame(now, &mut shared.fonts) {
+                let before = shared.painter.painted_pixels();
+                wayland.draw(window.id, &frame, |areas, pixels| {
+                    let painted = shared
+                        .painter
+                        .paint(&frame, areas, PixelOrder::Bgra, pixels);
+                    painted.map_err(WindowError::from)
+                })?;
+                let drawn = shared.painter.painted_pixels() - before;
+                window
+                    .painted_pixels
+                    .set(window.painted_pixels.get() + drawn);
+                window.drawn_at.set(now);
+            } else {
+                wayland.skip(window.id);
+            }
+        }
+        drop(view);
+        self.report(&errors);
+        Ok(())
+    }
+
+    /// Mistakes in bindings must not go unnoticed.
+    fn report(&self, errors: &[BindingError]) {
+        if errors.is_empty() {
+            return;
+        }
+        let on_error = self.on_error.borrow().clone();
+        for error in errors {
+            match &on_error {
+                Some(on_error) => on_error(error),
+                None => eprintln!("wadi-ui: {error}"),
+            }
+        }
+    }
+
+    /// One turn. Returns whether there is still a window.
+    pub(crate) fn turn(&self, app: &App, longest: Option<Duration>) -> Result<bool, WindowError> {
+        let turn = || {
+            // Things can have changed since the last turn.
+            self.draw(app)?;
+            if self.windows.borrow().is_empty() {
+                return Ok(());
+            }
+            let ready = self.wait(longest)?;
+            self.handle(app, ready)?;
+            self.draw(app)
+        };
+        let result = turn();
+        if result.is_err() {
+            // The connection is of no use any more, and neither are the windows on it.
+            self.wayland.take();
+            app.quit();
+        }
+        result.map(|()| !self.windows.borrow().is_empty())
+    }
+}
+
+#[cfg(test)]
+#[path = "../../../tests/support/compositor.rs"]
+mod compositor;
+
+#[cfg(test)]
+mod tests {
+    use wadi_ui_core::{Color, Property};
+    use wadi_ui_wayland::WindowOptions;
+
+    use super::compositor::{Compositor, EVERYTHING};
+    use super::*;
+
+    #[test]
+    fn a_window_at_rest_keeps_one_picture() {
+        let app = App::without_system_fonts();
+        let (mut compositor, socket) = Compositor::new(EVERYTHING);
+        compositor.desk.keeps = 1;
+        compositor.during(|| app.connect_to(socket)).unwrap();
+        let window = app.open(&WindowOptions::default()).unwrap();
+        let mut settle = || {
+            for _ in 0..5 {
+                app.turn(Some(Duration::ZERO)).unwrap();
+                compositor.turn();
+                if window.counters().frames == 0 && compositor.desk.surfaces[0].commits == 1 {
+                    compositor.desk.configure(0, 0, 0, &[]);
+                }
+            }
+        };
+        let events = app.events();
+        let has_spare = || {
+            let mut wayland = events.wayland.borrow_mut();
+            wayland.as_mut().unwrap().has_spare(window.shown.id)
+        };
+        settle();
+        assert!(!has_spare());
+        assert_eq!(events.deadline(), None);
+        for value in 0..5 {
+            let color = Color::rgb(value, 0, 0);
+            window.tree(|tree| tree.set(tree.root(), Property::Background, color).unwrap());
+            settle();
+        }
+        assert!(has_spare());
+        let due = window.shown.drawn_at.get() + QUIET;
+        assert_eq!(events.deadline(), Some(due));
+
+        // It wakes up once for this, and then never again.
+        events.quiet.set(Duration::from_millis(20));
+        while has_spare() {
+            app.turn(Some(QUIET / 50)).unwrap();
+        }
+        assert_eq!(events.deadline(), None);
+        assert!(events.now() < due);
+    }
+}

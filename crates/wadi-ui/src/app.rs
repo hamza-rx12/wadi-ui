@@ -1,19 +1,51 @@
 //! What the windows of an application share.
 
 use std::cell::{RefCell, RefMut};
+use std::io;
+use std::ops::ControlFlow;
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
 use std::rc::Rc;
+use std::time::Duration;
 
-use wadi_ui_core::{Derived, FontError, Fonts, Runtime, Signal};
+use wadi_ui_core::{BindingError, Derived, FontError, Fonts, Runtime, Signal, Viewport};
 use wadi_ui_render::Painter;
+use wadi_ui_wayland::{SurfaceId, SurfaceRole, Wayland, WindowOptions};
+
+use crate::events::Events;
+use crate::messages::{Watch, inbox};
+use crate::window::Shown;
+use crate::{Sender, Timer, Window, WindowError};
 
 /// An application. Everything that is opened with it shares its fonts, glyphs and state.
 ///
 /// A clone is the same application. It belongs to one thread.
+///
+/// ```no_run
+/// use std::time::Duration;
+/// use wadi_ui::{App, Property, TextStyle, WindowOptions};
+///
+/// let app = App::new();
+/// let window = app.open(&WindowOptions {
+///     title: "Seconds".to_owned(),
+///     size: (200, 80),
+///     ..WindowOptions::default()
+/// })?;
+/// let seconds = app.signal(0);
+/// window.tree(|tree| {
+///     let label = tree.add_label(tree.root(), "", TextStyle::default())?;
+///     tree.bind(label, Property::Text, seconds.map(|n| format!("{n} seconds")))
+/// })?;
+/// app.every(Duration::from_secs(1), move || seconds.update(|n| *n += 1));
+/// app.run()?;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
 #[derive(Clone, Debug)]
 pub struct App {
     shared: Rc<RefCell<Shared>>,
     /// Not in `shared`, because closures of the application use it at any time.
     runtime: Runtime,
+    events: Rc<Events>,
 }
 
 #[derive(Debug)]
@@ -45,7 +77,169 @@ impl App {
         Self {
             shared: Rc::new(RefCell::new(Shared { fonts, painter })),
             runtime: Runtime::new(),
+            events: Rc::new(Events::new()),
         }
+    }
+
+    /// Opens a window. It shows up in [`App::run`]. The first one connects to the compositor.
+    pub fn open(&self, options: &WindowOptions) -> Result<Window, WindowError> {
+        self.show(options.size, |wayland| wayland.open_window(options))
+    }
+
+    /// Opens a surface with a role that this library does not know, such as a panel. Everything
+    /// else is the same as for a window.
+    pub fn open_with_role(
+        &self,
+        role: impl SurfaceRole + 'static,
+        size: (u32, u32),
+    ) -> Result<Window, WindowError> {
+        self.show(size, |wayland| wayland.open_with_role(Box::new(role), size))
+    }
+
+    fn show(
+        &self,
+        size: (u32, u32),
+        open: impl FnOnce(&mut Wayland) -> Result<SurfaceId, wadi_ui_wayland::WaylandError>,
+    ) -> Result<Window, WindowError> {
+        let mut wayland = self.events.wayland.borrow_mut();
+        let wayland = match &mut *wayland {
+            Some(wayland) => wayland,
+            none => none.insert(Wayland::connect()?),
+        };
+        let id = open(wayland)?;
+        let window = Window::new(self, id, viewport(size));
+        let shown = Rc::clone(&window.shown);
+        self.events.windows.borrow_mut().push(shown);
+        Ok(window)
+    }
+
+    /// Uses a connection to a compositor that is open already, instead of the one of the
+    /// session. It has no effect on windows that are open.
+    pub fn connect_to(&self, compositor: UnixStream) -> Result<(), WindowError> {
+        let wayland = Wayland::connect_to(compositor)?;
+        self.events.wayland.borrow_mut().get_or_insert(wayland);
+        Ok(())
+    }
+
+    /// Shows the windows and handles events, until the last window is closed.
+    ///
+    /// An error means that the compositor is gone. All windows are closed then.
+    pub fn run(&self) -> Result<(), WindowError> {
+        while self.turn(None)? {}
+        Ok(())
+    }
+
+    /// Waits for something to happen, but not longer than `longest`, handles it and draws.
+    /// Returns whether there is still a window.
+    ///
+    /// For programs with a loop of their own, and for tests. Others use [`App::run`].
+    pub fn turn(&self, longest: Option<Duration>) -> Result<bool, WindowError> {
+        self.events.turn(self, longest)
+    }
+
+    /// Closes all windows, which ends [`App::run`].
+    pub fn quit(&self) {
+        let windows = self.events.windows.borrow().clone();
+        for window in windows {
+            self.close(&window);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn events(&self) -> &Events {
+        &self.events
+    }
+
+    pub(crate) fn close(&self, window: &Rc<Shown>) {
+        window.is_open.set(false);
+        // It can own what the application stored in it.
+        let on_close = window.on_close.borrow_mut().take();
+        let mut windows = self.events.windows.borrow_mut();
+        windows.retain(|other| !Rc::ptr_eq(other, window));
+        drop(windows);
+        self.with_backend(|wayland| wayland.close(window.id));
+        drop(on_close);
+    }
+
+    /// The backend, if there is one. No function of the application may run meanwhile.
+    pub(crate) fn with_backend<R>(&self, with: impl FnOnce(&mut Wayland) -> R) -> Option<R> {
+        self.events.wayland.borrow_mut().as_mut().map(with)
+    }
+
+    /// Runs a function once, after some time. Needs [`App::run`].
+    pub fn after(&self, delay: Duration, run: impl FnOnce() + 'static) -> Timer {
+        let mut run = Some(run);
+        let call = move || {
+            if let Some(run) = run.take() {
+                run();
+            }
+        };
+        self.start_timer(delay, None, Box::new(call))
+    }
+
+    /// Runs a function again and again. Needs [`App::run`].
+    ///
+    /// The rhythm does not drift. When the computer slept, it goes on without catching up.
+    pub fn every(&self, period: Duration, run: impl FnMut() + 'static) -> Timer {
+        self.start_timer(period, Some(period), Box::new(run))
+    }
+
+    fn start_timer(
+        &self,
+        delay: Duration,
+        period: Option<Duration>,
+        call: Box<dyn FnMut()>,
+    ) -> Timer {
+        let due = self.events.now().saturating_add(delay);
+        Timer {
+            key: self.events.timers.borrow_mut().add(due, period, call),
+            events: Rc::downgrade(&self.events),
+        }
+    }
+
+    /// Lets other threads send messages. The function gets them one by one in [`App::run`], on
+    /// this thread, so it can change signals and elements.
+    ///
+    /// ```no_run
+    /// use wadi_ui::App;
+    ///
+    /// let app = App::new();
+    /// let weather = app.signal(String::new());
+    /// let sender = app.receive(move |text| weather.set(text))?;
+    /// std::thread::spawn(move || sender.send("Sunny".to_owned()));
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    ///
+    /// It ends with the last [`Sender`]. An error means that the system has no more files.
+    pub fn receive<T: 'static>(&self, handle: impl FnMut(T) + 'static) -> io::Result<Sender<T>> {
+        let (sender, inbox) = inbox(self.events.waker()?, handle);
+        self.events.inboxes.borrow_mut().push(inbox);
+        Ok(sender)
+    }
+
+    /// Runs a function in [`App::run`] whenever a file, a socket or a pipe can be read.
+    ///
+    /// The function has to read what is there, or it is called again at once. At the end of the
+    /// file and after an error it is called too, and has to return [`ControlFlow::Break`]. That
+    /// closes the file.
+    pub fn watch<F: AsFd + 'static>(
+        &self,
+        file: F,
+        read: impl FnMut(&F) -> ControlFlow<()> + 'static,
+    ) {
+        let call = RefCell::new(read);
+        let watch = Rc::new(Watch { file, call });
+        self.events.watches.borrow_mut().push(watch);
+    }
+
+    /// Gets the errors of bindings in windows, instead of the standard error output.
+    pub fn on_error(&self, handle: impl Fn(&BindingError) + 'static) {
+        *self.events.on_error.borrow_mut() = Some(Rc::new(handle));
+    }
+
+    /// How often [`App::run`] stopped sleeping. An application at rest stays at one number.
+    pub fn wakeups(&self) -> u64 {
+        self.events.wakeups.get()
     }
 
     /// State that can be changed. What reads it in a [`Tree::bind`](crate::Tree::bind) is
@@ -100,4 +294,10 @@ impl App {
     pub(crate) fn runtime(&self) -> &Runtime {
         &self.runtime
     }
+}
+
+/// The size until the compositor has chosen one.
+fn viewport(size: (u32, u32)) -> Viewport {
+    let [width, height] = [size.0, size.1].map(|side| side.clamp(1, wadi_ui_core::MAX_PIXELS));
+    Viewport::new(width, height, 1.0).expect("the size was limited above")
 }

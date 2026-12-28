@@ -1,6 +1,6 @@
 //! A general-purpose UI library for Linux and Wayland.
 //!
-//! It cannot open windows yet. [`Headless`] draws an interface into memory:
+//! [`App`] opens windows. [`Headless`] draws an interface into memory, for tests:
 //!
 //! ```
 //! use wadi_ui::{App, BoxStyle, Color, Headless, Length, Viewport};
@@ -27,13 +27,24 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod events;
 mod headless;
+mod messages;
+mod timers;
+mod window;
 
 pub use app::App;
+pub use events::WindowError;
 pub use headless::{Counters, Headless, Picture};
+pub use messages::Sender;
+pub use timers::Timer;
 pub use wadi_ui_core::{
     Align, BindingError, BoxStyle, Color, Derived, Direction, ElementId, Failure, FontError,
     FontFamily, Insets, Justify, Length, MAX_DEPTH, MAX_FONT_SIZE, MAX_LENGTH, MAX_PIXELS,
     Property, Role, Run, Signal, TextAlign, TextStyle, Tree, TreeError, Viewport, ViewportError,
 };
 pub use wadi_ui_render::PaintError;
+/// For implementing a [`SurfaceRole`].
+pub use wadi_ui_wayland::wayland_client;
+pub use wadi_ui_wayland::{RoleEvent, SurfaceRole, WaylandError, WindowOptions};
+pub use window::Window;

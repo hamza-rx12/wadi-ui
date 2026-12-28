@@ -8,9 +8,14 @@ publish.workspace = true
 [dependencies]
 wadi-ui-core.workspace = true
 wadi-ui-render.workspace = true
+wadi-ui-wayland.workspace = true
+rustix.workspace = true
 
 [dev-dependencies]
 png.workspace = true
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["server"] }
+wayland-server.workspace = true
 
 [[bench]]
 name = "boxes"
