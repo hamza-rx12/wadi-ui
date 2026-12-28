@@ -91,8 +91,23 @@ pub(crate) trait Binding {
 
     fn run(&self, tree: &mut Tree, run: &Run) -> Result<(), Failure>;
 
-    /// Another binding took its place.
-    fn replaced(&self, _tree: &mut Tree, _element: ElementId) {}
+    /// Takes back what it added to the tree, because it ends before its element does.
+    fn end(&self, _tree: &mut Tree, _element: ElementId) {}
+}
+
+/// A binding in its first run. If that fails, also by a panic, nothing of it stays.
+struct Unfinished<'a> {
+    tree: &'a mut Tree,
+    element: ElementId,
+    binding: Option<&'a dyn Binding>,
+}
+
+impl Drop for Unfinished<'_> {
+    fn drop(&mut self) {
+        if let Some(binding) = self.binding {
+            binding.end(self.tree, self.element);
+        }
+    }
 }
 
 impl fmt::Debug for dyn Binding {
@@ -277,16 +292,20 @@ impl Tree {
         // half there.
         let queue = Rc::clone(&self.bindings.queue);
         let _no_update = queue.start();
-        match self.run(&*binding, &run) {
+        let mut unfinished = Unfinished {
+            tree: self,
+            element,
+            binding: Some(&*binding),
+        };
+        match unfinished.tree.run(&*binding, &run) {
             Ok(()) => {}
-            Err(Failure::Refused(error)) => {
-                binding.replaced(self, element);
-                return Err(error);
-            }
-            Err(failure) => self.bindings.report(run, failure),
+            Err(Failure::Refused(error)) => return Err(error),
+            Err(failure) => unfinished.tree.bindings.report(run, failure),
         }
+        unfinished.binding = None;
+        drop(unfinished);
         if let Some(old) = self.keep_binding(element, binding)? {
-            old.replaced(self, element);
+            old.end(self, element);
         }
         Ok(())
     }

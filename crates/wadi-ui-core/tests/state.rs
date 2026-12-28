@@ -740,6 +740,14 @@ fn a_row_that_cannot_be_built_leaves_nothing_behind() {
     items.set(vec![4, 10, 3]);
     let panicked = catch_unwind(AssertUnwindSafe(|| tree.update()));
     assert!(panicked.is_err());
+    // Also not of the rows before it, if the list is new.
+    let new = tree.add(tree.root(), BoxStyle::default()).unwrap();
+    let panicked = catch_unwind(AssertUnwindSafe(|| {
+        tree.bind_list(new, items.map(Vec::clone), |n| *n, build)
+    }));
+    assert!(panicked.is_err());
+    assert_eq!(tree.children(new), Ok(&[][..]));
+    tree.remove(new).unwrap();
     items.set(vec![2, 4, 3]);
     tree.update();
     assert_eq!(tree.children(list).unwrap().len(), 3);

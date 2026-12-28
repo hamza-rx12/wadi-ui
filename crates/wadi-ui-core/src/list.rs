@@ -195,7 +195,7 @@ where
             .and(result)
     }
 
-    fn replaced(&self, tree: &mut Tree, list: ElementId) {
+    fn end(&self, tree: &mut Tree, list: ElementId) {
         let rows = self.rows.take();
         let elements = rows.values().map(|row| row.element).collect();
         // It fails if the list is gone, and then its rows are too.
