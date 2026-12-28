@@ -5,7 +5,7 @@ kept outside of this repository.
 
 | Milestone | Outcome | State |
 | --- | --- | --- |
-| U01 | Workspace, element tree, layout and a picture without a display | Ready for review |
+| U01 | Workspace, element tree, layout and a picture without a display | Done |
 | U02 | Text in every script | Next |
 | U03 | State that updates only what uses it | |
 | U04 | Draw only what changed | |
