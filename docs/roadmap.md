@@ -78,6 +78,9 @@ stripped notes example has 1.4 MiB.
   They come with their first user.
 - A box that is 1 logical pixel wide is 1 or 2 pixels wide at scale 1.6, depending on where it
   is. Borders are always the same width. A separator element should follow the border rule.
+- Round corners differ from the exact shape by up to 49 of 255 in single pixels, because
+  `vello_cpu` allows curves to be 0.25 pixels off. A see-through background can still show a
+  little outside of an opaque round border.
 - A handle used with a different tree than its own is not noticed.
 - Memory for elements is kept at its largest size until the view is dropped.
 - CI is written but has never run, because the repository has no remote.

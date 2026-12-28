@@ -121,41 +121,38 @@ impl Painter {
     fn draw_box(&mut self, shape: &BoxShape) {
         let outer = rect(shape.rect);
         let radius = f64::from(shape.radius);
-        let border = f64::from(shape.border);
         if shape.border == 0 || shape.border_color.a == 0 {
             self.fill(outer, radius, shape.background);
             return;
         }
-        // A border that is not opaque shows the background through. Under an opaque one the
-        // background ends halfway, so its colour cannot shine out at round corners.
+        let border = f64::from(shape.border);
+        let inner = outer.inset(-border);
+        let is_open = inner.width() > 0.0 && inner.height() > 0.0;
+        if shape.border_color.a == 255 && (shape.background.a == 255 || !is_open) {
+            // Nothing shows through, so the inside can simply cover the rest. The background
+            // never comes near the outer edge and cannot shine out at round corners.
+            self.fill(outer, radius, shape.border_color);
+            self.fill(inner, radius - border, shape.background);
+            return;
+        }
+        // A see-through border shows the background. Under an opaque one it ends halfway.
         let hidden = if shape.border_color.a == 255 {
             border / 2.0
         } else {
             0.0
         };
         self.fill(outer.inset(-hidden), radius - hidden, shape.background);
-        let inner = outer.inset(-border);
-        if inner.width() <= 0.0 || inner.height() <= 0.0 {
+        if !is_open {
             self.fill(outer, radius, shape.border_color);
-        } else if radius > 0.0 {
-            self.path.truncate(0);
-            self.outline(outer, radius);
-            self.outline(inner, radius - border);
-            self.context.set_paint(paint(shape.border_color));
-            self.context.set_fill_rule(Fill::EvenOdd);
-            self.context.fill_path(&self.path);
-            self.context.set_fill_rule(Fill::NonZero);
-        } else {
-            self.context.set_paint(paint(shape.border_color));
-            for side in [
-                Rect::new(outer.x0, outer.y0, outer.x1, inner.y0),
-                Rect::new(outer.x0, inner.y1, outer.x1, outer.y1),
-                Rect::new(outer.x0, inner.y0, inner.x0, inner.y1),
-                Rect::new(inner.x1, inner.y0, outer.x1, inner.y1),
-            ] {
-                self.context.fill_rect(&side);
-            }
+            return;
         }
+        self.path.truncate(0);
+        self.outline(outer, radius);
+        self.outline(inner, radius - border);
+        self.context.set_paint(paint(shape.border_color));
+        self.context.set_fill_rule(Fill::EvenOdd);
+        self.context.fill_path(&self.path);
+        self.context.set_fill_rule(Fill::NonZero);
     }
 
     fn fill(&mut self, rect: Rect, radius: f64, color: Color) {
@@ -224,6 +221,62 @@ mod tests {
             assert_eq!(refused, Err(PaintError::FrameSize));
         }
         assert_eq!(painter.painted_pixels(), 0);
+    }
+
+    /// Draws one shape on black, 40 pixels wide and high.
+    fn on_black(shape: BoxShape) -> Vec<u8> {
+        let page = BoxShape {
+            rect: PixelRect {
+                left: 0,
+                top: 0,
+                right: 40,
+                bottom: 40,
+            },
+            radius: 0.0,
+            background: Color::rgb(0, 0, 0),
+            border: 0,
+            border_color: Color::TRANSPARENT,
+        };
+        let frame = Frame {
+            commands: &[Command::Box(page), Command::Box(shape)],
+            ..frame(40, 40)
+        };
+        let mut buffer = vec![0; 40 * 40 * 4];
+        Painter::new().paint(&frame, &mut buffer).unwrap();
+        buffer
+    }
+
+    #[test]
+    fn the_background_does_not_shine_out_around_an_opaque_border() {
+        for (border, radius) in [(1, 0.0), (1, 8.0), (2, 8.0), (3, 12.0), (5, 3.0)] {
+            let card = BoxShape {
+                rect: PixelRect {
+                    left: 6,
+                    top: 6,
+                    right: 34,
+                    bottom: 34,
+                },
+                radius,
+                background: Color::rgb(255, 255, 255),
+                border,
+                border_color: Color::rgb(0, 0, 0),
+            };
+            // A black border on black cannot be seen, so only the inside may show.
+            let inside = BoxShape {
+                rect: PixelRect {
+                    left: 6 + border,
+                    top: 6 + border,
+                    right: 34 - border,
+                    bottom: 34 - border,
+                },
+                radius: radius - border as f32,
+                border: 0,
+                ..card
+            };
+            let pairs = on_black(card).into_iter().zip(on_black(inside));
+            let worst = pairs.map(|(a, b)| a.abs_diff(b)).max();
+            assert_eq!(worst, Some(0), "border {border}, radius {radius}");
+        }
     }
 
     #[test]
