@@ -96,11 +96,16 @@ Each step runs only for elements that carry its mark.
 
 | A change of | Text | Layout | Area to draw |
 |---|---|---|---|
-| Colour, opacity | - | - | the element |
-| Position, scale, scrolling | - | - | old and new place |
-| Size, padding, gap | - | from the nearest fixed-size parent | everything that moved |
-| Text, font | this label | only if its size changed | the label, and what moved |
+| Colour, radius, opacity | - | - | the element |
+| Size, padding, gap, clip | - | from the nearest part with a fixed size | what looks different |
+| Text, font | this label | from the nearest part with a fixed size | what looks different |
+| Order of children | - | from the nearest part with a fixed size | what looks different |
 | Same value again | - | - | nothing |
+
+Since U04 the areas come from the result and not from the marks. The new list of draw commands
+is compared with the last one, and the places of all commands that are not in both are drawn
+again. So a mark that is missing or too much can cost time but cannot leave old pixels behind.
+Position and scrolling come with their first user.
 
 ## Partial drawing
 
@@ -114,10 +119,11 @@ pixels as a full redraw in all 120 steps of each case.
 | Window 2880x1800, 200 elements | 31 | 45 | 5449 | 57 |
 
 This matters far more than the programming model. `vello_cpu` draws a small scene straight
-into its place in the large buffer, so nothing is copied.
+into its place in the large buffer, so nothing is copied. The numbers of the finished library
+are in [performance.md](performance.md#partial-drawing).
 
-Two limits. On transparent windows the area must be cleared first, because `vello_cpu` can
-only draw over old pixels. And Wadi accepts only the two pixel formats that Wayland
+Two limits. The area must be cleared first, because `vello_cpu` can only draw over old pixels.
+And Wadi accepts only the two pixel formats that Wayland
 guarantees, while `vello_cpu` writes a third, so the changed area must be converted there.
 
 The compositor pays too. With a small change 60 times per second in a 2880x1800 window

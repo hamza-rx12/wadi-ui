@@ -122,6 +122,45 @@ Measured in turns with U02 on the same day, medians of 3 rounds:
 | One text among 100 labels, commands | 47 us | 45 us |
 | Paint 100 labels | 4.7 ms | 4.7 ms |
 
+## Partial drawing
+
+`taskset -c 0 cargo bench --bench windows`, median of 3 rounds in U04, with the processor limited
+to 2 GHz and the profile "power-saver". Half of the elements are cards with round corners, the
+other half are labels in them. The research table ran at full speed, about twice as fast.
+
+| From the change to the pixels | Bar 2880x51, 12 elements | Window 1440x900, 74 | Window 1440x900, 100 | Window 2880x1800, 200 |
+| --- | --- | --- | --- | --- |
+| Paint everything | 0.24 ms | 2.0 ms | 2.4 ms | 7.2 ms |
+| One text, all steps | 56 us | 65 us | **69 us** | 83 us |
+| of that shaping, layout and commands | 26 us | 35 us | 38 us | 52 us |
+| One colour, all steps | 31 us | 38 us | 41 us | 52 us |
+| The first and the last text | 108 us | 118 us | 123 us | 139 us |
+| Research: draw everything, and the change | 240 and 27 us | 1588 and 35 us | | 5449 and 57 us |
+
+- The limit is 0.2 ms for one label among 100 elements. It takes 69 us, although the processor ran
+  at half its speed. One changed label paints 980 of 1.3 million pixels.
+- In the bench `labels` a changed text moves five others in its row, which are also Arabic and Chinese
+  and up to 29 pixels high. Painting them takes 0.50 ms, and all 100 labels 5.1 ms. So the limit
+  holds for a label that keeps its place, not for a whole row.
+- One changed box among 100 takes 9 us and 11 us to paint, instead of 0.79 ms.
+- An area costs about 3.5 us and 2 ns for each pixel. A text that it touches costs about 30 us more.
+
+Measured in turns with U03 on the same day, medians of 3 rounds:
+
+| | U03 | U04 |
+| --- | --- | --- |
+| One colour among 100 and 2000 boxes, commands | 4.8 and 83 us | 8.8 and 163 us |
+| One size among 100 and 2000 boxes, with layout | 13 and 121 us | 18 and 203 us |
+| First layout of 2000 boxes | 1.60 ms | 1.73 ms |
+| One text among 100 and 2000 labels, commands | 45 and 415 us | 51 and 463 us |
+| Paint 100 and 2000 boxes completely | 0.79 and 10.9 ms | 0.79 and 10.7 ms |
+| Paint 100 labels completely | 4.7 ms | 5.1 ms |
+| An element without a binding or name | 603 bytes | 643 bytes |
+| Process PSS with 100 boxes | 7.4 MiB | 7.5 MiB |
+
+- Comparing the commands costs about 0.04 us for each. It is what makes the areas small.
+- A complete drawing of labels is 9% slower, because each text is cut at its bounds.
+
 ## Counters
 
 These decide pass or fail in the tests.
@@ -134,6 +173,13 @@ These decide pass or fail in the tests.
 | Text or font size of one label among 100 | 1 | 1 | 1 | not measured |
 | Size of the window, if no line changes | 1 | 1 | 0 | not measured |
 | Scale of a window with 100 labels | 1 | 1 | 100 | not measured |
+
+| Change in a window with 102 elements | Elements laid out | Pixels painted |
+| --- | --- | --- |
+| Text of one label | at most 4 | less than 70x20 of 800x1200 |
+| Colour of one label | 0 | less than 70x20 |
+| Height of one row among 50 | at most 10 | only from that row down |
+| An element outside of a clip, or in a group with opacity 0 | not tested | 0, and no frame |
 
 | Change | Bindings run | Elements marked | Shaped |
 | --- | --- | --- | --- |

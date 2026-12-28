@@ -8,7 +8,7 @@ kept outside of this repository.
 | U01 | Workspace, element tree, layout and a picture without a display | Done |
 | U02 | Text in every script | Done |
 | U03 | State that updates only what uses it | Done |
-| U04 | Draw only what changed | In progress |
+| U04 | Draw only what changed | Ready for review |
 | U05 | A real window, and the extension point for panels | |
 
 U06 to U15 follow: input, popups, images, animation, lists, text fields, the GPU, desktop
@@ -25,7 +25,11 @@ windows, accessibility and the first release.
 - Adding, moving and removing at any time. An old handle never points to a newer element.
 - A role and a name on every element. They are stored and nothing reads them yet.
 - Pictures in memory at any size and scale, with a clock that only the test moves.
-- Counters for layouts, frames, shaped texts, bindings, marks and painted pixels. Tests count allocations themselves.
+- Only what looks different is drawn, with the same pixels as a drawing of everything. Every frame
+  says which areas changed. `show_changes` colours them for a moment.
+- Clipping to the inside of an element, also with round corners, and opacity of whole groups.
+- Counters for layouts, placed elements, frames, shaped texts, bindings, marks and painted pixels.
+  Tests count allocations themselves.
 
 Try it with `cargo run --example notes -- notes.png 1.6`.
 
@@ -164,11 +168,60 @@ row, also if the row only holds a label.
 bindings made every element 24 bytes larger and the first layout of 2000 boxes about 7% slower.
 Now an element has 603 bytes instead of 611.
 
+## Decisions in U04
+
+**The areas come from comparing draw commands.** The view makes its whole list of commands for
+each frame, which takes about 0.1 us for each. A command that was in the last list too, in the
+same order, stays. Where the others are or were is drawn again. The prompt had asked every element
+to remember its place. This is safer: moving, removing, clipping, a new order and the opacity of
+a parent need no code of their own, and a mistake in a mark cannot leave old pixels behind.
+
+**An area is drawn at its own place in the picture, with a border of one tile around it.** Four ways
+were compared in an experiment, with one label of 100x24 pixels:
+
+| | Bar 2880x51 | Window 1440x900 | Window 2880x1800 | Same pixels as a full drawing |
+| --- | --- | --- | --- | --- |
+| Move the area to the origin | 34 us | 23 us | 3.2 us | No, some bytes differ by 1 |
+| Clip the whole picture | 59 us | 38 us | 40 us | Yes |
+| Let the target begin at the area | 46 us | 26 us | 7.8 us | Yes, with the two rules below |
+| Draw everything | 630 us | 4100 us | 12,400 us | |
+
+The third one is used. Random tests found two more places where `vello_cpu` rounds differently by
+one step: it treats the 4x4 tile in which a shape begins or ends as an edge, and it adds up the
+position inside of an emoji from the first pixel that it draws. So the scene is one tile larger
+than the area, also outside of the picture, and an area that touches a text with emoji begins at the
+left side of that text. After that, 1,200,000 random areas and 6000 random sequences of 150 changes
+had no different pixel.
+
+**Text is cut at its bounds.** The core works out how far the glyphs reach from the outlines in the
+font. Of 47,000 texts in all 679 fonts of this computer 17 reached further, mostly because
+`vello_cpu` draws spikes when it makes thin Chinese letters bolder. Damaged fonts can draw
+anywhere: without the cut, one of 340 texts in randomly damaged fonts did. The cut makes a complete
+drawing of 100 labels 9% slower, and a partial one not at all.
+
+**A clip around everything avoids a panic in `vello_cpu` 0.5.** It panics when a round clip and
+something in it both go on behind the right side of the picture. The random tests found this once
+in 3000 runs. 14 million random pictures had 8082 panics without another clip around them, and none
+with one, with the same pixels. It costs time, so it is only there when it is needed. There is no
+newer version yet. Look at `paint_area` again when there is one.
+
+**Layout starts at the nearest part whose size cannot change.** Its width and height must be fixed in
+pixels, or be stretched in a parent that is fixed. `taffy` remembers results too, so this mainly
+saves the way from the root.
+
+**Two areas become one if that adds fewer than 2000 pixels, and there are at most 16.** An area costs
+about 3.5 us and a pixel 2 ns, so 2000 pixels are worth one area. Each text that an area touches
+costs about 30 us more, however little of it shows.
+
+**`opacity` and `clip` came earlier than planned,** because partial drawing has to be right with them,
+and input in U06 needs to know what is cut off. Opacity fades an element and everything in it as one
+picture. An opacity of 0 draws nothing.
+
 ## Dependencies
 
 All are maintained and under permissive licences, like everything they bring along. The
 library uses 82 crates of others, 14 of them only while building. In U01 it was 27 and 7. The
-stripped notes example has 4.1 MiB instead of 1.4. Most of both comes from `parley`, with the
+stripped notes example has 4.2 MiB instead of 1.4. Most of both comes from `parley`, with the
 tables of Unicode.
 
 | Crate | Licence | For | Instead of |
@@ -178,14 +231,18 @@ tables of Unicode.
 | `fontique` 0.14 | Apache-2.0 or MIT | Part of `parley`. Named only to load fontconfig late | |
 | `vello_cpu` 0.5 | Apache-2.0 or MIT | Drawing | `tiny-skia`, 4 to 7 times slower with pictures in the research |
 | `glifo` 0.6 | Apache-2.0 or MIT | Part of `vello_cpu`. Named only to make letters bolder | |
-| `skrifa` 0.50 | MIT or Apache-2.0 | Reads fonts for the ones above. Named to find damaged glyphs | |
+| `skrifa` 0.50 | MIT or Apache-2.0 | Reads fonts for the ones above. Named to find damaged glyphs, and in the core to find out how far glyphs reach | |
 | `png` 0.18 | MIT or Apache-2.0 | Emoji. Tests and examples also use it directly | |
 
 ## Known gaps
 
-- Every frame is drawn completely. U04 changes that.
-- Emoji that are stored as pictures are decoded for every frame, about 33 us each. Partial
-  drawing (U04) hides most of it. A cache can come with images (U07).
+- An element that moves far back in the order of drawing can take others along, which are then
+  drawn too. That is never too little, but it can be more than needed.
+- An area that touches a text draws all glyphs of that text, also those outside of the area. A
+  long text with a small change around it costs as much as the whole text.
+- There is no scrolling and there are no shadows yet. Both must report how far they reach.
+- Emoji that are stored as pictures are decoded whenever they are drawn, about 33 us each. A cache
+  can come with images (U08).
 - A changed text always runs layout, also if the label keeps its size.
 - A long text with a line limit is still shaped completely. 10,000 letters take 2 ms, and 1 ms
   more for each new width.
@@ -201,7 +258,6 @@ tables of Unicode.
   in a test in which the new file was smaller. A copy would be safe, but the Chinese font alone
   has 19 MB. Decide before the first program that runs for days.
 - Fonts that are installed while the program runs are not noticed.
-- Frames do not say what changed or when to wake up. Nothing needs it before U04 and U09.
 - No minimum and maximum size, percentages, wrapping of boxes, or corners that differ.
   They come with their first user.
 - A box that is 1 logical pixel wide is 1 or 2 pixels wide at scale 1.6, depending on where it
@@ -227,14 +283,13 @@ tables of Unicode.
   catch it.
 - CI is written but has never run, because the repository has no remote.
 
-## For U04
+## For U05
 
-- `Tree::mark` is the one place through which every change goes, with the element and what the
-  change affects. That is where an area to draw can start.
-- `Counters::marked` counts these marks, and `Counters::bindings` what ran.
-- A binding only calls the ordinary setters, so partial drawing needs to know nothing about
-  state.
+- `Frame::changed` has the areas for the compositor. A window with several buffers keeps one
+  `Areas` for each, adds the changes of every frame to all of them, and draws and clears the
+  one of the buffer that it uses. The tests in `crates/wadi-ui-render/tests/partial.rs` do this.
+- `View::next_frame` says when the next frame is due if nothing else happens. That is the timer.
 - Nothing shows the errors of bindings unless the application takes them. A window should hand them
-  on by itself in U05, so that a mistake cannot go unnoticed.
+  on by itself, so that a mistake cannot go unnoticed.
 - A backend must learn that a signal changed, or no frame follows. `Headless` does not need that,
-  because the test calls `draw`. The queue of a tree is the place to ask in U05.
+  because the test calls `draw`. The queue of a tree is the place to ask.

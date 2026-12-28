@@ -37,7 +37,10 @@ Read [docs/architecture.md](docs/architecture.md) for what belongs here,
 - Counters decide pass or fail, because they do not vary. Times belong in
   [docs/performance.md](docs/performance.md), measured before and after on one machine.
 - Random tests print their seed. `WADI_UI_SEEDS=40000 cargo test --release --test tiling`
-  runs more layouts than usual, and `--test random_state` takes it too.
+  runs more layouts than usual, and `--test random_state` and `--test partial` take it too.
+- A partial drawing has exactly the pixels of a complete one. After changing the painter or a
+  shape, run `WADI_UI_SEEDS=3000 cargo test --release --test partial`. It takes half a minute, and
+  finds what the few seeds of a normal run miss.
 - `scripts/test-boundaries.sh` shows that the boundary check fails when it should. Run it
   after changing that check.
 - Tests use the small fonts in `tests/fonts`, never those of the system. To add characters,

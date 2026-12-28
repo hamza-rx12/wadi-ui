@@ -4,7 +4,8 @@
 //! cargo run --example notes -- notes.png 1.6
 //! ```
 //!
-//! It also adds a note, as a button will do later, and prints what that updates.
+//! It also adds a note, as a button will do later, and prints what that updates and how much of
+//! the picture it draws again.
 
 use std::error::Error;
 use std::fs::File;
@@ -96,7 +97,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("a new note updates:");
     ui.tree_mut().set_trace(|run| println!("  {run}"));
     notes.open.set(notes.add("Ideas", "Paint the door"));
+    let before = ui.counters().painted_pixels;
     ui.draw()?;
+    let drawn = ui.counters().painted_pixels - before;
     for error in ui.tree_mut().take_errors() {
         eprintln!("{error}");
     }
@@ -107,6 +110,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.write_header()?.write_image_data(picture.pixels)?;
+    let all = u64::from(picture.width) * u64::from(picture.height);
+    println!("it draws {}% of the picture again", drawn * 100 / all);
     println!("{path}: {}x{} pixels", picture.width, picture.height);
     println!("{} elements, {:?}", ui.tree().len(), ui.counters());
     Ok(())
@@ -140,7 +145,10 @@ fn sidebar(tree: &mut Tree, parent: ElementId, notes: &Notes) -> Result<(), Tree
     };
     tree.add_label(new_note, "New note", bold)?;
 
+    // It takes the rest of the window and hides the notes that do not fit.
     let list = BoxStyle {
+        grow: 1.0,
+        clip: true,
         direction: Direction::Column,
         gap: 6.0,
         ..BoxStyle::default()
