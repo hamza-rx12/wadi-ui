@@ -1,0 +1,56 @@
+# Working on wadi-ui
+
+wadi-ui is a general-purpose UI library in Rust for Linux and Wayland. A notes app and a
+desktop shell are equal users of it. In order of importance it must be correct and
+reliable, use no energy when idle, respond quickly, be small, and stay readable.
+
+Read [docs/architecture.md](docs/architecture.md) for what belongs here,
+[docs/ui-model.md](docs/ui-model.md) for how it updates and draws, and
+[docs/roadmap.md](docs/roadmap.md) for what exists and what is known to be missing.
+
+## Boundaries
+
+- No bar, launcher, workspace, compositor name, Lua or D-Bus service in the code, the API
+  or the dependencies. Mechanism here, policy in the application.
+- `wadi-ui-core` knows no window system and no painter. It takes input, size, scale and
+  time, and returns what to draw. It never reads a clock.
+- Types of other libraries stay out of the public API.
+- No global state. Tests run several interfaces side by side.
+- Build only what the example app or the next milestone needs.
+
+## Code
+
+- Safe Rust. The library crates forbid `unsafe`. The one exception is the counting
+  allocator in `tests/support`.
+- No panics on input, fonts, images or compositor behaviour. Return errors.
+- All rounding to whole pixels happens in `crates/wadi-ui-core/src/pixels.rs`.
+- `BoxStyle::layout_differs` lists every property that affects layout. Nothing else decides it.
+- Justify each new dependency by maintenance, licence, size and alternatives.
+
+## Tests
+
+- Work without a display, or in a private session. Never use the owner's desktop.
+- Counters decide pass or fail, because they do not vary. Times belong in
+  [docs/performance.md](docs/performance.md), measured before and after on one machine.
+- Random tests print their seed. `WADI_UI_SEEDS=40000 cargo test --release --test tiling`
+  runs more layouts than usual.
+- After an intended change of pixels, run `WADI_UI_UPDATE=1 cargo test --test pictures`,
+  look at every new picture, and commit them with the change.
+
+## Checks
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
+cargo build --release --locked
+scripts/check-boundaries.sh
+```
+
+## Workflow
+
+- One milestone at a time, on its own branch. Small Conventional Commits that build.
+- No `Co-Authored-By` or other AI attribution. No history rewriting, pushing or releases
+  without permission.
+- Update the roadmap and the measurements in the same commit as the work.
