@@ -2,17 +2,19 @@
 
 use std::time::Duration;
 
-use wadi_ui_core::{Fonts, Tree, View, Viewport};
-use wadi_ui_render::{PaintError, Painter};
+use wadi_ui_core::{Tree, View, Viewport};
+use wadi_ui_render::PaintError;
+
+use crate::App;
 
 /// Draws an interface into memory. Meant for tests, also those of applications.
 ///
 /// Its clock stands still until [`Headless::advance`] moves it.
 #[derive(Debug)]
 pub struct Headless {
-    fonts: Fonts,
+    app: App,
     view: View,
-    painter: Painter,
+    painted_pixels: u64,
     now: Duration,
     width: u32,
     height: u32,
@@ -28,6 +30,9 @@ pub struct Counters {
     pub frames: u64,
     /// How many pixels were written.
     pub painted_pixels: u64,
+    /// How often a text was turned into glyphs. A label that ends with an ellipsis needs it
+    /// twice, and once more for the width of the ellipsis if its style is new.
+    pub shaped: u64,
 }
 
 /// What a [`Headless`] drew last.
@@ -55,11 +60,11 @@ impl Picture<'_> {
 
 impl Headless {
     /// An interface with nothing but the root, at time zero.
-    pub fn new(viewport: Viewport) -> Self {
+    pub fn new(app: &App, viewport: Viewport) -> Self {
         Self {
-            fonts: Fonts::with_system(),
+            app: app.clone(),
             view: View::new(viewport),
-            painter: Painter::new(),
+            painted_pixels: 0,
             now: Duration::ZERO,
             width: 0,
             height: 0,
@@ -99,12 +104,14 @@ impl Headless {
 
     /// Draws if something visible changed. Returns whether it did.
     pub fn draw(&mut self) -> Result<bool, PaintError> {
-        let Some(frame) = self.view.frame(self.now, &mut self.fonts) else {
+        let mut shared = self.app.shared();
+        let Some(frame) = self.view.frame(self.now, &mut shared.fonts) else {
             return Ok(false);
         };
-        let bytes = frame.width as usize * frame.height as usize * 4;
-        self.pixels.resize(bytes, 0);
-        self.painter.paint(&frame, &mut self.pixels)?;
+        let pixels = frame.width as usize * frame.height as usize;
+        self.pixels.resize(pixels * 4, 0);
+        shared.painter.paint(&frame, &mut self.pixels)?;
+        self.painted_pixels += pixels as u64;
         (self.width, self.height) = (frame.width, frame.height);
         Ok(true)
     }
@@ -124,7 +131,8 @@ impl Headless {
         Counters {
             layouts: view.layouts,
             frames: view.frames,
-            painted_pixels: self.painter.painted_pixels(),
+            painted_pixels: self.painted_pixels,
+            shaped: view.shaped,
         }
     }
 }

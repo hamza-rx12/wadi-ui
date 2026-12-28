@@ -9,8 +9,8 @@ use std::fs::File;
 use std::io::BufWriter;
 
 use wadi_ui::{
-    Align, BoxStyle, Color, Direction, ElementId, Headless, Insets, Length, Role, Tree, TreeError,
-    Viewport,
+    Align, App, BoxStyle, Color, Direction, Headless, Insets, Length, Role, TextStyle, Tree,
+    TreeError, Viewport,
 };
 
 const WINDOW: Color = Color::rgb(250, 249, 246);
@@ -20,12 +20,24 @@ const TEXT: Color = Color::rgb(92, 90, 84);
 const FAINT: Color = Color::rgb(186, 182, 172);
 const ACCENT: Color = Color::rgb(196, 98, 45);
 
+const NOTES: [(&str, &str); 4] = [
+    ("قائمة التسوق", "خبز، حليب، تفاح وقهوة"),
+    (
+        "Weekend trip",
+        "Leave on Friday evening, before the traffic starts. Bring the tent, two sleeping bags \
+         and the good coffee ☕.\n\nThe hut has no electricity, so charge everything first 🔋.",
+    ),
+    ("今天的笔记", "学习十个新的汉字，然后去公园散步。"),
+    ("Ideas", "Paint the door"),
+];
+
 fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = std::env::args().skip(1);
     let path = arguments.next().unwrap_or_else(|| "notes.png".into());
     let scale = arguments.next().map_or(Ok(1.0), |scale| scale.parse())?;
 
-    let mut ui = Headless::new(Viewport::new(560, 360, scale)?);
+    let app = App::new();
+    let mut ui = Headless::new(&app, Viewport::new(560, 360, scale)?);
     build(ui.tree_mut())?;
     ui.draw()?;
 
@@ -50,6 +62,7 @@ fn build(tree: &mut Tree) -> Result<(), TreeError> {
 
     let side = BoxStyle {
         width: Length::Px(180.0),
+        shrink: 0.0,
         direction: Direction::Column,
         padding: Insets::all(12.0),
         gap: 8.0,
@@ -68,7 +81,11 @@ fn build(tree: &mut Tree) -> Result<(), TreeError> {
     let new_note = tree.add(side, new_note)?;
     tree.set_role(new_note, Role::Button)?;
     tree.set_name(new_note, Some("New note"))?;
-    line(tree, new_note, 60.0, WINDOW)?;
+    let bold = TextStyle {
+        weight: 600,
+        ..text(13.0, WINDOW)
+    };
+    tree.add_label(new_note, "New note", bold)?;
 
     let list = BoxStyle {
         direction: Direction::Column,
@@ -77,12 +94,12 @@ fn build(tree: &mut Tree) -> Result<(), TreeError> {
     };
     let list = tree.add(side, list)?;
     tree.set_role(list, Role::List)?;
-    for (index, width) in [96.0, 72.0, 110.0, 64.0].into_iter().enumerate() {
+    for (index, (title, content)) in NOTES.into_iter().enumerate() {
         let selected = index == 1;
         let note = BoxStyle {
             direction: Direction::Column,
-            padding: Insets::symmetric(12.0, 9.0),
-            gap: 6.0,
+            padding: Insets::symmetric(12.0, 7.0),
+            gap: 2.0,
             border: 1.0,
             border_color: if selected { ACCENT } else { LINE },
             radius: 8.0,
@@ -91,8 +108,12 @@ fn build(tree: &mut Tree) -> Result<(), TreeError> {
         };
         let note = tree.add(list, note)?;
         tree.set_role(note, Role::ListItem)?;
-        line(tree, note, width, TEXT)?;
-        line(tree, note, width * 0.6, FAINT)?;
+        let one_line = |style| TextStyle {
+            max_lines: Some(1),
+            ..style
+        };
+        tree.add_label(note, title, one_line(text(13.0, TEXT)))?;
+        tree.add_label(note, content, one_line(text(11.0, FAINT)))?;
     }
 
     let separator = BoxStyle {
@@ -105,7 +126,6 @@ fn build(tree: &mut Tree) -> Result<(), TreeError> {
     let page = BoxStyle {
         grow: 1.0,
         direction: Direction::Column,
-        align: Align::Start,
         padding: Insets::all(28.0),
         gap: 12.0,
         ..BoxStyle::default()
@@ -113,22 +133,20 @@ fn build(tree: &mut Tree) -> Result<(), TreeError> {
     let page = tree.add(root, page)?;
     tree.set_role(page, Role::Group)?;
     tree.set_name(page, Some("Note"))?;
-    line(tree, page, 150.0, ACCENT)?;
-    for width in [310.0, 290.0, 304.0, 180.0] {
-        line(tree, page, width, FAINT)?;
-    }
+    let (title, content) = NOTES[1];
+    let heading = TextStyle {
+        weight: 700,
+        ..text(22.0, ACCENT)
+    };
+    tree.add_label(page, title, heading)?;
+    tree.add_label(page, content, text(14.0, TEXT))?;
     Ok(())
 }
 
-/// Stands for a line of text until there is text.
-fn line(tree: &mut Tree, parent: ElementId, width: f32, color: Color) -> Result<(), TreeError> {
-    let style = BoxStyle {
-        width: Length::Px(width),
-        height: Length::Px(8.0),
-        radius: 4.0,
-        background: color,
-        ..BoxStyle::default()
-    };
-    tree.add(parent, style)?;
-    Ok(())
+fn text(size: f32, color: Color) -> TextStyle {
+    TextStyle {
+        size,
+        color,
+        ..TextStyle::default()
+    }
 }

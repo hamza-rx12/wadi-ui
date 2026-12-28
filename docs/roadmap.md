@@ -6,7 +6,7 @@ kept outside of this repository.
 | Milestone | Outcome | State |
 | --- | --- | --- |
 | U01 | Workspace, element tree, layout and a picture without a display | Done |
-| U02 | Text in every script | In progress |
+| U02 | Text in every script | Ready for review |
 | U03 | State that updates only what uses it | |
 | U04 | Draw only what changed | |
 | U05 | A real window, and the extension point for panels | |
@@ -17,10 +17,13 @@ windows, accessibility and the first release.
 ## What works now
 
 - Boxes with a size, padding, gap, background, border and round corners, placed by flexbox.
+- Labels in Latin, Arabic, Chinese and emoji, also mixed. They wrap, or end with an ellipsis
+  after a number of lines. Family, size, weight, colour and alignment can be set.
+- An `App` that owns the fonts and glyphs of all its windows.
 - Adding, moving and removing at any time. An old handle never points to a newer element.
 - A role and a name on every element. They are stored and nothing reads them yet.
 - Pictures in memory at any size and scale, with a clock that only the test moves.
-- Counters for layouts, frames and painted pixels. Tests count allocations themselves.
+- Counters for layouts, frames, shaped texts and painted pixels. Tests count allocations themselves.
 
 Try it with `cargo run --example notes -- notes.png 1.6`.
 
@@ -126,6 +129,9 @@ tables of Unicode.
 
 ## Known gaps
 
+- Every frame is drawn completely. U04 changes that.
+- Emoji that are stored as pictures are decoded for every frame, about 33 us each. Partial
+  drawing (U04) hides most of it. A cache can come with images (U07).
 - A changed text always runs layout, also if the label keeps its size.
 - A long text with a line limit is still shaped completely.
 - Thai and similar scripts wrap in the middle of words. The dictionaries of `parley` for them
@@ -134,10 +140,6 @@ tables of Unicode.
 - In debug builds, `icu_provider` prints a warning when Chinese or Japanese text is shaped.
   This repository turns it off in `Cargo.toml`. Applications have to do the same.
 - A font made on purpose to use much memory or time is not stopped.
-- Every frame is drawn completely. U04 changes that.
-- Emoji that are stored as pictures are decoded for every frame, about 33 us each. Partial
-  drawing (U04) hides most of it. A cache can come with images (U07).
-- There is no `App` yet. A `Headless` owns one tree and one painter, and nothing is shared.
 - Frames do not say what changed or when to wake up. Nothing needs it before U04 and U09.
 - No minimum and maximum size, percentages, wrapping of boxes, or corners that differ.
   They come with their first user.
@@ -150,11 +152,10 @@ tables of Unicode.
 - Memory for elements is kept at its largest size until the view is dropped.
 - CI is written but has never run, because the repository has no remote.
 
-## For U02
+## For U03
 
-- Fonts are the first resource that windows share, so `App` starts there.
-- Layout already runs in physical pixels. A label can be measured at the size it is drawn.
-- `vello_cpu` is built without its `text` feature. Turning it on adds `glifo`.
-- `Command` gets a second variant. The painter then stops compiling until it draws it.
-- Pixels were the same with AVX2, SSE2 and no SIMD, so pictures are compared exactly. Check
-  whether that also holds for glyphs.
+- Setting the same text or style again costs nothing, so bindings need no comparison.
+- A new colour allocates nothing and shapes nothing. A new text shapes one label.
+- `Tree::set_text` is the first setter that takes borrowed data. A binding can reuse one
+  string for many updates.
+- `App` belongs to one thread and is a cheap handle. Signals can live beside its fonts.

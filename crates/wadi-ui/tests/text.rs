@@ -1,0 +1,160 @@
+//! Text and the things that windows share for it, without looking at the pictures.
+
+#![allow(missing_docs)]
+
+#[path = "../../../tests/support/allocations.rs"]
+mod allocations;
+#[path = "../../../tests/support/fonts.rs"]
+mod fonts;
+#[path = "../../../tests/support/random.rs"]
+mod random;
+
+use random::Random;
+use wadi_ui::{App, Headless, MAX_FONT_SIZE, TextStyle, Viewport};
+
+fn app_with_fonts() -> App {
+    let app = App::without_system_fonts();
+    for file in fonts::FONTS {
+        app.add_font(file.to_vec()).unwrap();
+    }
+    app
+}
+
+#[test]
+fn windows_of_one_application_share_fonts_and_glyphs() {
+    let app = app_with_fonts();
+    let viewport = Viewport::new(400, 30, 1.0).unwrap();
+    let window = || {
+        let before = allocations::live_bytes();
+        let mut ui = Headless::new(&app, viewport);
+        let tree = ui.tree_mut();
+        for text in ["Quick brown fox", "ملاحظات جديدة", "今天的购物清单", "😀 👍🏽"]
+        {
+            let style = TextStyle::default();
+            tree.add_label(tree.root(), text, style).unwrap();
+        }
+        ui.draw().unwrap();
+        (allocations::live_bytes() - before, ui)
+    };
+    let (first, one) = window();
+    let (second, two) = window();
+    assert!(one.picture() == two.picture());
+    // The first one also paid for what is shared.
+    let picture = 400 * 30 * 4;
+    assert!(
+        second - picture < (first - picture) / 4,
+        "{first}, {second}"
+    );
+}
+
+#[test]
+fn glyphs_of_many_sizes_do_not_fill_the_memory() {
+    let app = app_with_fonts();
+    let mut ui = Headless::new(&app, Viewport::new(300, 40, 1.0).unwrap());
+    let tree = ui.tree_mut();
+    let labels = [(); 10].map(|()| {
+        let text = "Quick brown fox 今天的笔记";
+        let label = tree.add_label(tree.root(), text, TextStyle::default());
+        label.unwrap()
+    });
+    let before = allocations::live_bytes();
+    let mut most = 0;
+    // Such as text that grows in an animation. About 200 new outlines for each frame, much
+    // faster than old ones would be forgotten without a limit.
+    for step in 0..100 {
+        for (index, label) in labels.into_iter().enumerate() {
+            let style = TextStyle {
+                size: 10.0 + (step * labels.len() + index) as f32 / 100.0,
+                ..TextStyle::default()
+            };
+            ui.tree_mut().set_text_style(label, style).unwrap();
+        }
+        ui.draw().unwrap();
+        most = most.max(allocations::live_bytes() - before);
+    }
+    assert!(most < 5 * 1024 * 1024, "{most} bytes");
+}
+
+#[test]
+fn extreme_sizes_can_be_drawn() {
+    let app = app_with_fonts();
+    for (size, scale) in [
+        (MAX_FONT_SIZE, 1.0),
+        (MAX_FONT_SIZE, 160.0),
+        (f32::MIN_POSITIVE, 1.0),
+        (0.01, 0.1),
+    ] {
+        let mut ui = Headless::new(&app, Viewport::new(100, 40, scale).unwrap());
+        let tree = ui.tree_mut();
+        let style = TextStyle {
+            size,
+            ..TextStyle::default()
+        };
+        let text = "Quick مرحبا 今天 😀";
+        tree.add_label(tree.root(), text, style).unwrap();
+        assert_eq!(ui.draw(), Ok(true), "size {size}, scale {scale}");
+    }
+}
+
+/// Files come from the system or the user, so they can be damaged in any way.
+#[test]
+fn damaged_fonts_do_no_harm() {
+    let count = std::env::var("WADI_UI_SEEDS").map_or(150, |seeds| seeds.parse().unwrap());
+    let mut used = 0;
+    for seed in 0..count {
+        let mut random = Random(seed);
+        let mut file = random.pick(&fonts::FONTS).to_vec();
+        for _ in 0..1 + random.below(30) {
+            let at = random.below(file.len());
+            file[at] = random.below(256) as u8;
+        }
+        if random.below(4) == 0 {
+            file.truncate(random.below(file.len()));
+        }
+        let app = App::without_system_fonts();
+        let Ok(names) = app.add_font(file) else {
+            continue;
+        };
+        used += 1;
+        println!("seed {seed}: {names:?}");
+        let mut ui = Headless::new(&app, Viewport::new(300, 40, 1.6).unwrap());
+        let tree = ui.tree_mut();
+        for weight in [400, 700] {
+            let style = TextStyle {
+                weight,
+                size: random.pick(&[9.0, 14.0, 40.0]),
+                max_lines: Some(1),
+                ..TextStyle::default()
+            };
+            let text = "Quick naïve مرحبا بالعالم 今天的笔记 😀👍🏽 ■□▢▣▤";
+            tree.add_label(tree.root(), text, style).unwrap();
+        }
+        ui.draw().unwrap();
+    }
+    assert!(used > count / 4, "only {used} files were used");
+}
+
+/// Colour glyphs refer to colours, outlines and other glyphs by number.
+#[test]
+fn a_color_font_with_any_wrong_byte_does_no_harm() {
+    let sound = fonts::FONTS[4];
+    let mut used = 0;
+    for at in 0..sound.len() {
+        for change in [0x01, 0x80, 0xFF] {
+            let mut file = sound.to_vec();
+            file[at] ^= change;
+            let app = App::without_system_fonts();
+            if app.add_font(file).is_err() {
+                continue;
+            }
+            used += 1;
+            println!("byte {at}, change {change}");
+            let mut ui = Headless::new(&app, Viewport::new(80, 20, 1.0).unwrap());
+            let tree = ui.tree_mut();
+            tree.add_label(tree.root(), "■□▢▣▤", TextStyle::default())
+                .unwrap();
+            ui.draw().unwrap();
+        }
+    }
+    assert!(used > sound.len(), "only {used} files were used");
+}

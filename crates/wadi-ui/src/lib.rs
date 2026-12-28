@@ -3,9 +3,10 @@
 //! It cannot open windows yet. [`Headless`] draws an interface into memory:
 //!
 //! ```
-//! use wadi_ui::{BoxStyle, Color, Headless, Length, Viewport};
+//! use wadi_ui::{App, BoxStyle, Color, Headless, Length, Viewport};
 //!
-//! let mut ui = Headless::new(Viewport::new(100, 40, 1.6)?);
+//! let app = App::new();
+//! let mut ui = Headless::new(&app, Viewport::new(100, 40, 1.6)?);
 //! let tree = ui.tree_mut();
 //! let button = tree.add(
 //!     tree.root(),
@@ -25,11 +26,14 @@
 
 #![forbid(unsafe_code)]
 
+mod app;
 mod headless;
 
+pub use app::App;
 pub use headless::{Counters, Headless, Picture};
 pub use wadi_ui_core::{
-    Align, BoxStyle, Color, Direction, ElementId, Insets, Justify, Length, MAX_DEPTH, MAX_LENGTH,
-    MAX_PIXELS, Role, Tree, TreeError, Viewport, ViewportError,
+    Align, BoxStyle, Color, Direction, ElementId, FontError, FontFamily, Insets, Justify, Length,
+    MAX_DEPTH, MAX_FONT_SIZE, MAX_LENGTH, MAX_PIXELS, Role, TextAlign, TextStyle, Tree, TreeError,
+    Viewport, ViewportError,
 };
 pub use wadi_ui_render::PaintError;

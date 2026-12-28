@@ -16,5 +16,9 @@ png.workspace = true
 name = "boxes"
 harness = false
 
+[[bench]]
+name = "labels"
+harness = false
+
 [lints]
 workspace = true

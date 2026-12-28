@@ -12,12 +12,16 @@ has 1440x899 pixels. Every box has round corners and a border, which is the slow
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | U01 | 100 | 5.2 us | 41 us | 3.0 us | 7.0 us | 0.39 ms | 72 KiB | 0.36 MiB | 6.5 MiB |
 | U01 | 2000 | 270 us | 814 us | 55 us | 71 us | 5.3 ms | 1.13 MiB | 4.8 MiB | 12.3 MiB |
+| U02 | 100 | 4.5 us | 40 us | 3.0 us | 7.0 us | 0.40 ms | 74 KiB | 0.36 MiB | 7.3 MiB |
+| U02 | 2000 | 286 us | 773 us | 54 us | 71 us | 5.3 ms | 1.17 MiB | 4.8 MiB | 13.1 MiB |
 
 - **First layout**, **One colour** and **One size** end with the list of commands and include
   no painting. A colour runs no layout.
 - **Process PSS** includes the picture itself, which takes 4.9 MiB. Private memory was 0.3 MiB
   less.
-- The 7 rounds differed by less than 10%.
+- The 7 rounds differed by less than 10% in U01. In U02 single rounds were up to 55% slower
+  than the median, while the fastest ones agreed.
+- The code for text costs a program without text 0.8 MiB.
 
 What this says:
 
@@ -33,15 +37,52 @@ The review of U01 changed these numbers:
 | Opaque boxes are two plain shapes instead of a shape and a ring | Paint all 0.53 to 0.39 ms | 8.3 to 5.3 ms |
 | Every child is compared with the one before it | One size 6.4 to 7.0 us | 59 to 71 us |
 
+## Labels
+
+`taskset -c 0 cargo bench --bench labels`, median of 3 rounds in U02, with the 763 fonts of
+this computer. The picture has 1440x899 pixels. Every fourth label mixes Arabic, digits and
+Chinese, and there are three sizes.
+
+| | 1 label | 100 labels | 2000 labels |
+| --- | --- | --- | --- |
+| Create, shape and place all | 23 us | 1.3 ms | 27 ms |
+| Paint for the first time | 0.53 ms | 3.9 ms | 56 ms |
+| Paint again | 0.16 ms | 2.3 ms | 51 ms |
+| Change one text, without painting | 13 us | 23 us | 262 us |
+| Tree, for each label | 3.0 KB | 1.5 KB | 1.9 KB |
+| Painter | 0.1 MiB | 1.0 MiB | 16.6 MiB |
+| Process PSS | 11.2 MiB | 12.6 MiB | 33.5 MiB |
+| Process private memory | 10.2 MiB | 11.2 MiB | 32.0 MiB |
+
+| Once, or for each label | Time |
+| --- | --- |
+| First label of an application, with finding the fonts | 14.6 ms |
+| First label that also has Arabic, Chinese and emoji | 2.0 ms more |
+| A frame without text before that | 0.01 ms |
+| Change a short text, with layout | 10 us |
+| Change a text in four scripts, with layout | 25 us |
+| Shape only, short and mixed | 5.6 and 15.5 us |
+
+- Memory includes the picture with 4.9 MiB.
+- The notes example at scale 1.6 needs 9.9 MiB PSS, of which 8.5 MiB are private. Its picture
+  has 2 MiB. The limit is 12 MiB for a window, and there is no real window yet.
+- "Shape only" was measured with `parley` alone. The research had 6 and 23 us.
+- One changed label among 100 takes 23 us and then 2.3 ms to paint everything. The limit is
+  0.2 ms, so this too needs U04.
+- With 2000 labels the painter keeps 16.6 MiB, but outlines are at most 5 MB of that. The rest
+  is working memory of `vello_cpu`, as with boxes.
+
 ## Counters
 
 These decide pass or fail in the tests.
 
-| Change | Layouts | Frames | Allocations in the core |
-| --- | --- | --- | --- |
-| Nothing, or the same value again | 0 | 0 | 0 |
-| Colour of an element outside of the window | 0 | 0 | not measured |
-| Colour | 0 | 1 | 0 |
-| Size or scale of the window | 1 | 1 | not measured |
+| Change | Layouts | Frames | Shaped | Allocations in the core |
+| --- | --- | --- | --- | --- |
+| Nothing, or the same value again | 0 | 0 | 0 | 0 |
+| Colour of an element outside of the window | 0 | 0 | 0 | not measured |
+| Colour, of 100 labels or 100 boxes | 0 | 1 | 0 | 0, with 100 boxes and a label |
+| Text or font size of one label among 100 | 1 | 1 | 1 | not measured |
+| Size of the window, if no line changes | 1 | 1 | 0 | not measured |
+| Scale of a window with 100 labels | 1 | 1 | 100 | not measured |
 
 `vello_cpu` allocates 4 times for each frame, with 100 boxes as well as with 2000.

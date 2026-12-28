@@ -4,14 +4,17 @@
 
 #![allow(missing_docs)]
 
+#[path = "../../../tests/support/fonts.rs"]
+mod fonts;
+
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use wadi_ui::{
-    Align, BoxStyle, Color, Counters, Direction, Headless, Insets, Justify, Length, Picture, Tree,
-    TreeError, Viewport,
+    Align, App, BoxStyle, Color, Counters, Direction, Headless, Insets, Justify, Length, Picture,
+    TextAlign, TextStyle, Tree, TreeError, Viewport,
 };
 
 const PAPER: Color = Color::rgb(244, 241, 234);
@@ -187,7 +190,10 @@ fn build(tree: &mut Tree) -> Result<(), TreeError> {
 #[test]
 fn boxes_look_right_at_every_scale() {
     for scale in [1.0, 1.25, 1.6, 2.0] {
-        let mut ui = Headless::new(Viewport::new(213, 187, scale).unwrap());
+        let mut ui = Headless::new(
+            &App::without_system_fonts(),
+            Viewport::new(213, 187, scale).unwrap(),
+        );
         build(ui.tree_mut()).unwrap();
         assert_eq!(ui.draw(), Ok(true));
         assert_matches(&format!("boxes-{scale}"), ui.picture());
@@ -198,7 +204,10 @@ fn boxes_look_right_at_every_scale() {
 #[test]
 fn transparent_windows_keep_their_alpha() {
     for scale in [1.0, 1.6] {
-        let mut ui = Headless::new(Viewport::new(120, 60, scale).unwrap());
+        let mut ui = Headless::new(
+            &App::without_system_fonts(),
+            Viewport::new(120, 60, scale).unwrap(),
+        );
         let tree = ui.tree_mut();
         let window = BoxStyle {
             padding: Insets::all(6.0),
@@ -245,15 +254,133 @@ fn transparent_windows_keep_their_alpha() {
     }
 }
 
+fn app_with_fonts() -> App {
+    let app = App::without_system_fonts();
+    for file in fonts::FONTS {
+        app.add_font(file.to_vec()).unwrap();
+    }
+    app
+}
+
+/// Four scripts, weights, mixed directions, wrapping, ellipsis and alignment.
+fn build_text(tree: &mut Tree) -> Result<(), TreeError> {
+    let root = tree.root();
+    let page = BoxStyle {
+        padding: Insets::all(8.0),
+        gap: 8.0,
+        background: PAPER,
+        ..BoxStyle::default()
+    };
+    tree.set_style(root, page)?;
+    let column = BoxStyle {
+        width: Length::Px(170.0),
+        direction: Direction::Column,
+        gap: 5.0,
+        ..BoxStyle::default()
+    };
+    let normal = TextStyle {
+        color: INK,
+        ..TextStyle::default()
+    };
+    let limited = |lines| TextStyle {
+        max_lines: Some(lines),
+        ..normal.clone()
+    };
+
+    let left = tree.add(root, column)?;
+    for text in [
+        "Quick naïve “notes” – 12",
+        "ملاحظات جديدة",
+        "今天的购物清单",
+        "😀 👍🏽 👩‍🚀",
+        "Notes مرحبا بالعالم 你好 😀",
+        "مرحبا Notes بالعالم",
+        "Unknown: aयb",
+    ] {
+        tree.add_label(left, text, normal.clone())?;
+    }
+    let row = BoxStyle {
+        gap: 6.0,
+        ..BoxStyle::default()
+    };
+    let row = tree.add(left, row)?;
+    for weight in [200, 400, 700, 900] {
+        let style = TextStyle {
+            weight,
+            ..normal.clone()
+        };
+        tree.add_label(row, "Note", style)?;
+    }
+    let bold = TextStyle {
+        weight: 700,
+        ..normal.clone()
+    };
+    tree.add_label(left, "ملاحظات 今天 bold", bold)?;
+    let large = TextStyle {
+        size: 25.0,
+        color: Color::rgba(58, 110, 214, 150),
+        ..normal.clone()
+    };
+    tree.add_label(left, "Large text", large)?;
+    let shapes = TextStyle {
+        size: 25.0,
+        ..normal.clone()
+    };
+    tree.add_label(left, "■□▢▣▤", shapes)?;
+
+    let right = tree.add(root, column)?;
+    let paragraph = "The quick brown fox jumps over the lazy dog, twice a day.";
+    let arabic = "قائمة التسوق الجديدة لهذا المقال الطويل يجب أن ينتهي بنقاط";
+    let chinese = "这是一段很长的文字，需要换行显示。今天的笔记。";
+    for (text, style) in [
+        (paragraph, normal.clone()),
+        (arabic, normal.clone()),
+        (chinese, normal.clone()),
+        (paragraph, limited(1)),
+        (arabic, limited(1)),
+        (chinese, limited(1)),
+        (paragraph, limited(2)),
+        ("Notes مرحبا بالعالم الطويل يجب أن", limited(1)),
+    ] {
+        tree.add_label(right, text, style)?;
+    }
+    for align in [TextAlign::Start, TextAlign::Center, TextAlign::End] {
+        let style = TextStyle {
+            align,
+            color: RED,
+            ..normal.clone()
+        };
+        let label = tree.add_label(right, "two\nlines", style)?;
+        let frame = BoxStyle {
+            border: 1.0,
+            border_color: INK,
+            padding: Insets::symmetric(4.0, 1.0),
+            ..BoxStyle::default()
+        };
+        tree.set_style(label, frame)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn text_looks_right_at_every_scale() {
+    for scale in [1.0, 1.6] {
+        let mut ui = Headless::new(&app_with_fonts(), Viewport::new(364, 424, scale).unwrap());
+        build_text(ui.tree_mut()).unwrap();
+        assert_eq!(ui.draw(), Ok(true));
+        assert_matches(&format!("text-{scale}"), ui.picture());
+    }
+}
+
 #[test]
 fn changing_the_scale_gives_the_same_picture_as_starting_with_it() {
     let at = |scale| Viewport::new(213, 187, scale).unwrap();
-    let mut ui = Headless::new(at(2.0));
+    let mut ui = Headless::new(&App::without_system_fonts(), at(2.0));
     build(ui.tree_mut()).unwrap();
     ui.draw().unwrap();
     ui.set_viewport(at(1.6));
     assert_eq!(ui.draw(), Ok(true));
-    let mut fresh = Headless::new(at(1.6));
+    let mut fresh = Headless::new(&App::without_system_fonts(), at(1.6));
     build(fresh.tree_mut()).unwrap();
     fresh.draw().unwrap();
     assert!(ui.picture() == fresh.picture());
@@ -263,7 +390,10 @@ fn changing_the_scale_gives_the_same_picture_as_starting_with_it() {
 fn trees_that_change_places_are_drawn_right() {
     // The physical size is the same, so old results of layout would seem to fit.
     let [mut a, mut b] = [(200, 100, 1.0), (100, 50, 2.0)].map(|(width, height, scale)| {
-        let mut ui = Headless::new(Viewport::new(width, height, scale).unwrap());
+        let mut ui = Headless::new(
+            &App::without_system_fonts(),
+            Viewport::new(width, height, scale).unwrap(),
+        );
         let tree = ui.tree_mut();
         tree.add(tree.root(), px(20.0, 20.0, RED)).unwrap();
         ui.draw().unwrap();
@@ -285,7 +415,10 @@ fn trees_that_change_places_are_drawn_right() {
 
 #[test]
 fn nothing_is_drawn_until_something_visible_changes() {
-    let mut ui = Headless::new(Viewport::new(100, 50, 1.6).unwrap());
+    let mut ui = Headless::new(
+        &App::without_system_fonts(),
+        Viewport::new(100, 50, 1.6).unwrap(),
+    );
     let tree = ui.tree_mut();
     let child = tree.add(tree.root(), px(10.0, 10.0, RED)).unwrap();
     assert_eq!(ui.draw(), Ok(true));
@@ -293,6 +426,7 @@ fn nothing_is_drawn_until_something_visible_changes() {
         layouts: 1,
         frames: 1,
         painted_pixels: 160 * 80,
+        shaped: 0,
     };
     assert_eq!(ui.counters(), once);
     ui.advance(Duration::from_secs(3600));
@@ -308,6 +442,7 @@ fn nothing_is_drawn_until_something_visible_changes() {
         layouts: 1,
         frames: 2,
         painted_pixels: 2 * 160 * 80,
+        shaped: 0,
     };
     assert_eq!(ui.counters(), twice);
     assert_eq!(ui.picture().pixel(15, 15), Some([58, 110, 214, 255]));
