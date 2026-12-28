@@ -272,6 +272,32 @@ fn a_derived_value_that_needs_itself_is_noticed() {
 }
 
 #[test]
+fn a_derived_value_that_changes_what_it_reads_settles_or_ends() {
+    let state = Runtime::new();
+    let mut view = view(&state);
+    let tree = view.tree_mut();
+    for (limit, errors) in [(3, 0), (i32::MAX, 1)] {
+        let signal = state.signal(0);
+        let inside = signal.clone();
+        let derived = state.derived(move || {
+            let value = inside.get();
+            inside.set((value + 1).min(limit));
+            value
+        });
+        let seen = log(tree, derived.map(|n| *n));
+        assert_eq!(*seen.borrow(), [0]);
+        tree.update();
+        assert_eq!(tree.take_errors().len(), errors);
+        if errors == 0 {
+            assert_eq!(seen.borrow().last(), Some(&3));
+            signal.set(-1);
+            tree.update();
+            assert_eq!(seen.borrow().last(), Some(&3));
+        }
+    }
+}
+
+#[test]
 fn nothing_is_deaf_after_a_panic() {
     let state = Runtime::new();
     let mut view = view(&state);
