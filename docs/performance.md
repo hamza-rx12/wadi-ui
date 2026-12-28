@@ -160,6 +160,8 @@ Measured in turns with U03 on the same day, medians of 3 rounds:
 
 - Comparing the commands costs about 0.04 us for each. It is what makes the areas small.
 - A complete drawing of labels is 9% slower, because each text is cut at its bounds.
+- Shadows and popups in U07 made one changed text up to 3% slower: 70 us instead of 68 us among 100
+  elements, measured in turns on one day.
 
 ## Windows
 
