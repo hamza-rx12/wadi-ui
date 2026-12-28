@@ -20,7 +20,7 @@ use wadi_ui_wayland::{Event, Wayland, WaylandError};
 
 use crate::App;
 use crate::messages::{Inbox, Waker, Watched};
-use crate::timers::Timers;
+use crate::timers::{Timers, run};
 use crate::window::Shown;
 
 /// A window that draws often needs memory for two or three pictures. After this time without a
@@ -211,15 +211,9 @@ impl Events {
             let Some(window) = window else {
                 continue;
             };
-            let ask = window.on_close.borrow_mut().take();
-            match (event, ask) {
-                (Event::CloseRequested(_), Some(mut ask)) => {
-                    ask();
-                    // It may have closed the window, or chosen another function.
-                    if window.is_open.get() {
-                        window.on_close.borrow_mut().get_or_insert(ask);
-                    }
-                }
+            let on_close = window.on_close.borrow().clone();
+            match (event, on_close) {
+                (Event::CloseRequested(_), Some(ask)) => run(&ask),
                 _ => app.close(&window),
             }
         }
@@ -250,12 +244,10 @@ impl Events {
         let end = self.timers.borrow().end();
         loop {
             let due = self.timers.borrow_mut().take_due(now, end);
-            let Some((due, id, mut waiting)) = due else {
+            let Some(call) = due else {
                 return;
             };
-            waiting.run();
-            let now = self.now();
-            self.timers.borrow_mut().put_back(due, id, waiting, now);
+            run(&call);
         }
     }
 

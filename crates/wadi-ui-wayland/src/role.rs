@@ -82,6 +82,8 @@ pub enum RoleEvent {
 ///
 /// When the surface is closed, the role is dropped first. It must destroy its protocol objects
 /// then.
+///
+/// None of its functions may use the application or its windows. They are in use meanwhile.
 pub trait SurfaceRole {
     /// Creates the protocol object. The library commits the surface afterwards.
     fn attach(

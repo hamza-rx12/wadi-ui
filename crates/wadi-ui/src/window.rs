@@ -8,6 +8,7 @@ use std::time::Duration;
 use wadi_ui_core::{Tree, View, Viewport};
 use wadi_ui_wayland::SurfaceId;
 
+use crate::timers::Call;
 use crate::{App, Counters};
 
 /// A window. A clone is the same window.
@@ -27,7 +28,7 @@ pub(crate) struct Shown {
     /// When the last picture was drawn.
     pub(crate) drawn_at: Cell<Duration>,
     pub(crate) is_open: Cell<bool>,
-    pub(crate) on_close: RefCell<Option<Box<dyn FnMut()>>>,
+    pub(crate) on_close: RefCell<Option<Call>>,
 }
 
 impl Window {
@@ -89,7 +90,12 @@ impl Window {
     /// Runs a function when somebody wants to close the window. The window then stays open until
     /// [`Window::close`]. Without such a function it closes at once.
     pub fn on_close(&self, ask: impl FnMut() + 'static) {
-        *self.shown.on_close.borrow_mut() = Some(Box::new(ask));
+        let old = self
+            .shown
+            .on_close
+            .replace(Some(Rc::new(RefCell::new(ask))));
+        // What it owns may use the window too when it is dropped.
+        drop(old);
     }
 
     /// Closes the window.

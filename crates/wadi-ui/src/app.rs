@@ -14,6 +14,7 @@ use wadi_ui_wayland::{SurfaceId, SurfaceRole, Wayland, WindowOptions};
 
 use crate::events::Events;
 use crate::messages::{Watch, inbox};
+use crate::timers::Call;
 use crate::window::Shown;
 use crate::{Sender, Timer, Window, WindowError};
 
@@ -114,7 +115,7 @@ impl App {
     }
 
     /// Uses a connection to a compositor that is open already, instead of the one of the
-    /// session. It has no effect on windows that are open.
+    /// session. Call it before the first window opens. Later it does nothing.
     pub fn connect_to(&self, compositor: UnixStream) -> Result<(), WindowError> {
         let wayland = Wayland::connect_to(compositor)?;
         self.events.wayland.borrow_mut().get_or_insert(wayland);
@@ -174,25 +175,20 @@ impl App {
                 run();
             }
         };
-        self.start_timer(delay, None, Box::new(call))
+        self.start_timer(delay, None, Rc::new(RefCell::new(call)))
     }
 
     /// Runs a function again and again. Needs [`App::run`].
     ///
     /// The rhythm does not drift. When the computer slept, it goes on without catching up.
     pub fn every(&self, period: Duration, run: impl FnMut() + 'static) -> Timer {
-        self.start_timer(period, Some(period), Box::new(run))
+        self.start_timer(period, Some(period), Rc::new(RefCell::new(run)))
     }
 
-    fn start_timer(
-        &self,
-        delay: Duration,
-        period: Option<Duration>,
-        call: Box<dyn FnMut()>,
-    ) -> Timer {
+    fn start_timer(&self, delay: Duration, period: Option<Duration>, call: Call) -> Timer {
         let due = self.events.now().saturating_add(delay);
         Timer {
-            key: self.events.timers.borrow_mut().add(due, period, call),
+            id: self.events.timers.borrow_mut().add(due, period, call),
             events: Rc::downgrade(&self.events),
         }
     }

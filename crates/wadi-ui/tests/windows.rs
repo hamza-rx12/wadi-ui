@@ -12,6 +12,7 @@ use std::error::Error;
 use std::io::{Read, Write};
 use std::ops::ControlFlow;
 use std::os::unix::net::UnixStream;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -856,4 +857,66 @@ fn opening_a_role_leaves_no_event_behind() {
     app.turn(Some(pause)).unwrap();
     assert!(start.elapsed() < pause);
     assert_eq!(first.counters().frames, 1);
+}
+
+#[test]
+fn a_function_that_panics_is_not_lost() {
+    let mut session = Session::new(EVERYTHING);
+    let window = session.open(&options(20, 20));
+    session.settle();
+    let app = session.app.clone();
+    let turn = || {
+        let turn = || app.turn(Some(Duration::from_millis(50)));
+        catch_unwind(AssertUnwindSafe(turn)).is_ok()
+    };
+    let count = Rc::new(Cell::new(0));
+    let counter = Rc::clone(&count);
+    window.on_close(move || {
+        counter.set(counter.get() + 1);
+        assert!(counter.get() > 1, "on purpose, the first time");
+    });
+    for expected in [(false, 1), (true, 2)] {
+        session.compositor.desk.request_close(0);
+        session.compositor.turn();
+        assert_eq!((turn(), count.get()), expected);
+        assert!(window.is_open());
+    }
+
+    count.set(0);
+    let counter = Rc::clone(&count);
+    let ticks = app.every(Duration::from_millis(1), move || {
+        counter.set(counter.get() + 1);
+        assert!(counter.get() > 1, "on purpose, the first time");
+    });
+    while turn() {}
+    assert_eq!(count.get(), 1);
+    assert!(turn());
+    assert_eq!(count.get(), 2);
+    ticks.stop();
+}
+
+#[test]
+fn a_compositor_can_be_slow_to_read() {
+    let mut session = Session::new(EVERYTHING);
+    let window = session.open(&options(20, 20));
+    session.settle();
+    // More than fits into the socket.
+    for number in 0..1000 {
+        window.set_title(&format!("{number} {}", "x".repeat(1000)));
+    }
+    let wakeups = session.app.wakeups();
+    let (start, pause) = (Instant::now(), Duration::from_millis(50));
+    session.app.turn(Some(pause)).unwrap();
+    assert!(start.elapsed() >= pause);
+    assert_eq!(session.app.wakeups(), wakeups + 1);
+    // As soon as there is space, the rest follows by itself.
+    let app = session.app.clone();
+    let start = Instant::now();
+    session
+        .compositor
+        .during(|| app.turn(Some(Duration::from_secs(5))).unwrap());
+    assert!(start.elapsed() < Duration::from_secs(5));
+    session.settle();
+    let title = &session.compositor.desk.surfaces[0].title;
+    assert!(title.starts_with("999 "));
 }
