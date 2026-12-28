@@ -345,6 +345,19 @@ fn a_window_keeps_its_own_size_in_mind() {
     assert!(!sheet.wants_fullscreen);
     assert_eq!(sheet.size, (150, 100));
 
+    // The first size respects the limits too.
+    for (size, expected) in [((10, 300), (50, 300)), ((900, 1), (500, 40))] {
+        let small = session.open(&WindowOptions {
+            size,
+            min_size: Some((50, 40)),
+            max_size: Some((500, 400)),
+            ..WindowOptions::default()
+        });
+        session.settle();
+        assert_eq!(small.viewport().logical_size(), expected);
+        small.close();
+    }
+
     // The person makes it larger, then it is fullscreen for a while.
     session.compositor.desk.configure(0, 200, 120, &[]);
     session.settle();

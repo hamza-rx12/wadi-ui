@@ -140,7 +140,14 @@ impl Wayland {
         if options.fullscreen {
             window.set_fullscreen(None);
         }
-        Ok(self.add(Role::Window(window), options.size))
+        let bound = |side: fn((u32, u32)) -> u32| {
+            // 0 is no limit.
+            let limit = |limit: Option<(u32, u32)>| limit.map(side).filter(|limit| *limit > 0);
+            let size = side(options.size).max(limit(min).unwrap_or(0));
+            limit(max).map_or(size, |max| size.min(max))
+        };
+        let size = (bound(|size| size.0), bound(|size| size.1));
+        Ok(self.add(Role::Window(window), size))
     }
 
     /// Opens a surface with a role from outside of this library.
