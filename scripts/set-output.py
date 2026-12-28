@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Changes a monitor of a private session: set-output.py NAME scale 1.6 | on | off
+"""Changes a monitor of a private session: set-output.py NAME scale 1.6 | on X | off
+
+X is how far it is to the right of the first one.
 
 Speaks wlr-output-management itself, because no tool for it is installed everywhere. The
 compositors of our tests all have it.
@@ -47,7 +49,7 @@ def text(body):
     return body[4 : 4 + length - 1].decode()
 
 
-def main(name, action, value="1"):
+def main(name, action, value="0"):
     wayland = Connection()
     events = wayland.events()
     wayland.send(DISPLAY, 1, REGISTRY)
@@ -62,7 +64,7 @@ def main(name, action, value="1"):
             wayland.send(REGISTRY, 0, raw=raw)
             break
 
-    names, enabled = {}, {}
+    names, enabled, places = {}, {}, {}
     for target, event, body in events:
         if target == MANAGER and event == 0:
             names[struct.unpack("=I", body)[0]] = None
@@ -70,6 +72,8 @@ def main(name, action, value="1"):
             names[target] = text(body)
         elif target in names and event == 4:
             enabled[target] = body != bytes(4)
+        elif target in names and event == 6:
+            places[target] = struct.unpack("=ii", body)
         elif target == MANAGER and event == 1:
             serial = struct.unpack("=I", body)[0]
             break
@@ -78,14 +82,19 @@ def main(name, action, value="1"):
 
     # A configuration names every monitor, also those that stay as they are.
     wayland.send(MANAGER, 0, CONFIGURATION, serial)
-    for index, (head, known) in enumerate(names.items()):
+    new = FIRST_HEAD  # Every new number has to follow the last one.
+    for head, known in names.items():
         is_on = enabled.get(head, False) if known != name or action == "scale" else action == "on"
         if not is_on:
             wayland.send(CONFIGURATION, 1, head)
             continue
-        wayland.send(CONFIGURATION, 0, FIRST_HEAD + index, head)
+        wayland.send(CONFIGURATION, 0, new, head)
+        # Without this, all monitors can end up at the same place.
+        place = (int(value), 0) if known == name and action == "on" else places[head]
+        wayland.send(new, 2, *place)
         if known == name and action == "scale":
-            wayland.send(FIRST_HEAD + index, 4, round(float(value) * 256))
+            wayland.send(new, 4, round(float(value) * 256))
+        new += 1
     wayland.send(CONFIGURATION, 2)
     for target, event, _ in events:
         if target == CONFIGURATION:

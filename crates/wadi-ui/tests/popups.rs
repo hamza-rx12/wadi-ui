@@ -141,53 +141,60 @@ fn a_popup_stays_on_the_screen_and_beside_its_element() {
     let sides_and_aligns = [Side::Above, Side::Below, Side::Left, Side::Right].map(|side| {
         [Align::Start, Align::Center, Align::End, Align::Stretch].map(|align| (side, align))
     });
-    let mut session = Session::new(EVERYTHING);
-    let (window, button) = with_button(&mut session, 50.0, 40.0);
-    session.settle();
-    session.compositor.desk.screen = [100, 50, 600, 400];
     let mut flipped = 0;
-    // The window is in every corner, at every edge and in the middle, and partly outside.
-    for x in [40, 100, 300, 500, 560] {
-        for y in [10, 50, 200, 350, 400] {
-            session.compositor.desk.surfaces[0].at = (x, y);
-            for (side, align) in sides_and_aligns.into_iter().flatten() {
-                let popup = window.open_popup(PopupOptions {
-                    side,
-                    align,
-                    gap: 6,
-                    ..PopupOptions::beside(button)
-                });
-                popup.tree(|tree| {
-                    tree.set_style(tree.root(), fixed(90.0, 70.0, PAPER))
-                        .unwrap();
-                });
-                session.settle();
-                let index = session.compositor.desk.popups()[0];
-                let [left, top, right, bottom] = sides(session.compositor.desk.window_of(index));
-                let context = format!("{side:?} {align:?} of a window at {x}, {y}");
-                assert_eq!((right - left, bottom - top), (90, 70), "{context}");
-                assert!(left >= 100 && top >= 50, "{context}: {left}, {top}");
-                assert!(
-                    right <= 700 && bottom <= 450,
-                    "{context}: {right}, {bottom}"
-                );
-                // The button, with the gap around it.
-                let [b_left, b_top, b_right, b_bottom] = sides([x + 50, y + 40, 40, 20]);
-                let ways = [
-                    b_top - bottom,
-                    top - b_bottom,
-                    b_left - right,
-                    left - b_right,
-                ];
-                let (wanted, other) = match side {
-                    Side::Above => (ways[0], ways[1]),
-                    Side::Below => (ways[1], ways[0]),
-                    Side::Left => (ways[2], ways[3]),
-                    Side::Right => (ways[3], ways[2]),
-                };
-                assert!(wanted == 6 || other == 6, "{context}: {ways:?}");
-                flipped += u32::from(other == 6);
-                popup.close();
+    // The button is in the middle of its window, near an edge, and in two corners.
+    for (b_x, b_y) in [(50, 40), (158, 3), (0, 0), (160, 80)] {
+        let mut session = Session::new(EVERYTHING);
+        let (window, button) = with_button(&mut session, b_x as f32, b_y as f32);
+        session.compositor.desk.screen = [100, 50, 600, 400];
+        // The window is in every corner, at every edge and in the middle, and partly outside.
+        for x in [40, 100, 300, 500, 560] {
+            for y in [10, 50, 200, 350, 400] {
+                session.compositor.desk.surfaces[0].at = (x, y);
+                for (side, align) in sides_and_aligns.into_iter().flatten() {
+                    let popup = window.open_popup(PopupOptions {
+                        side,
+                        align,
+                        gap: 6,
+                        ..PopupOptions::beside(button)
+                    });
+                    popup.tree(|tree| {
+                        tree.set_style(tree.root(), fixed(90.0, 70.0, PAPER))
+                            .unwrap();
+                    });
+                    session.settle();
+                    let index = session.compositor.desk.popups()[0];
+                    let [left, top, right, bottom] =
+                        sides(session.compositor.desk.window_of(index));
+                    let context = format!(
+                        "{side:?} {align:?} of a window at {x}, {y}, button at {b_x}, {b_y}"
+                    );
+                    assert_eq!((right - left, bottom - top), (90, 70), "{context}");
+                    assert!(left >= 100 && top >= 50, "{context}: {left}, {top}");
+                    assert!(
+                        right <= 700 && bottom <= 450,
+                        "{context}: {right}, {bottom}"
+                    );
+                    // The button, with the gap around it.
+                    let [b_left, b_top, b_right, b_bottom] = sides([x + b_x, y + b_y, 40, 20]);
+                    let ways = [
+                        b_top - bottom,
+                        top - b_bottom,
+                        b_left - right,
+                        left - b_right,
+                    ];
+                    let (wanted, other) = match side {
+                        Side::Above => (ways[0], ways[1]),
+                        Side::Below => (ways[1], ways[0]),
+                        Side::Left => (ways[2], ways[3]),
+                        Side::Right => (ways[3], ways[2]),
+                    };
+                    let is_seen = b_left >= 100 && b_top >= 50 && b_right <= 700 && b_bottom <= 450;
+                    let is_beside = wanted == 6 || other == 6;
+                    assert!(is_beside || !is_seen, "{context}: {ways:?}");
+                    flipped += u32::from(other == 6);
+                    popup.close();
+                }
             }
         }
     }

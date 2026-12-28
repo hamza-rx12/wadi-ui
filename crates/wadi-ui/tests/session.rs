@@ -5,19 +5,30 @@
 #[path = "../../../tests/support/fonts.rs"]
 mod fonts;
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdout, Command, Stdio};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use wadi_ui::{
     Align, App, BoxStyle, Color, Direction, ElementId, Event, Headless, Input, Insets, Justify,
-    KeyCode, Look, Modifiers, Property, Reply, Shortcut, Signal, TextStyle, Tree, Viewport,
-    WaylandError, Window, WindowError, WindowOptions,
+    KeyCode, Length, Look, Modifiers, PopupOptions, Property, Reply, Shortcut, Side, Signal,
+    TextStyle, Tree, Viewport, WaylandError, Window, WindowError, WindowOptions,
 };
 
+/// The compositor under test can show its screen in a window of another one. This one then has the
+/// screen, the pointer and the keyboard.
+fn on_the_screen(program: &str) -> Command {
+    let mut command = Command::new(program);
+    if let Ok(outer) = std::env::var("WADI_UI_SCREEN") {
+        command.env("WAYLAND_DISPLAY", outer);
+    }
+    command
+}
+
 fn run(program: &str, arguments: &[&str]) -> Vec<u8> {
-    let output = Command::new(program).args(arguments).output().unwrap();
+    let output = on_the_screen(program).args(arguments).output().unwrap();
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{program} {arguments:?}: {errors}");
     output.stdout
@@ -60,6 +71,12 @@ impl Screen {
         Self { width, pixels }
     }
 
+    /// The first pixel of a colour.
+    fn first(&self, color: [u8; 3]) -> Option<(usize, usize)> {
+        let at = self.pixels.chunks_exact(3).position(|p| p == color)?;
+        Some((at % self.width, at / self.width))
+    }
+
     /// Where a picture is on the screen, with every pixel.
     fn find(&self, ui: &Headless) -> Option<(usize, usize)> {
         let picture = ui.picture();
@@ -94,7 +111,7 @@ impl Devices {
             env!("CARGO_MANIFEST_DIR"),
             "/../../scripts/virtual-input.py"
         );
-        let mut command = Command::new(script);
+        let mut command = on_the_screen(script);
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
         let mut process = command.spawn().unwrap();
         let answers = BufReader::new(process.stdout.take().unwrap());
@@ -189,7 +206,7 @@ impl Controls {
 }
 
 /// Uses everything with a virtual pointer and a virtual keyboard.
-fn use_controls(app: &App, open: impl Fn(&dyn Fn(&mut Tree)) -> Window) {
+fn use_controls(app: &App, layouts: u32, open: impl Fn(&dyn Fn(&mut Tree)) -> Window) {
     let controls = Controls::new(app);
     let window = open(&|tree| controls.build(tree));
     // The same page without a screen, which gets the same input.
@@ -267,10 +284,13 @@ fn use_controls(app: &App, open: impl Fn(&dyn Fn(&mut Tree)) -> Window) {
     until(app, "the space bar", || !controls.is_on.get());
     let focused = window.tree(|tree| tree.focused());
     assert_eq!(focused, Some(controls.elements.get().unwrap()[1]));
-    for layout in 0..2 {
+    for layout in 0..layouts {
+        // One compositor looks at the modifiers, and another one at the key for Ctrl.
+        devices.send("key 29 1");
         devices.send(&format!("modifiers 4 {layout}"));
         devices.send("key 49 1");
         devices.send("key 49 0");
+        devices.send("key 29 0");
         devices.send(&format!("modifiers 0 {layout}"));
         until(app, "Ctrl+N", || controls.shortcuts.get() == layout + 1);
     }
@@ -293,6 +313,327 @@ fn use_controls(app: &App, open: impl Fn(&dyn Fn(&mut Tree)) -> Window) {
     work(app, Duration::from_millis(100));
     assert_eq!(held(app, 700), 0);
     window.close();
+}
+
+/// What a popup in these tests shows. It is opaque, so that the screen shows the same.
+fn card(tree: &mut Tree, text: &str) {
+    let style = BoxStyle {
+        padding: Insets::symmetric(30.0, 20.0),
+        border: 1.0,
+        border_color: Color::rgb(20, 20, 30),
+        background: Color::rgb(255, 236, 150),
+        ..BoxStyle::default()
+    };
+    tree.set_style(tree.root(), style).unwrap();
+    let style = TextStyle {
+        color: Color::rgb(20, 20, 30),
+        ..TextStyle::default()
+    };
+    tree.add_label(tree.root(), text, style).unwrap();
+}
+
+/// Where a popup is on the screen: left, top, right and bottom.
+fn find_card(app: &App, popup: &Window, text: &str) -> [i32; 4] {
+    let mut place = None;
+    until(app, text, || {
+        assert!(popup.is_open(), "the compositor closed {text}");
+        if popup.counters().frames == 0 {
+            return false;
+        }
+        let mut ui = Headless::new(app, popup.viewport());
+        card(ui.tree_mut(), text);
+        ui.draw().unwrap();
+        let size = (ui.picture().width as i32, ui.picture().height as i32);
+        let found = Screen::new().find(&ui);
+        place = found.map(|(x, y)| [x as i32, y as i32, x as i32 + size.0, y as i32 + size.1]);
+        place.is_some()
+    });
+    place.unwrap()
+}
+
+/// Popups beside elements in every corner, at every edge and in the middle of the screen.
+fn popups_at_every_edge(app: &App, window: &Window) {
+    let size = 40.0;
+    let mut elements = Vec::new();
+    window.tree(|tree| {
+        for y in [0.0, 340.0, 680.0] {
+            let row = BoxStyle {
+                direction: Direction::Row,
+                justify: Justify::SpaceBetween,
+                height: Length::Px(size),
+                ..BoxStyle::default()
+            };
+            let row = tree.add(tree.root(), row).unwrap();
+            for x in [0.0, 620.0, 1240.0] {
+                let dot = BoxStyle {
+                    width: Length::Px(size),
+                    height: Length::Px(size),
+                    background: Color::rgb(196, 98, 45),
+                    ..BoxStyle::default()
+                };
+                elements.push((tree.add(row, dot).unwrap(), x as i32, y as i32));
+            }
+        }
+        let page = BoxStyle {
+            direction: Direction::Column,
+            justify: Justify::SpaceBetween,
+            background: Color::rgb(244, 241, 234),
+            ..BoxStyle::default()
+        };
+        tree.set_style(tree.root(), page).unwrap();
+    });
+    for (element, x, y) in elements {
+        for side in [Side::Above, Side::Below, Side::Left, Side::Right] {
+            let popup = window.open_popup(PopupOptions {
+                side,
+                align: Align::Center,
+                gap: 7,
+                ..PopupOptions::beside(element)
+            });
+            popup.tree(|tree| card(tree, "Beside it"));
+            let place = find_card(app, &popup, "Beside it");
+            let [left, top, right, bottom] = place;
+            let context = format!("{side:?} of {x}, {y}: {place:?}");
+            assert!(
+                left >= 0 && top >= 0 && right <= 1280 && bottom <= 720,
+                "{context}"
+            );
+            let ways = match side {
+                Side::Above | Side::Below => [y - bottom, top - y - 40],
+                Side::Left | Side::Right => [x - right, left - x - 40],
+            };
+            assert!(ways.contains(&7), "{context}");
+            let wanted = usize::from(matches!(side, Side::Below | Side::Right));
+            let is_in_the_middle = (x, y) == (620, 340);
+            assert!(!is_in_the_middle || ways[wanted] == 7, "{context}");
+            popup.close();
+            work(app, Duration::from_millis(5));
+        }
+    }
+}
+
+/// Opens three menus by a click, each one beside the one before.
+fn open_menus(
+    app: &App,
+    window: &Window,
+    devices: &mut Devices,
+    keys: &Signal<u32>,
+) -> [Window; 3] {
+    let menus = Rc::new(RefCell::new(Vec::new()));
+    let (list, this, count) = (Rc::clone(&menus), window.clone(), keys.clone());
+    window.tree(|tree| {
+        let root = tree.root();
+        tree.on_event(root, move |event| {
+            if !matches!(event, Event::Click) || !list.borrow().is_empty() {
+                return Reply::Pass;
+            }
+            let mut below = this.clone();
+            for name in ["First", "Second", "Third"] {
+                let popup = below.open_popup(PopupOptions {
+                    point: Some((40.0, 25.0)),
+                    ..PopupOptions::beside(below.tree(|tree| tree.root()))
+                });
+                popup.tree(|tree| {
+                    card(tree, name);
+                    let count = count.clone();
+                    tree.on_event(tree.root(), move |event| {
+                        if let Event::KeyDown(press) = event
+                            && press.key.code == KeyCode::Down
+                        {
+                            count.update(|n| *n += 1);
+                        }
+                        Reply::Pass
+                    })
+                    .unwrap();
+                });
+                list.borrow_mut().push(popup.clone());
+                below = popup;
+            }
+            Reply::Stop
+        })
+        .unwrap();
+    });
+    devices.send("move 300 200 1280 720");
+    devices.send("button 1");
+    devices.send("button 0");
+    until(app, "three menus", || menus.borrow().len() == 3);
+    let menus: Vec<_> = menus.borrow().clone();
+    find_card(app, &menus[2], "Third");
+    let [first, second, third] = &menus[..] else {
+        unreachable!();
+    };
+    assert!(first.is_open() && second.is_open());
+    [first.clone(), second.clone(), third.clone()]
+}
+
+fn popups(app: &App, show: &dyn Fn(&str) -> Window) {
+    let fullscreen = |title: &str| {
+        let window = show(title);
+        window.set_fullscreen(true);
+        until(app, "fullscreen", || {
+            window.is_fullscreen() && window.viewport().logical_size() == (1280, 720)
+        });
+        // The compositor still has to put it there. Some do not move an open popup along.
+        work(app, Duration::from_millis(200));
+        window
+    };
+    println!("  at every edge");
+    let window = fullscreen("edges");
+    popups_at_every_edge(app, &window);
+    window.close();
+
+    println!("  nested menus");
+    let mut devices = Devices::new();
+    let keys = app.signal(0);
+    let are_open = |menus: &[Window]| menus.iter().map(Window::is_open).collect::<Vec<_>>();
+    let press = |devices: &mut Devices, code: u32| {
+        devices.send(&format!("key {code} 1"));
+        devices.send(&format!("key {code} 0"));
+    };
+    let (escape, down) = (1, 108);
+    let window = fullscreen("menus");
+    let menus = open_menus(app, &window, &mut devices, &keys);
+    press(&mut devices, down);
+    until(app, "a key for the menu", || keys.get() == 1);
+    press(&mut devices, escape);
+    until(app, "the last one closed", || !menus[2].is_open());
+    work(app, Duration::from_millis(100));
+    assert_eq!(are_open(&menus), [true, true, false]);
+    // The keyboard is back in the one before.
+    press(&mut devices, down);
+    until(app, "a key for the menu", || keys.get() == 2);
+    devices.send("move 900 600 1280 720");
+    devices.send("button 1");
+    devices.send("button 0");
+    until(app, "all closed", || are_open(&menus) == [false; 3]);
+    window.close();
+
+    println!("  the window goes first");
+    let window = fullscreen("parent");
+    let menus = open_menus(app, &window, &mut devices, &keys);
+    window.close();
+    assert_eq!(are_open(&menus), [false; 3]);
+    work(app, Duration::from_millis(100));
+
+    println!("  a click on another application");
+    // For the compositor this is somebody else, because it has a connection of its own.
+    let other = App::without_system_fonts();
+    let pink = Color::rgb(250, 90, 170);
+    let stranger = other
+        .open(&WindowOptions {
+            app_id: "wadi-ui.test".to_owned(),
+            size: (700, 500),
+            ..WindowOptions::default()
+        })
+        .unwrap();
+    stranger.tree(|tree| tree.set(tree.root(), Property::Background, pink).unwrap());
+    until(&other, "the other application", || {
+        stranger.counters().frames > 0
+    });
+    work(&other, Duration::from_millis(200));
+    let window = show("small");
+    work(app, Duration::from_millis(200));
+    let mut ui = Headless::new(app, window.viewport());
+    ui.draw().unwrap();
+    let root = window.tree(|tree| tree.root());
+    let paint = |tree: &mut Tree, color| tree.set(tree.root(), Property::Background, color);
+    let green = Color::rgb(20, 200, 90);
+    window.tree(|tree| paint(tree, green)).unwrap();
+    paint(ui.tree_mut(), green).unwrap();
+    ui.draw().unwrap();
+    let mut place = None;
+    until(app, "the small window", || {
+        place = Screen::new().find(&ui);
+        place.is_some()
+    });
+    let (x, y) = place.unwrap();
+    let click = |devices: &mut Devices, x: usize, y: usize| {
+        devices.send(&format!("move {x} {y} 1280 720"));
+        devices.send("button 1");
+        devices.send("button 0");
+    };
+    click(&mut devices, x + 5, y + 5);
+    work(app, Duration::from_millis(200));
+    let menu = window.open_popup(PopupOptions::beside(root));
+    menu.tree(|tree| card(tree, "Outside"));
+    find_card(app, &menu, "Outside");
+    let screen = Screen::new();
+    let (x, y) = screen.first([pink.r, pink.g, pink.b]).unwrap();
+    click(&mut devices, x + 1, y + 1);
+    until(app, "closed by a click", || {
+        other.turn(Some(Duration::ZERO)).unwrap();
+        !menu.is_open()
+    });
+    window.close();
+    stranger.close();
+    other.turn(Some(Duration::ZERO)).unwrap();
+
+    println!("  a thousand of them");
+    let window = fullscreen("many");
+    let root = window.tree(|tree| tree.root());
+    let start = Instant::now();
+    for round in 0..1000 {
+        let popup = window.open_popup(PopupOptions::beside(root));
+        popup.tree(|tree| card(tree, "Again"));
+        // Some never get as far as a picture.
+        if round % 2 == 0 {
+            until(app, "a picture", || {
+                assert!(popup.is_open());
+                popup.counters().frames > 0
+            });
+        }
+        popup.close();
+    }
+    println!("  took {:?}", start.elapsed());
+    window.close();
+}
+
+/// A monitor goes away while a window with a menu is on it.
+fn a_monitor_vanishes(app: &App, is_sway: bool, show: &dyn Fn(&str) -> Window) {
+    let monitors = app.monitors().unwrap();
+    let names = || monitors.with(|all| all.iter().map(|m| m.name.clone()).collect::<Vec<_>>());
+    assert_eq!(names(), ["HEADLESS-1"]);
+    let first = monitors.get().remove(0);
+    assert_eq!((first.size, first.scale), ((1280, 720), 1.0));
+    let window = show("projector");
+    set_output("HEADLESS-2", &["on", "1280"]);
+    until(app, "another monitor", || names().len() == 2);
+    set_output("HEADLESS-2", &["scale", "1.6"]);
+    let second = || monitors.get().into_iter().find(|m| m.name == "HEADLESS-2");
+    until(app, "its scale", || {
+        second().is_some_and(|m| m.scale == 1.6)
+    });
+    let second = second().unwrap();
+    window.set_fullscreen_on(second.id);
+    until(app, "fullscreen", || window.is_fullscreen());
+    work(app, Duration::from_millis(200));
+    // Not every compositor does what it is asked for.
+    let is_there = window.viewport().logical_size() == second.size;
+    println!("  on the other monitor: {is_there}");
+    assert!(is_there || !is_sway);
+    let root = window.tree(|tree| tree.root());
+    let menu = window.open_popup(PopupOptions {
+        point: Some((50.0, 50.0)),
+        ..PopupOptions::beside(root)
+    });
+    menu.tree(|tree| card(tree, "Projector"));
+    until(app, "the menu", || menu.counters().frames > 0);
+    assert_eq!(menu.viewport().scale(), window.viewport().scale());
+    assert!(!is_there || menu.viewport().scale() == 1.6);
+    set_output("HEADLESS-2", &["off"]);
+    until(app, "only one monitor", || names() == ["HEADLESS-1"]);
+    work(app, Duration::from_millis(300));
+    println!(
+        "  the window is open: {}, its menu: {}",
+        window.is_open(),
+        menu.is_open()
+    );
+    // Neither its number nor the window do any harm.
+    window.set_fullscreen_on(second.id);
+    work(app, Duration::from_millis(200));
+    menu.close();
+    window.close();
+    work(app, Duration::from_millis(100));
 }
 
 fn page(tree: &mut Tree, number: &Signal<u32>, color: Color) {
@@ -345,9 +686,9 @@ fn sway(command: &str) {
     run("swaymsg", &[command]);
 }
 
-fn set_scale(scale: &str) {
+fn set_output(name: &str, change: &[&str]) {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/set-output.py");
-    run(script, &["HEADLESS-1", "scale", scale]);
+    run(script, &[&[name], change].concat());
 }
 
 #[test]
@@ -356,6 +697,8 @@ fn windows_on_a_real_compositor() {
     let compositor = std::env::var("WADI_UI_PRIVATE_SESSION")
         .expect("only for private sessions: run scripts/test-sessions.sh");
     let is_sway = compositor == "sway";
+    // Wadi shows its only monitor in a window, which cannot change much.
+    let has_monitors = compositor != "wadi";
     let app = App::without_system_fonts();
     for file in fonts::FONTS {
         app.add_font(file.to_vec()).unwrap();
@@ -378,6 +721,11 @@ fn windows_on_a_real_compositor() {
     };
     let open = |title: &str, color| show(title, &|tree| page(tree, &number, color));
 
+    if has_monitors {
+        // It is only there for one of the tests.
+        set_output("HEADLESS-2", &["off"]);
+    }
+
     println!("open");
     let first = open("first", paper);
     compare(&app, &first, &number, paper);
@@ -386,8 +734,8 @@ fn windows_on_a_real_compositor() {
     compare(&app, &first, &number, paper);
 
     println!("another scale");
-    for scale in ["2", "1.25", "1.6", "1"] {
-        set_scale(scale);
+    for scale in ["2", "1.25", "1.6", "1"].iter().filter(|_| has_monitors) {
+        set_output("HEADLESS-1", &["scale", scale]);
         let wanted: f64 = scale.parse().unwrap();
         until(&app, scale, || first.viewport().scale() == wanted);
         if is_sway {
@@ -430,7 +778,7 @@ fn windows_on_a_real_compositor() {
 
     if is_sway {
         println!("hidden");
-        sway("workspace 2");
+        sway("workspace hidden");
         work(&app, Duration::from_millis(500));
         let frames = first.counters().frames;
         for value in 10..60 {
@@ -440,12 +788,27 @@ fn windows_on_a_real_compositor() {
         let drawn = first.counters().frames - frames;
         // The one that was on its way when the window vanished.
         assert!(drawn <= 1, "{drawn} pictures that nobody saw");
-        sway("workspace 1");
+        sway("workspace back_and_forth");
         compare(&app, &first, &number, paper);
     }
 
     println!("a pointer and a keyboard");
-    use_controls(&app, |build| show("controls", build));
+    // Inside of another compositor, the keyboard has only one layout.
+    let layouts = if has_monitors { 2 } else { 1 };
+    use_controls(&app, layouts, |build| show("controls", build));
+
+    println!("popups");
+    let blank = |title: &str| show(title, &|_| {});
+    popups(&app, &blank);
+    if has_monitors {
+        println!("a monitor vanishes");
+        a_monitor_vanishes(&app, is_sway, &blank);
+    }
+    if is_sway {
+        // It was on the other monitor for a moment.
+        sway("[title=first] focus");
+    }
+    compare(&app, &first, &number, paper);
 
     println!("ten quiet seconds");
     // Long enough for the memory of the last changes to go back.

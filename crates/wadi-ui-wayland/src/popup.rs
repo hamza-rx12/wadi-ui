@@ -2,7 +2,7 @@
 
 use smithay_client_toolkit::shell::xdg::popup::{Popup, PopupConfigure, PopupHandler};
 use smithay_client_toolkit::shell::xdg::{XdgPositioner, XdgShell};
-use wadi_ui_core::Align;
+use wadi_ui_core::{Align, MAX_PIXELS};
 use wayland_client::{Connection, Proxy, QueueHandle};
 use wayland_protocols::xdg::shell::client::xdg_positioner::{
     Anchor, ConstraintAdjustment, Gravity,
@@ -73,32 +73,51 @@ impl PopupPlace {
     /// The part of the window that the popup may not cover, and how far away from it the popup
     /// is.
     ///
-    /// The compositor keeps the distance only on the first side that it tries. So the space
-    /// becomes a part of what is not covered. But that has to stay inside of the window.
+    /// The space between the element and the popup becomes a part of what is not covered. But that
+    /// has to stay inside of the window. What does not fit there becomes the distance.
     fn anchor_rect(&self, parent: (u32, u32)) -> ([i32; 4], (i32, i32)) {
         let (left, top, width, height) = self.beside;
-        let gap = i32::try_from(self.gap).unwrap_or(i32::MAX);
-        let is_beside = matches!(self.side, Side::Left | Side::Right);
-        let along = |start: i32, length: u32, whole: u32, has_gap: bool| {
+        // The start and the length of the element, in a window that is so long.
+        let inside = |start: i32, length: u32, whole: u32| {
             let whole = positive(whole);
             let end = start.saturating_add(positive(length));
-            let (start, end) = (start.clamp(0, whole - 1), end.clamp(1, whole));
-            let end = end.max(start + 1);
-            let gap = if has_gap { gap } else { 0 };
-            let (before, after) = (gap.min(start), gap.min(whole - end));
-            let (start, end) = (start - before, end + after);
-            // What is missing on each side.
-            (start, end - start, gap - before, gap - after)
+            let start = start.clamp(0, whole - 1);
+            (start, end.clamp(start + 1, whole), whole)
         };
-        let (left, width, more_left, more_right) = along(left, width, parent.0, is_beside);
-        let (top, height, more_above, more_below) = along(top, height, parent.1, !is_beside);
-        let offset = match self.side {
-            Side::Above => (0, -more_above),
-            Side::Below => (0, more_below),
-            Side::Left => (-more_left, 0),
-            Side::Right => (more_right, 0),
+        let (left, right, all_width) = inside(left, width, parent.0);
+        let (top, bottom, all_height) = inside(top, height, parent.1);
+        let gap = self.gap.min(MAX_PIXELS) as i32;
+        // With so much room in the window on the wanted side and on the other one.
+        let share = |wanted: i32, other: i32| {
+            // Compositors do not turn the distance around when the popup goes to the other side,
+            // so what it adds here, it takes away there. It can also be negative.
+            let (least, most) = (gap - wanted, other - gap);
+            let distance = if least <= most {
+                0.clamp(least, most)
+            } else {
+                least
+            };
+            (gap - distance, (gap + distance).min(other), distance)
         };
-        ([left, top, width, height], offset)
+        let area = |left, top, right, bottom| [left, top, right - left, bottom - top];
+        match self.side {
+            Side::Above => {
+                let (near, far, distance) = share(top, all_height - bottom);
+                (area(left, top - near, right, bottom + far), (0, -distance))
+            }
+            Side::Below => {
+                let (near, far, distance) = share(all_height - bottom, top);
+                (area(left, top - far, right, bottom + near), (0, distance))
+            }
+            Side::Left => {
+                let (near, far, distance) = share(left, all_width - right);
+                (area(left - near, top, right + far, bottom), (-distance, 0))
+            }
+            Side::Right => {
+                let (near, far, distance) = share(all_width - right, left);
+                (area(left - far, top, right + near, bottom), (distance, 0))
+            }
+        }
     }
 
     /// The point of the window at which the popup is, and in which direction it goes from there.
@@ -171,12 +190,13 @@ mod tests {
         let button = (50, 40, 30, 20);
         assert_eq!(rect(Side::Below, button, 5), ([50, 35, 30, 30], (0, 0)));
         assert_eq!(rect(Side::Right, button, 5), ([45, 40, 40, 20], (0, 0)));
-        // Near the edge of the window, the compositor has to move the popup away.
+        // Near the edge of the window, the compositor has to move the popup away. If it takes the
+        // other side, it moves it into the same direction, so there has to be more space.
         let low = (50, 78, 30, 20);
-        assert_eq!(rect(Side::Below, low, 5), ([50, 73, 30, 27], (0, 3)));
-        assert_eq!(rect(Side::Above, low, 5), ([50, 73, 30, 27], (0, 0)));
+        assert_eq!(rect(Side::Below, low, 5), ([50, 70, 30, 30], (0, 3)));
+        assert_eq!(rect(Side::Above, low, 5), ([50, 70, 30, 30], (0, 3)));
         let left = (2, 40, 30, 20);
-        assert_eq!(rect(Side::Left, left, 5), ([0, 40, 37, 20], (-3, 0)));
+        assert_eq!(rect(Side::Left, left, 5), ([0, 40, 40, 20], (-3, 0)));
     }
 
     #[test]
