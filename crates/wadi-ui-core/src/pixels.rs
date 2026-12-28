@@ -1,0 +1,230 @@
+//! From logical pixels to the pixels of the screen. All rounding happens in this file.
+//!
+//! Layout runs in physical pixels that are not rounded. Two things become whole:
+//!
+//! 1. Border widths, before layout, so equal borders look equal and content starts exactly
+//!    where the border ends.
+//! 2. The edges of an element, after layout. Widths are never rounded, they follow from the
+//!    edges. Neighbours share an edge, so it lands on the same pixel for both.
+
+use std::fmt;
+
+/// The largest width or height of a view in physical pixels.
+pub const MAX_PIXELS: u32 = 16_384;
+
+/// The size of a view in logical pixels, and how many physical pixels each of them has.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewport {
+    width: u32,
+    height: u32,
+    scale: f64,
+}
+
+/// Why a [`Viewport`] was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewportError {
+    /// The scale is zero, negative or not a number.
+    InvalidScale,
+    /// A side has no physical pixels, or more than [`MAX_PIXELS`].
+    InvalidSize,
+}
+
+impl fmt::Display for ViewportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidScale => write!(f, "the scale must be a positive number"),
+            Self::InvalidSize => write!(f, "each side needs 1 to {MAX_PIXELS} physical pixels"),
+        }
+    }
+}
+
+impl std::error::Error for ViewportError {}
+
+impl Viewport {
+    /// Takes the size in logical pixels.
+    pub fn new(width: u32, height: u32, scale: f64) -> Result<Self, ViewportError> {
+        if !(scale.is_finite() && scale > 0.0) {
+            return Err(ViewportError::InvalidScale);
+        }
+        let viewport = Self {
+            width,
+            height,
+            scale,
+        };
+        let allowed = 1..=MAX_PIXELS;
+        let (width, height) = viewport.physical_size();
+        if allowed.contains(&width) && allowed.contains(&height) {
+            Ok(viewport)
+        } else {
+            Err(ViewportError::InvalidSize)
+        }
+    }
+
+    /// The size in logical pixels.
+    pub fn logical_size(self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// The size in physical pixels. Halves round up, as `wp_fractional_scale_v1` asks.
+    pub fn physical_size(self) -> (u32, u32) {
+        let physical = |side: u32| round(f64::from(side) * self.scale).max(0) as u32;
+        (physical(self.width), physical(self.height))
+    }
+
+    /// Physical pixels for each logical pixel.
+    pub fn scale(self) -> f64 {
+        self.scale
+    }
+}
+
+/// A length in physical pixels, not rounded.
+pub(crate) fn scaled(length: f32, scale: f64) -> f32 {
+    (f64::from(length) * scale) as f32
+}
+
+/// The width of a border in physical pixels: whole, and visible if there is one at all.
+pub(crate) fn border(width: f32, scale: f64) -> i32 {
+    if width > 0.0 {
+        ((f64::from(width) * scale) as i32).max(1)
+    } else {
+        0
+    }
+}
+
+/// Rounds halves up, also below zero, so moving something by whole pixels never changes its
+/// size. Values outside of `i32` become the nearest one inside.
+fn round(value: f64) -> i32 {
+    (value + 0.5).floor() as i32
+}
+
+/// The two edges of an element along one axis.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Span {
+    start: Edge,
+    end: Edge,
+}
+
+/// Where layout put an edge, and the whole pixel it is drawn at.
+#[derive(Clone, Copy, Debug)]
+struct Edge {
+    exact: f64,
+    pixel: i32,
+}
+
+/// Layout adds up `f32` values, so an element that ends where its parent ends can miss that
+/// edge by a tiny amount. Edges closer than this, in physical pixels, are the same edge.
+const SAME_EDGE: f64 = 1.0 / 64.0;
+
+impl Span {
+    /// The span of a whole view.
+    pub(crate) fn root(length: u32) -> Self {
+        let edge = |at: u32| Edge {
+            exact: f64::from(at),
+            pixel: at as i32,
+        };
+        Self {
+            start: edge(0),
+            end: edge(length),
+        }
+    }
+
+    /// The part inside a border.
+    pub(crate) fn inside(self, border: i32) -> Self {
+        let moved = |edge: Edge, by: i32| Edge {
+            exact: edge.exact + f64::from(by),
+            pixel: edge.pixel.saturating_add(by),
+        };
+        Self {
+            start: moved(self.start, border),
+            end: moved(self.end, -border),
+        }
+    }
+
+    /// The span of a child. `outer` is the parent with its border, `self` is without it.
+    pub(crate) fn child(self, outer: Self, offset: f32, length: f32) -> Self {
+        let edge = |offset: f32| {
+            let exact = outer.start.exact + f64::from(offset);
+            let shared = [self.start, self.end]
+                .into_iter()
+                .find(|parent| (parent.exact - exact).abs() < SAME_EDGE);
+            Edge {
+                exact,
+                pixel: shared.map_or_else(|| round(exact), |parent| parent.pixel),
+            }
+        };
+        Self {
+            start: edge(offset),
+            // The same `f32` sum with which layout places the next child.
+            end: edge(offset + length),
+        }
+    }
+
+    pub(crate) fn pixels(self) -> (i32, i32) {
+        (self.start.pixel, self.end.pixel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_viewport_rounds_halves_up() {
+        let size = |w, h, scale| Viewport::new(w, h, scale).map(Viewport::physical_size);
+        assert_eq!(size(100, 50, 1.5), Ok((150, 75)));
+        assert_eq!(size(1801, 33, 1.6), Ok((2882, 53)));
+        assert_eq!(size(10, 2, 1.25), Ok((13, 3)));
+    }
+
+    #[test]
+    fn a_viewport_without_pixels_or_with_too_many_is_refused() {
+        for scale in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let refused = Viewport::new(10, 10, scale);
+            assert_eq!(refused, Err(ViewportError::InvalidScale));
+        }
+        for (width, height, scale) in [
+            (0, 10, 1.0),
+            (1, 1, 0.1),
+            (MAX_PIXELS + 1, 1, 1.0),
+            (u32::MAX, 1, 1e300),
+        ] {
+            let refused = Viewport::new(width, height, scale);
+            assert_eq!(refused, Err(ViewportError::InvalidSize));
+        }
+        assert!(Viewport::new(MAX_PIXELS, 1, 1.0).is_ok());
+    }
+
+    #[test]
+    fn a_thin_border_stays_visible_and_none_stays_none() {
+        assert_eq!(border(1.0, 1.0), 1);
+        assert_eq!(border(1.0, 1.6), 1);
+        assert_eq!(border(2.0, 1.6), 3);
+        assert_eq!(border(0.2, 1.0), 1);
+        assert_eq!(border(0.0, 2.0), 0);
+    }
+
+    #[test]
+    fn whole_steps_never_change_a_size() {
+        for step in -3..3 {
+            assert_eq!(round(0.5 + f64::from(step)), 1 + step);
+        }
+    }
+
+    #[test]
+    fn a_child_that_misses_the_edge_by_a_hair_still_reaches_it() {
+        let parent = Span {
+            start: Edge {
+                exact: 0.0,
+                pixel: 0,
+            },
+            end: Edge {
+                exact: 12.5,
+                pixel: 13,
+            },
+        };
+        let child = parent.child(parent, 5.0, 7.499_99);
+        assert_eq!(child.pixels(), (5, 13));
+        // Alone it would have ended one pixel earlier.
+        assert_eq!(round(child.end.exact), 12);
+    }
+}

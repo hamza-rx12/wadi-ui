@@ -1,0 +1,23 @@
+//! The part of wadi-ui that knows no window system.
+//!
+//! A [`View`] holds a [`Tree`] of elements. It takes a size, a scale and the time, and
+//! returns a list of [`Command`]s to draw. A painter turns those into pixels.
+//!
+//! Applications use the `wadi-ui` crate. This one is for backends and painters.
+
+#![forbid(unsafe_code)]
+
+mod arena;
+mod command;
+mod layout;
+mod pixels;
+mod style;
+mod tree;
+mod view;
+
+pub use arena::ElementId;
+pub use command::{BoxShape, Command, PixelRect};
+pub use pixels::{MAX_PIXELS, Viewport, ViewportError};
+pub use style::{Align, BoxStyle, Color, Direction, Insets, Justify, Length, MAX_LENGTH};
+pub use tree::{MAX_DEPTH, Role, Tree, TreeError};
+pub use view::{Counters, Frame, View};

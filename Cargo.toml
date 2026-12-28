@@ -1,6 +1,26 @@
-[package]
-name = "wadi-ui"
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
+publish = false
 
-[dependencies]
+[workspace.dependencies]
+wadi-ui-core = { path = "crates/wadi-ui-core" }
+wadi-ui-render = { path = "crates/wadi-ui-render" }
+taffy = { version = "0.17.0", default-features = false, features = ["std", "flexbox"] }
+# Exact, because a new version may change its API or its pixels.
+vello_cpu = { version = "=0.5.0", default-features = false, features = ["std", "u8_pipeline"] }
+# Only for tests and examples, to read and write pictures.
+png = "0.18.1"
+
+[workspace.lints.rust]
+missing_docs = "warn"
+# The library crates forbid it. Tests need one counting allocator.
+unsafe_code = "deny"
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
