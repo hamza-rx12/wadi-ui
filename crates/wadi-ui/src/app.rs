@@ -5,10 +5,10 @@ use std::io;
 use std::ops::ControlFlow;
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use wadi_ui_core::{BindingError, Derived, FontError, Fonts, Runtime, Signal, View, Viewport};
+use wadi_ui_core::{BindingError, Derived, FontError, Fonts, Runtime, Signal, View};
 use wadi_ui_render::Painter;
 use wadi_ui_wayland::{SurfaceId, SurfaceRole, Wayland, WindowOptions};
 
@@ -47,6 +47,22 @@ pub struct App {
     /// Not in `shared`, because closures of the application use it at any time.
     runtime: Runtime,
     events: Rc<Events>,
+}
+
+pub(crate) struct WeakApp {
+    shared: Weak<RefCell<Shared>>,
+    runtime: Runtime,
+    events: Weak<Events>,
+}
+
+impl WeakApp {
+    pub(crate) fn upgrade(&self) -> Option<App> {
+        Some(App {
+            shared: self.shared.upgrade()?,
+            runtime: self.runtime.clone(),
+            events: self.events.upgrade()?,
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -102,16 +118,31 @@ impl App {
         size: (u32, u32),
         open: impl FnOnce(&mut Wayland) -> Result<SurfaceId, wadi_ui_wayland::WaylandError>,
     ) -> Result<Window, WindowError> {
+        let id = open(&mut *self.connect()?)?;
+        let window = Window::new(self, id, size, None);
+        self.add_window(&window);
+        Ok(window)
+    }
+
+    /// The connection. If there is none, this makes one.
+    fn connect(&self) -> Result<RefMut<'_, Wayland>, WindowError> {
         let mut wayland = self.events.wayland.borrow_mut();
-        let wayland = match &mut *wayland {
-            Some(wayland) => wayland,
-            none => none.insert(Wayland::connect()?),
-        };
-        let id = open(wayland)?;
-        let window = Window::new(self, id, viewport(size));
+        if wayland.is_none() {
+            *wayland = Some(Wayland::connect()?);
+        }
+        Ok(RefMut::map(wayland, |wayland| {
+            wayland.as_mut().expect("it was connected above")
+        }))
+    }
+
+    pub(crate) fn add_window(&self, window: &Window) {
         let shown = Rc::clone(&window.shown);
         self.events.windows.borrow_mut().push(shown);
-        Ok(window)
+    }
+
+    /// The open windows, the oldest one first.
+    pub(crate) fn windows(&self) -> Vec<Rc<Shown>> {
+        self.events.windows.borrow().clone()
     }
 
     /// Uses a connection to a compositor that is open already, instead of the one of the
@@ -140,8 +171,7 @@ impl App {
 
     /// Closes all windows, which ends [`App::run`].
     pub fn quit(&self) {
-        let windows = self.events.windows.borrow().clone();
-        for window in windows {
+        for window in self.windows() {
             self.close(&window);
         }
     }
@@ -152,14 +182,36 @@ impl App {
     }
 
     pub(crate) fn close(&self, window: &Rc<Shown>) {
-        window.is_open.set(false);
-        // It can own what the application stored in it.
+        if !window.is_open.replace(false) {
+            return;
+        }
+        // The compositor wants them to go first.
+        while let Some(popup) = self.popups_of(window.id) {
+            self.close(&popup);
+        }
         let on_close = window.on_close.borrow_mut().take();
         let mut windows = self.events.windows.borrow_mut();
         windows.retain(|other| !Rc::ptr_eq(other, window));
         drop(windows);
         self.with_backend(|wayland| wayland.close(window.id));
+        self.run_soon(window.on_closed.take());
+        // It can own what the application stored in it.
         drop(on_close);
+        window.clear();
+    }
+
+    /// Runs functions before the loop sleeps again.
+    pub(crate) fn run_soon(&self, run: impl IntoIterator<Item = Box<dyn FnOnce()>>) {
+        self.events.closed.borrow_mut().extend(run);
+    }
+
+    /// For functions that an element of a window owns. The application would own itself with them.
+    pub(crate) fn downgrade(&self) -> WeakApp {
+        WeakApp {
+            shared: Rc::downgrade(&self.shared),
+            runtime: self.runtime.clone(),
+            events: Rc::downgrade(&self.events),
+        }
     }
 
     /// Brings a view up to date before it is drawn, also with what is under the pointer now.
@@ -307,9 +359,3 @@ impl App {
 /// So often a frame starts again because something else is under the pointer. A button that jumps
 /// away from the pointer would never settle.
 pub(crate) const MAX_ROUNDS: usize = 3;
-
-/// The size until the compositor has chosen one.
-fn viewport(size: (u32, u32)) -> Viewport {
-    let [width, height] = [size.0, size.1].map(|side| side.clamp(1, wadi_ui_core::MAX_PIXELS));
-    Viewport::new(width, height, 1.0).expect("the size was limited above")
-}

@@ -6,7 +6,7 @@ use std::num::NonZeroU32;
 use std::os::fd::BorrowedFd;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use smithay_client_toolkit::compositor::{
@@ -17,6 +17,7 @@ use smithay_client_toolkit::output::{OutputHandler, OutputState};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::SeatState;
 use smithay_client_toolkit::shell::xdg::XdgShell;
+use smithay_client_toolkit::shell::xdg::popup::Popup;
 use smithay_client_toolkit::shell::xdg::window::{
     Window, WindowConfigure, WindowDecorations, WindowHandler,
 };
@@ -28,6 +29,12 @@ use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::wl_output::{Transform, WlOutput};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, EventQueue, Proxy, QueueHandle};
+use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::{
+    self, ExtBackgroundEffectManagerV1,
+};
+use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::{
+    self, ExtBackgroundEffectSurfaceV1,
+};
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::{
     self, WpFractionalScaleManagerV1,
 };
@@ -38,7 +45,7 @@ use crate::error::lost;
 use crate::role::sendable;
 use crate::seat::Seats;
 use crate::surface::{Role, Scaled, Scaling, Surface};
-use crate::{RoleEvent, SurfaceRole, WaylandError, WindowOptions};
+use crate::{PopupPlace, RoleEvent, SurfaceRole, WaylandError, WindowOptions};
 
 /// Names one surface of a connection. It is never used again after the surface is closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -65,6 +72,8 @@ pub struct Wayland {
     shell: Option<XdgShell>,
     /// What a scale like 1.6 needs. Without it, scales are whole numbers.
     scaling: Option<(WpFractionalScaleManagerV1, WpViewporter)>,
+    /// What can blur the background. Few compositors have it.
+    effects: Option<ExtBackgroundEffectManagerV1>,
     next: u64,
 }
 
@@ -122,6 +131,7 @@ impl Wayland {
         Ok(Self {
             shell: XdgShell::bind(&globals, &handle).ok(),
             scaling: scale.zip(globals.bind(&handle, 1..=1, Ignored).ok()),
+            effects: globals.bind(&handle, 1..=1, Ignored).ok(),
             connection,
             queue,
             state,
@@ -136,7 +146,11 @@ impl Wayland {
         };
         let handle = self.queue.handle();
         let wl = self.state.seats.compositor.create_surface(&handle);
-        let window = shell.create_window(wl, WindowDecorations::RequestServer, &handle);
+        let frame = match options.own_frame {
+            true => WindowDecorations::RequestClient,
+            false => WindowDecorations::RequestServer,
+        };
+        let window = shell.create_window(wl, frame, &handle);
         window.set_title(sendable(&options.title));
         window.set_app_id(sendable(&options.app_id));
         let [min, max] = options.limits();
@@ -152,7 +166,11 @@ impl Wayland {
             limit(max).map_or(size, |max| size.min(max))
         };
         let size = (bound(|size| size.0), bound(|size| size.1));
-        Ok(self.add(Role::Window(window), size))
+        let id = self.reserve();
+        self.add(id, Role::Window(window), size, |surface| {
+            surface.has_own_frame = options.own_frame;
+        });
+        Ok(id)
     }
 
     /// Opens a surface with a role from outside of this library.
@@ -166,14 +184,138 @@ impl Wayland {
         let surface = OwnedSurface::from(wl.clone());
         role.attach(&self.connection, &wl)
             .map_err(|why| WaylandError::Role(why.to_string()))?;
-        Ok(self.add(Role::Other(role, surface), size))
+        let id = self.reserve();
+        self.add(id, Role::Other(role, surface), size, |_| {});
+        Ok(id)
     }
 
-    fn add(&mut self, role: Role, size: (u32, u32)) -> SurfaceId {
+    /// Names a surface that is opened later.
+    pub fn reserve(&mut self) -> SurfaceId {
+        self.next += 1;
+        SurfaceId(self.next)
+    }
+
+    /// Opens a popup that belongs to another surface. Call it only after [`Wayland::has_picture`]
+    /// for that one, and close it before that one is closed.
+    ///
+    /// With `takes_input`, it gets the keyboard, and the compositor closes it when somebody
+    /// presses a button in another application. For this, somebody must have pressed a button
+    /// or a key before. Without it, the pointer goes through to what is below.
+    pub fn open_popup(
+        &mut self,
+        id: SurfaceId,
+        parent: SurfaceId,
+        place: &PopupPlace,
+        takes_input: bool,
+    ) -> Result<(), WaylandError> {
+        let missing = || WaylandError::Missing("popups (xdg_wm_base)".to_owned());
+        let handle = self.queue.handle();
+        let shell = self.shell.as_ref().ok_or_else(missing)?;
+        let Some(above) = self.state.surfaces.get_mut(&parent) else {
+            return Err(WaylandError::Role("the window is closed".to_owned()));
+        };
+        let positioner = place.describe(shell, above.viewport().logical_size());
+        let positioner = positioner.ok_or_else(missing)?;
+        let wl = self.state.seats.compositor.create_surface(&handle);
+        let known = above.xdg_surface();
+        let popup = Popup::from_surface(known, &positioner, &handle, wl, shell);
+        let popup = popup.map_err(|_| missing())?;
+        // The compositor ends the connection if the first one of a chain has no such right.
+        let mut can_grab = takes_input;
+        match &mut above.role {
+            Role::Window(_) => {}
+            Role::Popup(_) => can_grab &= above.has_grab,
+            Role::Other(role, _) => role
+                .adopt_popup(popup.xdg_popup())
+                .map_err(|why| WaylandError::Role(why.to_string()))?,
+        }
+        let press = self.state.seats.last_press.as_ref();
+        let press = press.filter(|_| can_grab);
+        if let Some((seat, serial)) = press {
+            popup.xdg_popup().grab(seat, *serial);
+        }
+        let has_grab = press.is_some();
+        // It most likely appears on the same monitor.
+        let exact = above.exact_scale.load(Ordering::Relaxed);
+        let whole = above.whole_scale;
+        self.add(id, Role::Popup(popup), place.size, |surface| {
+            surface.has_grab = has_grab;
+            surface.has_own_frame = true;
+            surface.takes_input = takes_input;
+            surface.exact_scale.store(exact, Ordering::Relaxed);
+            surface.whole_scale = whole;
+        });
+        Ok(())
+    }
+
+    /// Moves a popup, or gives it another size. It cannot draw until the compositor agreed.
+    pub fn place_popup(&mut self, id: SurfaceId, parent: SurfaceId, place: &PopupPlace) {
+        let above = self.state.surfaces.get_mut(&parent);
+        let window = above.map(|above| above.viewport().logical_size());
+        let popup = self.state.surfaces.get_mut(&id);
+        let (Some(shell), Some(window), Some(popup)) = (&self.shell, window, popup) else {
+            return;
+        };
+        popup.own_size = place.size;
+        let Role::Popup(known) = &popup.role else {
+            return;
+        };
+        if known.xdg_popup().version() < 3 {
+            // It stays where it is.
+            popup.size = place.size;
+        } else if let Some(positioner) = place.describe(shell, window) {
+            known.reposition(&positioner, 0);
+            popup.is_configured = false;
+        }
+    }
+
+    /// Whether a popup has the keyboard, and the compositor closes it when somebody looks for
+    /// something else.
+    pub fn has_grab(&self, id: SurfaceId) -> bool {
+        let surface = self.state.surfaces.get(&id);
+        surface.is_some_and(|surface| surface.has_grab)
+    }
+
+    /// Whether a surface has shown something. Only then it can have popups.
+    pub fn has_picture(&self, id: SurfaceId) -> bool {
+        let surface = self.state.surfaces.get(&id);
+        surface.is_some_and(Surface::has_picture)
+    }
+
+    /// Whether the shadow of the root belongs around the window now. The next frame needs room
+    /// for it then.
+    pub fn has_room(&self, id: SurfaceId) -> bool {
+        let surface = self.state.surfaces.get(&id);
+        surface.is_some_and(|surface| surface.has_own_frame && !surface.is_forced)
+    }
+
+    /// Asks the compositor to blur what shines through a surface, inside of its round corners. It
+    /// can ignore this.
+    pub fn set_blur(&mut self, id: SurfaceId, blur: bool) {
+        let handle = self.queue.handle();
+        let (Some(effects), Some(surface)) = (&self.effects, self.state.surfaces.get_mut(&id))
+        else {
+            return;
+        };
+        if blur != surface.blur.is_some() {
+            let new = || effects.get_background_effect(surface.wl(), &handle, Ignored);
+            let new = blur.then(new);
+            surface.replace_blur(new);
+        }
+    }
+
+    fn add(
+        &mut self,
+        id: SurfaceId,
+        role: Role,
+        size: (u32, u32),
+        set_up: impl FnOnce(&mut Surface),
+    ) {
         let handle = self.queue.handle();
         // 1, until the compositor says something else.
         let exact = Arc::new(AtomicU32::new(120));
         let mut surface = Surface::new(role, size, Arc::clone(&exact));
+        set_up(&mut surface);
         if let Some((manager, viewporter)) = &self.scaling {
             surface.set_scaling(Scaling {
                 scale: manager.get_fractional_scale(surface.wl(), &handle, Scaled(exact)),
@@ -182,10 +324,7 @@ impl Wayland {
         }
         // Without a picture this only says that the surface is ready to get its size.
         surface.wl().commit();
-        let id = SurfaceId(self.next);
-        self.next += 1;
         self.state.surfaces.insert(id, surface);
-        id
     }
 
     /// Closes a surface. The compositor removes it at once.
@@ -222,7 +361,7 @@ impl Wayland {
     fn window(&self, id: SurfaceId) -> Option<&Window> {
         match &self.state.surfaces.get(&id)?.role {
             Role::Window(window) => Some(window),
-            Role::Other(..) => None,
+            Role::Popup(_) | Role::Other(..) => None,
         }
     }
 
@@ -258,7 +397,7 @@ impl Wayland {
         if let Some(surface) = self.state.surfaces.get_mut(&id)
             && surface.owes_commit
         {
-            surface.commit();
+            surface.commit(&self.state.seats.compositor);
         }
     }
 
@@ -384,7 +523,11 @@ impl Reading {
 
 impl Surface {
     /// The compositor chose a size, or left some of it to the application.
-    fn configure(&mut self, size: (Option<NonZeroU32>, Option<NonZeroU32>), is_own: bool) {
+    pub(crate) fn configure(
+        &mut self,
+        size: (Option<NonZeroU32>, Option<NonZeroU32>),
+        is_own: bool,
+    ) {
         let side = |wish: Option<NonZeroU32>, own: u32| wish.map_or(own, NonZeroU32::get);
         self.size = (side(size.0, self.own_size.0), side(size.1, self.own_size.1));
         if is_own {
@@ -414,6 +557,7 @@ impl WindowHandler for State {
             configure.is_fullscreen() || configure.is_maximized() || configure.is_tiled();
         if let Some((_, surface)) = self.find(|surface| is_window(surface, window)) {
             surface.is_fullscreen = configure.is_fullscreen();
+            surface.is_forced = is_forced;
             surface.configure(configure.new_size, !is_forced);
         }
     }
@@ -430,7 +574,10 @@ impl State {
             .map(|(id, _)| *id)
     }
 
-    fn find(&mut self, is_it: impl Fn(&Surface) -> bool) -> Option<(SurfaceId, &mut Surface)> {
+    pub(crate) fn find(
+        &mut self,
+        is_it: impl Fn(&Surface) -> bool,
+    ) -> Option<(SurfaceId, &mut Surface)> {
         let mut all = self.surfaces.iter_mut();
         all.find(|(_, surface)| is_it(surface))
             .map(|(id, surface)| (*id, surface))
@@ -508,7 +655,7 @@ impl ProvidesRegistryState for State {
 }
 
 /// For objects that never say anything.
-struct Ignored;
+pub(crate) struct Ignored;
 
 macro_rules! ignore {
     ($($object:ty, $event:ty;)*) => {$(
@@ -530,6 +677,8 @@ ignore! {
     WpFractionalScaleManagerV1, wp_fractional_scale_manager_v1::Event;
     WpViewporter, wp_viewporter::Event;
     WpViewport, wp_viewport::Event;
+    ExtBackgroundEffectManagerV1, ext_background_effect_manager_v1::Event;
+    ExtBackgroundEffectSurfaceV1, ext_background_effect_surface_v1::Event;
 }
 
 delegate_registry!(State);

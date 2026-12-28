@@ -15,6 +15,10 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use wayland_protocols::ext::background_effect::v1::server::{
+    ext_background_effect_manager_v1::{self, Capability as Effect, ExtBackgroundEffectManagerV1},
+    ext_background_effect_surface_v1::{self, ExtBackgroundEffectSurfaceV1},
+};
 pub use wayland_protocols::wp::cursor_shape::v1::server::wp_cursor_shape_device_v1::Shape;
 use wayland_protocols::wp::cursor_shape::v1::server::{
     wp_cursor_shape_device_v1::{self, WpCursorShapeDeviceV1},
@@ -35,12 +39,18 @@ use wayland_protocols::xdg::shell::server::{
     xdg_toplevel::{self, XdgToplevel},
     xdg_wm_base::{self, XdgWmBase},
 };
+use wayland_protocols::xdg::xdg_output::zv1::server::{
+    zxdg_output_manager_v1::{self, ZxdgOutputManagerV1},
+    zxdg_output_v1::{self, ZxdgOutputV1},
+};
+use wayland_server::backend::GlobalId;
 pub use wayland_server::protocol::wl_seat::Capability;
 use wayland_server::protocol::{
     wl_buffer::{self, WlBuffer},
     wl_callback::{self, WlCallback},
     wl_compositor::{self, WlCompositor},
     wl_keyboard::{self, KeyState, KeymapFormat, WlKeyboard},
+    wl_output::{self, Mode, Subpixel, Transform, WlOutput},
     wl_pointer::{self, ButtonState, WlPointer},
     wl_region::{self, WlRegion},
     wl_seat::{self, WlSeat},
@@ -54,27 +64,35 @@ use wayland_server::{
 
 #[path = "keymap.rs"]
 pub mod keymap;
+#[path = "placing.rs"]
+mod placing;
+
+use placing::{Rect, Rules};
 
 /// What the compositor offers.
 #[derive(Clone, Copy, Debug)]
 pub struct Offer {
     pub compositor: u32,
     pub shm: bool,
-    pub windows: bool,
+    /// The version of the protocol for windows.
+    pub windows: u32,
     pub fractional: bool,
     /// Somebody with a pointer and a keyboard.
     pub seat: bool,
     /// The compositor knows the shapes of pointers by name.
     pub shapes: bool,
+    /// It can blur what is behind a window.
+    pub blur: bool,
 }
 
 pub const EVERYTHING: Offer = Offer {
     compositor: 6,
     shm: true,
-    windows: true,
+    windows: 6,
     fractional: true,
     seat: true,
     shapes: true,
+    blur: true,
 };
 
 pub struct Compositor {
@@ -107,6 +125,32 @@ pub struct Desk {
     pub cursors: Vec<Shape>,
     /// The number of the last `enter`, which a shape has to name.
     entered: u32,
+    /// The surface that has the keyboard, and the number of the last press.
+    typed: Option<WlSurface>,
+    pressed: u32,
+    /// The part of the desktop in which popups have to stay.
+    pub screen: Rect,
+    /// The surface that gets the popups without a parent. A real compositor learns this from
+    /// another protocol.
+    pub adopts: Option<usize>,
+    pub monitors: Vec<Plugged>,
+}
+
+/// A monitor.
+pub struct Plugged {
+    pub name: String,
+    global: GlobalId,
+    outputs: Vec<WlOutput>,
+}
+
+/// What a monitor says about itself: its name, its size in physical pixels and in logical ones,
+/// and where it is.
+#[derive(Clone, Debug)]
+pub struct Screen {
+    pub name: &'static str,
+    pub pixels: (i32, i32),
+    pub size: (i32, i32),
+    pub at: (i32, i32),
 }
 
 /// A surface.
@@ -114,6 +158,21 @@ pub struct Sheet {
     pub wl: WlSurface,
     xdg: Option<XdgSurface>,
     pub toplevel: Option<XdgToplevel>,
+    pub popup: Option<XdgPopup>,
+    parent: Option<WlSurface>,
+    rules: Rules,
+    /// Where it is on the desktop.
+    pub at: (i32, i32),
+    pub has_grab: bool,
+    /// The part of the surface that is the window.
+    pub geometry: Option<Rect>,
+    /// Where it takes input. Without this, it does everywhere.
+    pub input: Option<Vec<Rect>>,
+    pub blur: Vec<Rect>,
+    /// How often it asked for another place.
+    pub moves: usize,
+    /// The name of the monitor that it wants to fill.
+    pub wanted_monitor: Option<String>,
     fractional: Option<WpFractionalScaleV1>,
     pub title: String,
     pub app_id: String,
@@ -148,6 +207,9 @@ struct Next {
     destination: Option<(i32, i32)>,
     scale: Option<i32>,
     is_opaque: Option<bool>,
+    geometry: Option<Rect>,
+    input: Option<Option<Vec<Rect>>>,
+    blur: Option<Vec<Rect>>,
 }
 
 /// The states of a window.
@@ -163,8 +225,8 @@ impl Compositor {
         if offer.shm {
             handle.create_global::<Desk, WlShm, ()>(1, ());
         }
-        if offer.windows {
-            handle.create_global::<Desk, XdgWmBase, ()>(6, ());
+        if offer.windows > 0 {
+            handle.create_global::<Desk, XdgWmBase, ()>(offer.windows, ());
         }
         if offer.fractional {
             handle.create_global::<Desk, WpFractionalScaleManagerV1, ()>(1, ());
@@ -176,6 +238,10 @@ impl Compositor {
         if offer.shapes {
             handle.create_global::<Desk, WpCursorShapeManagerV1, ()>(1, ());
         }
+        if offer.blur {
+            handle.create_global::<Desk, ExtBackgroundEffectManagerV1, ()>(1, ());
+        }
+        handle.create_global::<Desk, ZxdgOutputManagerV1, ()>(3, ());
         let (ours, theirs) = UnixStream::pair().unwrap();
         let client = handle.insert_client(ours, Arc::new(())).unwrap();
         let desk = Desk {
@@ -192,6 +258,11 @@ impl Compositor {
             keyboards: Vec::new(),
             cursors: Vec::new(),
             entered: 0,
+            typed: None,
+            pressed: 0,
+            screen: [0, 0, 1000, 800],
+            adopts: None,
+            monitors: Vec::new(),
         };
         let compositor = Self {
             display,
@@ -232,6 +303,23 @@ impl Compositor {
         })
     }
 
+    /// Connects a monitor.
+    pub fn plug_monitor(&mut self, screen: Screen) {
+        let handle = self.display.handle();
+        let name = screen.name.to_owned();
+        self.desk.monitors.push(Plugged {
+            name,
+            global: handle.create_global::<Desk, WlOutput, Screen>(4, screen),
+            outputs: Vec::new(),
+        });
+    }
+
+    /// Pulls out the cable of a monitor.
+    pub fn unplug_monitor(&mut self, index: usize) {
+        let gone = self.desk.monitors.remove(index);
+        self.display.handle().remove_global::<Desk>(gone.global);
+    }
+
     /// Ends the connection because of a mistake of the client.
     pub fn accuse(&mut self, why: &str) {
         let wl = &self.desk.surfaces[0].wl;
@@ -265,6 +353,103 @@ impl Desk {
         match &sheet.fractional {
             Some(fractional) => fractional.preferred_scale(scale),
             None => sheet.wl.preferred_buffer_scale((scale / 120) as i32),
+        }
+    }
+
+    /// The popups that are open, the last one first.
+    pub fn popups(&self) -> Vec<usize> {
+        let popups = self.surfaces.iter().enumerate().rev();
+        let popups = popups.filter(|(_, sheet)| sheet.exists && sheet.popup.is_some());
+        popups.map(|(index, _)| index).collect()
+    }
+
+    /// Closes every popup, like a click on another application.
+    pub fn dismiss(&mut self) {
+        for index in self.popups() {
+            self.surfaces[index].popup.as_ref().unwrap().popup_done();
+        }
+    }
+
+    /// Where the window of a popup is on the desktop.
+    pub fn window_of(&self, index: usize) -> Rect {
+        let sheet = &self.surfaces[index];
+        let [_, _, width, height] = sheet.geometry.unwrap();
+        [sheet.at.0, sheet.at.1, width, height]
+    }
+
+    /// Says to a popup where it is. After this it has to draw.
+    pub fn place(&mut self, index: usize) {
+        self.serial += 1;
+        let sheet = &self.surfaces[index];
+        let parent = sheet.parent.clone();
+        let parent = parent.map(|parent| self.sheet(&parent).at);
+        let origin = parent.unwrap_or_default();
+        let screen = self.screen;
+        let sheet = &mut self.surfaces[index];
+        let [x, y, width, height] = sheet.rules.place(origin, screen);
+        sheet.at = (x, y);
+        let popup = sheet.popup.as_ref().unwrap();
+        popup.configure(x - origin.0, y - origin.1, width, height);
+        sheet.sent.insert(self.serial);
+        sheet.xdg.as_ref().unwrap().configure(self.serial);
+    }
+
+    /// Checks what a new popup, or one that moves, asks for.
+    fn check_rules(&mut self, rules: &Rules, parent: Option<&WlSurface>) {
+        let (width, height) = rules.size;
+        let [x, y, w, h] = rules.beside;
+        if width < 1 || height < 1 || w < 1 || h < 1 {
+            self.mistakes
+                .push(format!("an incomplete positioner: {rules:?}"));
+        }
+        let Some(parent) = parent else {
+            return;
+        };
+        let sheet = self.sheet(parent);
+        let shown = sheet.shown_size;
+        let [_, _, width, height] = sheet.geometry.unwrap_or([0, 0, shown.0, shown.1]);
+        let is_mapped = sheet.exists && sheet.pictures > 0;
+        if !is_mapped {
+            self.mistakes
+                .push("a popup of a window that is not shown".to_owned());
+        }
+        if x < 0 || y < 0 || x + w > width || y + h > height {
+            let window = (width, height);
+            self.mistakes.push(format!(
+                "beside {:?} of a window of {window:?}",
+                rules.beside
+            ));
+        }
+    }
+
+    /// Whether another popup that is open belongs to this surface.
+    fn has_popups(&self, wl: &WlSurface) -> bool {
+        let mut all = self.surfaces.iter();
+        all.any(|sheet| {
+            let is_alive = sheet.popup.as_ref().is_some_and(Resource::is_alive);
+            is_alive && sheet.parent.as_ref() == Some(wl)
+        })
+    }
+
+    /// Gives the keyboard to a surface, if there is one.
+    fn give_keyboard(&mut self, wl: Option<WlSurface>) {
+        if self.keyboards.is_empty() {
+            return;
+        }
+        let find = |wl: &WlSurface| self.surfaces.iter().position(|sheet| sheet.wl == *wl);
+        let old = self
+            .typed
+            .as_ref()
+            .filter(|wl| wl.is_alive())
+            .and_then(find);
+        let new = wl.as_ref().and_then(find);
+        if old != new {
+            if let Some(old) = old {
+                self.type_elsewhere(old);
+            }
+            if let Some(new) = new {
+                self.type_into(new, &[]);
+            }
         }
     }
 
@@ -322,12 +507,19 @@ impl Desk {
     }
 
     pub fn button(&mut self, is_down: bool) {
+        self.any_button(0x110, is_down);
+    }
+
+    pub fn any_button(&mut self, number: u32, is_down: bool) {
         let serial = self.serial();
         let state = match is_down {
             true => ButtonState::Pressed,
             false => ButtonState::Released,
         };
-        self.pointer().button(serial, 0, 0x110, state);
+        if is_down {
+            self.pressed = serial;
+        }
+        self.pointer().button(serial, 0, number, state);
         self.pointer().frame();
     }
 
@@ -335,14 +527,16 @@ impl Desk {
     pub fn type_into(&mut self, index: usize, held: &[u32]) {
         let serial = self.serial();
         let held = held.iter().flat_map(|key| key.to_ne_bytes()).collect();
-        let wl = &self.surfaces[index].wl;
-        self.keyboard().enter(serial, wl, held);
+        let wl = self.surfaces[index].wl.clone();
+        self.keyboard().enter(serial, &wl, held);
+        self.typed = Some(wl);
         self.modifiers(0, 0);
     }
 
     pub fn type_elsewhere(&mut self, index: usize) {
         let serial = self.serial();
         self.keyboard().leave(serial, &self.surfaces[index].wl);
+        self.typed = None;
     }
 
     pub fn key(&mut self, key: u32, is_down: bool) {
@@ -351,6 +545,9 @@ impl Desk {
             true => KeyState::Pressed,
             false => KeyState::Released,
         };
+        if is_down {
+            self.pressed = serial;
+        }
         self.keyboard().key(serial, 0, key, state);
     }
 
@@ -393,7 +590,24 @@ impl Desk {
         }
         sheet.scale = next.scale.unwrap_or(sheet.scale);
         sheet.is_opaque = next.is_opaque.unwrap_or(sheet.is_opaque);
+        sheet.geometry = next.geometry.or(sheet.geometry);
+        sheet.input = next.input.unwrap_or(sheet.input.take());
+        sheet.blur = next.blur.unwrap_or(std::mem::take(&mut sheet.blur));
         let mut mistakes = Vec::new();
+        let is_new = sheet.pictures == 0;
+        if sheet.popup.is_some() && next.buffer.is_none() && sheet.sent.is_empty() && is_new {
+            if sheet.parent.is_none() {
+                match self.adopts {
+                    Some(parent) => {
+                        let parent = self.surfaces[parent].wl.clone();
+                        self.surfaces[index].parent = Some(parent);
+                    }
+                    None => self.mistakes.push("a popup without a parent".to_owned()),
+                }
+            }
+            self.place(index);
+            return;
+        }
         if let Some(Some(buffer)) = next.buffer {
             if !sheet.answered {
                 mistakes.push("showed something before it had a size".to_owned());
@@ -408,6 +622,9 @@ impl Desk {
                 // Everything has to be damaged now. Red shows what is not.
                 sheet.size = (width, height);
                 sheet.screen = [0, 0, 255, 255].repeat((width * height) as usize);
+            }
+            if sheet.fractional.is_none() {
+                sheet.shown_size = (width / sheet.scale, height / sheet.scale);
             }
             sheet.damaged = 0;
             for [left, top, w, h] in next.damage {
@@ -435,8 +652,22 @@ impl Desk {
         if !is_hidden {
             sheet.owes.drain(..).for_each(|callback| callback.done(0));
         }
+        let sheet = &self.surfaces[index];
+        if let Some([x, y, width, height]) = sheet.geometry {
+            let (all_width, all_height) = sheet.shown_size;
+            if x < 0 || y < 0 || x + width > all_width || y + height > all_height {
+                mistakes.push(format!(
+                    "a window outside of its picture: {:?}",
+                    sheet.geometry
+                ));
+            }
+        }
+        let gets_keyboard = is_new && sheet.pictures == 1 && sheet.has_grab;
         self.mistakes.extend(mistakes);
         self.release(index, keeps);
+        if gets_keyboard {
+            self.give_keyboard(Some(wl.clone()));
+        }
     }
 }
 
@@ -517,6 +748,8 @@ offer! {
     WpFractionalScaleManagerV1: |_new| {};
     WpViewporter: |_new| {};
     WpCursorShapeManagerV1: |_new| {};
+    ZxdgOutputManagerV1: |_new| {};
+    ExtBackgroundEffectManagerV1: |effects| effects.capabilities(Effect::Blur);
 }
 
 impl GlobalDispatch<WlSeat, ()> for Desk {
@@ -534,8 +767,49 @@ impl GlobalDispatch<WlSeat, ()> for Desk {
     }
 }
 
-/// Whether a region covers everything.
-type Covers = Arc<Mutex<bool>>;
+impl GlobalDispatch<WlOutput, Screen> for Desk {
+    fn bind(
+        desk: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<WlOutput>,
+        screen: &Screen,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        let output = init.init(resource, screen.clone());
+        let (width, height) = screen.pixels;
+        let (none, normal) = (Subpixel::Unknown, Transform::Normal);
+        let (x, y) = screen.at;
+        output.geometry(
+            x,
+            y,
+            0,
+            0,
+            none,
+            "Maker".to_owned(),
+            "Model".to_owned(),
+            normal,
+        );
+        output.mode(Mode::Current, width, height, 60_000);
+        output.scale((f64::from(width) / f64::from(screen.size.0)).ceil() as i32);
+        output.name(screen.name.to_owned());
+        output.description(format!("The monitor {}", screen.name));
+        output.done();
+        let mut all = desk.monitors.iter_mut();
+        if let Some(monitor) = all.find(|monitor| monitor.name == screen.name) {
+            monitor.outputs.push(output);
+        }
+    }
+}
+
+type Covers = Arc<Mutex<Vec<Rect>>>;
+
+/// What a positioner was told.
+type Asked = Arc<Mutex<Rules>>;
+
+fn boxes(region: &WlRegion) -> Vec<Rect> {
+    region.data::<Covers>().unwrap().lock().unwrap().clone()
+}
 
 serve! {
     WlCompositor, (), wl_compositor::Request: |desk, _own, what, _with, init| match what {
@@ -545,6 +819,16 @@ serve! {
                 wl,
                 xdg: None,
                 toplevel: None,
+                popup: None,
+                parent: None,
+                rules: Rules::default(),
+                at: (0, 0),
+                has_grab: false,
+                geometry: None,
+                input: None,
+                blur: Vec::new(),
+                moves: 0,
+                wanted_monitor: None,
                 fractional: None,
                 title: String::new(),
                 app_id: String::new(),
@@ -573,8 +857,8 @@ serve! {
         _ => {}
     };
     WlRegion, Covers, wl_region::Request: |_desk, _own, what, covers, _init| {
-        if let wl_region::Request::Add { width, height, .. } = what {
-            *covers.lock().unwrap() = width == i32::MAX && height == i32::MAX;
+        if let wl_region::Request::Add { x, y, width, height } = what {
+            covers.lock().unwrap().push([x, y, width, height]);
         }
     };
     WlSurface, (), wl_surface::Request: |desk, own, what, _with, init| match what {
@@ -591,8 +875,13 @@ serve! {
         }
         wl_surface::Request::SetBufferScale { scale } => desk.sheet(own).next.scale = Some(scale),
         wl_surface::Request::SetOpaqueRegion { region } => {
-            let covers = region.map(|region| *region.data::<Covers>().unwrap().lock().unwrap());
-            desk.sheet(own).next.is_opaque = Some(covers.unwrap_or(false));
+            let boxes = region.map(|region| boxes(&region)).unwrap_or_default();
+            let is_opaque = boxes.contains(&[0, 0, i32::MAX, i32::MAX]);
+            desk.sheet(own).next.is_opaque = Some(is_opaque);
+        }
+        wl_surface::Request::SetInputRegion { region } => {
+            let boxes = region.map(|region| boxes(&region));
+            desk.sheet(own).next.input = Some(boxes);
         }
         wl_surface::Request::Commit => desk.commit(own),
         wl_surface::Request::Destroy => {
@@ -600,6 +889,10 @@ serve! {
             sheet.exists = false;
             if sheet.toplevel.as_ref().is_some_and(Resource::is_alive) {
                 desk.mistakes.push("destroyed the surface before its window".to_owned());
+            }
+            let sheet = desk.sheet(own);
+            if sheet.popup.as_ref().is_some_and(Resource::is_alive) {
+                desk.mistakes.push("destroyed the surface before its popup".to_owned());
             }
         }
         _ => {}
@@ -671,7 +964,7 @@ serve! {
             desk.surfaces.push(sheet);
         }
         xdg_wm_base::Request::CreatePositioner { id } => {
-            init.init(id, ());
+            init.init(id, Asked::default());
         }
         _ => {}
     };
@@ -680,8 +973,18 @@ serve! {
             let toplevel = init.init(id, wl.clone());
             desk.sheet(wl).toplevel = Some(toplevel);
         }
-        xdg_surface::Request::GetPopup { id, .. } => {
-            init.init(id, wl.clone());
+        xdg_surface::Request::GetPopup { id, parent, positioner } => {
+            let popup = init.init(id, wl.clone());
+            let rules = positioner.data::<Asked>().unwrap().lock().unwrap().clone();
+            let parent = parent.map(|parent| parent.data::<WlSurface>().unwrap().clone());
+            desk.check_rules(&rules, parent.as_ref());
+            let sheet = desk.sheet(wl);
+            sheet.popup = Some(popup);
+            sheet.parent = parent;
+            sheet.rules = rules;
+        }
+        xdg_surface::Request::SetWindowGeometry { x, y, width, height } => {
+            desk.sheet(wl).next.geometry = Some([x, y, width, height]);
         }
         xdg_surface::Request::AckConfigure { serial } => {
             let sheet = desk.sheet(wl);
@@ -693,19 +996,108 @@ serve! {
         _ => {}
     };
     XdgToplevel, WlSurface, xdg_toplevel::Request: |desk, _own, what, wl, _init| {
+        if matches!(what, xdg_toplevel::Request::Destroy) && desk.has_popups(wl) {
+            desk.mistakes.push("destroyed a window before its popups".to_owned());
+        }
         let sheet = desk.sheet(wl);
         match what {
             xdg_toplevel::Request::SetTitle { title } => sheet.title = title,
             xdg_toplevel::Request::SetAppId { app_id } => sheet.app_id = app_id,
             xdg_toplevel::Request::SetMinSize { width, height } => sheet.min_size = (width, height),
             xdg_toplevel::Request::SetMaxSize { width, height } => sheet.max_size = (width, height),
-            xdg_toplevel::Request::SetFullscreen { .. } => sheet.wants_fullscreen = true,
+            xdg_toplevel::Request::SetFullscreen { output } => {
+                sheet.wants_fullscreen = true;
+                let name = output.map(|output| output.data::<Screen>().unwrap().name.to_owned());
+                sheet.wanted_monitor = name;
+            }
             xdg_toplevel::Request::UnsetFullscreen => sheet.wants_fullscreen = false,
             _ => {}
         }
     };
-    XdgPositioner, (), xdg_positioner::Request: |_desk, _own, _what, _with, _init| {};
-    XdgPopup, WlSurface, xdg_popup::Request: |_desk, _own, _what, _with, _init| {};
+    XdgPositioner, Asked, xdg_positioner::Request: |_desk, _own, what, rules, _init| {
+        rules.lock().unwrap().learn(what);
+    };
+    XdgPopup, WlSurface, xdg_popup::Request: |desk, own, what, wl, _init| match what {
+        xdg_popup::Request::Grab { serial, .. } => {
+            let parent = desk.sheet(wl).parent.clone();
+            let sheet = parent.as_ref().map(|parent| desk.sheet(parent));
+            // Only the first popup of a chain has a parent without one.
+            if sheet.is_some_and(|sheet| sheet.popup.is_some() && !sheet.has_grab) {
+                desk.mistakes.push("a grab, but the popup below has none".to_owned());
+            }
+            let mut open = desk.surfaces.iter().rev();
+            let is_open = |sheet: &&Sheet| {
+                let is_alive = sheet.popup.as_ref().is_some_and(Resource::is_alive);
+                is_alive && sheet.has_grab && sheet.wl != *wl
+            };
+            let top = open.find(is_open).map(|sheet| sheet.wl.clone());
+            if top.is_some() && top != parent {
+                desk.mistakes.push("a grab beside of another menu".to_owned());
+            }
+            if serial != desk.pressed {
+                own.popup_done();
+                return;
+            }
+            let sheet = desk.sheet(wl);
+            sheet.has_grab = true;
+            if sheet.commits > 0 {
+                desk.mistakes.push("a grab after the first commit".to_owned());
+            }
+        }
+        xdg_popup::Request::Reposition { positioner, token } => {
+            let rules = positioner.data::<Asked>().unwrap().lock().unwrap().clone();
+            let parent = desk.sheet(wl).parent.clone();
+            desk.check_rules(&rules, parent.as_ref());
+            let sheet = desk.sheet(wl);
+            sheet.rules = rules;
+            sheet.moves += 1;
+            own.repositioned(token);
+            let index = desk.surfaces.iter().position(|sheet| sheet.wl == *wl);
+            desk.place(index.unwrap());
+        }
+        xdg_popup::Request::Destroy => {
+            if desk.has_popups(wl) {
+                desk.mistakes.push("destroyed a popup that was not the last one".to_owned());
+            }
+            let sheet = desk.sheet(wl);
+            let parent = sheet.parent.clone().filter(|_| sheet.has_grab);
+            sheet.exists = false;
+            if parent.is_some() {
+                desk.give_keyboard(parent);
+            }
+        }
+        _ => {}
+    };
+    WlOutput, Screen, wl_output::Request: |_desk, _own, _what, _with, _init| {};
+    ZxdgOutputManagerV1, (), zxdg_output_manager_v1::Request: |_desk, _own, what, _with, init| {
+        if let zxdg_output_manager_v1::Request::GetXdgOutput { id, output } = what {
+            let xdg = init.init(id, ());
+            let screen = output.data::<Screen>().unwrap();
+            xdg.logical_position(screen.at.0, screen.at.1);
+            xdg.logical_size(screen.size.0, screen.size.1);
+            output.done();
+        }
+    };
+    ZxdgOutputV1, (), zxdg_output_v1::Request: |_desk, _own, _what, _with, _init| {};
+    ExtBackgroundEffectManagerV1, (), ext_background_effect_manager_v1::Request:
+        |_desk, _own, what, _with, init| {
+            if let ext_background_effect_manager_v1::Request::GetBackgroundEffect { id, surface } =
+                what
+            {
+                init.init(id, surface);
+            }
+        };
+    ExtBackgroundEffectSurfaceV1, WlSurface, ext_background_effect_surface_v1::Request:
+        |desk, _own, what, wl, _init| match what {
+            ext_background_effect_surface_v1::Request::SetBlurRegion { region } => {
+                let boxes = region.map(|region| boxes(&region)).unwrap_or_default();
+                desk.sheet(wl).next.blur = Some(boxes);
+            }
+            ext_background_effect_surface_v1::Request::Destroy => {
+                desk.sheet(wl).next.blur = Some(Vec::new());
+            }
+            _ => {}
+        };
     WpFractionalScaleManagerV1, (), wp_fractional_scale_manager_v1::Request:
         |desk, _own, what, _with, init| {
             if let wp_fractional_scale_manager_v1::Request::GetFractionalScale { id, surface } = what {

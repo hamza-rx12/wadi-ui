@@ -14,7 +14,7 @@ rustix.workspace = true
 [dev-dependencies]
 png.workspace = true
 wayland-client.workspace = true
-wayland-protocols = { workspace = true, features = ["server"] }
+wayland-protocols = { workspace = true, features = ["server", "unstable"] }
 wayland-server.workspace = true
 
 [[bench]]

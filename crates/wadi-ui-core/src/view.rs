@@ -47,6 +47,9 @@ pub struct Frame<'a> {
     pub height: u32,
     /// The part of the picture that is around the window, see [`View::set_room`].
     pub margin: Margin,
+    /// The radius of the corners of the window, in logical pixels. It may be larger than the
+    /// window allows.
+    pub radius: f32,
     /// The time that was given to [`View::frame`].
     pub time: Duration,
     /// The whole picture, from back to front, over transparent pixels.
@@ -122,6 +125,16 @@ impl View {
     /// The elements, to change them.
     pub fn tree_mut(&mut self) -> &mut Tree {
         &mut self.tree
+    }
+
+    /// Takes all elements out, and starts with a root that has nothing in it. Drop the old ones
+    /// while nothing is borrowed, because their functions can own anything.
+    #[must_use]
+    pub fn clear(&mut self) -> Tree {
+        let mut new = Tree::new(&self.tree.bindings.runtime);
+        new.bindings.runs = self.tree.bindings.runs;
+        self.dispatch = Dispatch::default();
+        std::mem::replace(&mut self.tree, new)
     }
 
     /// The current size and scale.
@@ -232,6 +245,7 @@ impl View {
         self.tree.update();
         self.lay_out(fonts);
         let picture = self.viewport.with(self.margin).unwrap_or(self.viewport);
+        let radius = self.tree.elements.at(self.tree.root().index()).style.radius;
         let size = picture.physical_size();
         self.changed.clear();
         if !self.flashes.is_empty() {
@@ -254,6 +268,7 @@ impl View {
             width: size.0,
             height: size.1,
             margin: self.margin,
+            radius,
             time: now,
             commands: &self.commands,
             changed: &self.changed,
@@ -410,7 +425,12 @@ impl Collector<'_> {
         let mut covered = PixelRect::EMPTY;
         if style.shadow.color.a > 0 && !shape.rect.is_empty() {
             let (shadow, bounds) = self.shadow_of(&shape, &style.shadow);
-            covered = self.push(id, hint, Shape::Shadow(shadow), bounds.intersect(visible));
+            let bounds = bounds.intersect(visible);
+            // Around most windows there is no room for it.
+            let is_hidden = shape.radius == 0.0 && bounds.union(shape.rect) == shape.rect;
+            if !is_hidden {
+                covered = self.push(id, hint, Shape::Shadow(shadow), bounds);
+            }
         }
         if shape.is_visible() {
             let bounds = shape.rect.intersect(visible);

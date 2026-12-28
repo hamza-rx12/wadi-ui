@@ -31,6 +31,7 @@ mod elements;
 mod events;
 mod headless;
 mod messages;
+mod popup;
 mod timers;
 mod window;
 
@@ -39,6 +40,7 @@ pub use elements::Look;
 pub use events::WindowError;
 pub use headless::{Counters, Headless, Picture};
 pub use messages::Sender;
+pub use popup::PopupOptions;
 pub use timers::Timer;
 pub use wadi_ui_core::{
     Align, BindingError, Bounds, BoxStyle, Button, Color, Cursor, Derived, Direction, ElementId,
@@ -50,5 +52,5 @@ pub use wadi_ui_core::{
 pub use wadi_ui_render::PaintError;
 /// For implementing a [`SurfaceRole`].
 pub use wadi_ui_wayland::wayland_client;
-pub use wadi_ui_wayland::{RoleEvent, SurfaceRole, WaylandError, WindowOptions};
+pub use wadi_ui_wayland::{RoleEvent, Side, SurfaceRole, WaylandError, WindowOptions, XdgPopup};
 pub use window::Window;

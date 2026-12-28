@@ -6,6 +6,8 @@
 mod compositor;
 #[path = "../../../tests/support/fonts.rs"]
 mod fonts;
+#[path = "../../../tests/support/session.rs"]
+mod session;
 
 use std::cell::{Cell, RefCell};
 use std::error::Error;
@@ -23,72 +25,18 @@ use wayland_protocols::xdg::shell::client::{
 };
 
 use compositor::{ACTIVATED, Capability, Compositor, EVERYTHING, FULLSCREEN, Offer, Shape, keymap};
+use session::{Session, options};
 use wadi_ui::wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wadi_ui::wayland_client::protocol::{wl_registry::WlRegistry, wl_surface::WlSurface};
 use wadi_ui::wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wadi_ui::{
     App, BoxStyle, Color, Cursor, Direction, Event, Headless, Insets, Justify, Length, Modifiers,
-    Property, Reply, RoleEvent, Shortcut, Signal, SurfaceRole, TextStyle, Tree, Viewport,
-    WaylandError, Window, WindowError, WindowOptions,
+    PopupOptions, Property, Reply, RoleEvent, Shortcut, Signal, SurfaceRole, TextStyle, Tree,
+    Viewport, WaylandError, Window, WindowError, WindowOptions, XdgPopup,
 };
 
 const PAPER: Color = Color::rgb(244, 241, 234);
 const ORANGE: Color = Color::rgb(196, 98, 45);
-
-struct Session {
-    app: App,
-    compositor: Compositor,
-}
-
-impl Session {
-    fn new(offer: Offer) -> Self {
-        Self::connect(offer).unwrap()
-    }
-
-    fn connect(offer: Offer) -> Result<Self, WindowError> {
-        let app = App::without_system_fonts();
-        for file in fonts::FONTS {
-            app.add_font(file.to_vec()).unwrap();
-        }
-        let (mut compositor, socket) = Compositor::new(offer);
-        compositor.during(|| app.connect_to(socket))?;
-        Ok(Self { app, compositor })
-    }
-
-    /// Opens a window that has got its first size.
-    fn open(&mut self, options: &WindowOptions) -> Window {
-        let window = self.app.open(options).unwrap();
-        let index = self.compositor.desk.surfaces.len();
-        self.settle();
-        self.compositor.desk.configure(index, 0, 0, &[]);
-        window
-    }
-
-    /// Lets both sides work until neither has anything to say.
-    fn settle(&mut self) {
-        let mut quiet = 0;
-        for _ in 0..1000 {
-            self.app.turn(Some(Duration::ZERO)).unwrap();
-            quiet = if self.compositor.turn() == 0 {
-                quiet + 1
-            } else {
-                0
-            };
-            if quiet == 3 {
-                assert_eq!(self.compositor.desk.mistakes, [""; 0]);
-                return;
-            }
-        }
-        panic!("the window never comes to rest");
-    }
-}
-
-fn options(width: u32, height: u32) -> WindowOptions {
-    WindowOptions {
-        size: (width, height),
-        ..WindowOptions::default()
-    }
-}
 
 /// A page with a number in the middle of other things.
 fn page(tree: &mut Tree, number: &Signal<u32>) {
@@ -337,6 +285,7 @@ fn a_window_keeps_its_own_size_in_mind() {
         min_size: Some((50, 40)),
         max_size: Some((500, 400)),
         fullscreen: false,
+        own_frame: false,
     });
     session.settle();
     let sheet = &session.compositor.desk.surfaces[0];
@@ -552,7 +501,7 @@ fn what_is_missing_has_a_name() {
         assert!(error.contains(name), "{error}");
     }
     let session = Session::new(Offer {
-        windows: false,
+        windows: 0,
         ..EVERYTHING
     });
     let error = session.app.open(&options(20, 20)).unwrap_err().to_string();
@@ -698,6 +647,8 @@ fn mistakes_in_bindings_are_reported() {
 struct OwnRole {
     queue: Option<EventQueue<OwnState>>,
     state: OwnState,
+    /// How many popups it had.
+    popups: Option<Rc<Cell<usize>>>,
 }
 
 #[derive(Default)]
@@ -728,6 +679,13 @@ impl SurfaceRole for OwnRole {
             queue.dispatch_pending(&mut self.state)?;
         }
         Ok(std::mem::take(&mut self.state.events))
+    }
+
+    fn adopt_popup(&mut self, popup: &XdgPopup) -> Result<(), Box<dyn Error>> {
+        assert!(popup.is_alive());
+        let popups = self.popups.as_ref().ok_or("not this one")?;
+        popups.set(popups.get() + 1);
+        Ok(())
     }
 }
 
@@ -808,6 +766,7 @@ fn a_surface_can_have_a_role_from_outside() {
     let role = || OwnRole {
         queue: None,
         state: OwnState::default(),
+        popups: None,
     };
     let app = session.app.clone();
     let open = || app.open_with_role(role(), (150, 100)).unwrap();
@@ -843,6 +802,7 @@ fn opening_a_role_leaves_no_event_behind() {
         let role = OwnRole {
             queue: None,
             state: OwnState::default(),
+            popups: None,
         };
         compositor.during(|| app.open_with_role(role, (50, 40)).unwrap())
     };
@@ -1202,5 +1162,39 @@ fn a_function_of_an_element_that_panics_is_not_lost() {
         session.settle();
         let log = log.take();
         assert_eq!(log[log.len() - 2..], ["click", "leave"]);
+    }
+}
+
+#[test]
+fn a_role_from_outside_can_have_popups() {
+    for adopts in [true, false] {
+        let mut session = Session::new(EVERYTHING);
+        let app = session.app.clone();
+        let count = Rc::new(Cell::new(0));
+        let role = OwnRole {
+            queue: None,
+            state: OwnState::default(),
+            popups: adopts.then(|| Rc::clone(&count)),
+        };
+        let open = || app.open_with_role(role, (150, 100)).unwrap();
+        let panel = session.compositor.during(open);
+        session.settle();
+        session.compositor.desk.configure(0, 0, 0, &[]);
+        session.compositor.desk.adopts = Some(0);
+        session.compositor.desk.surfaces[0].at = (300, 40);
+        let root = panel.tree(|tree| tree.root());
+        let popup = panel.open_popup(PopupOptions::beside(root));
+        let nested = popup.open_popup(PopupOptions::beside(popup.tree(|tree| tree.root())));
+        session.settle();
+        // Only the panel itself has to know the role. One that does not is no reason to stop.
+        assert_eq!(count.get(), usize::from(adopts));
+        assert_eq!([popup.is_open(), nested.is_open()], [adopts; 2]);
+        assert!(panel.is_open());
+        if adopts {
+            assert_eq!(session.compositor.desk.window_of(1)[..2], [300, 140]);
+        }
+        panel.close();
+        session.compositor.turn();
+        assert_eq!(session.compositor.desk.mistakes, [""; 0]);
     }
 }

@@ -301,6 +301,7 @@ fn clips_can_reach_over_the_picture() {
         width: 22,
         height: 30,
         margin: Margin::default(),
+        radius: 0.0,
         time: Duration::ZERO,
         commands: &commands,
         changed: &changed,

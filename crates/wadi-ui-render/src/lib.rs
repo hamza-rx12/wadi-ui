@@ -554,6 +554,7 @@ mod tests {
             width,
             height,
             margin: Margin::default(),
+            radius: 0.0,
             time: Duration::ZERO,
             commands: &[],
             changed: &NOTHING,

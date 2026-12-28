@@ -13,12 +13,16 @@ mod buffer;
 mod connection;
 mod error;
 mod keyboard;
+mod popup;
 mod role;
 mod seat;
 mod surface;
 
 pub use connection::{Event, Reading, SurfaceId, Wayland};
 pub use error::WaylandError;
+pub use popup::{PopupPlace, Side};
 pub use role::{RoleEvent, SurfaceRole, WindowOptions};
 /// The version of the library whose types [`SurfaceRole`] uses.
 pub use wayland_client;
+/// What [`SurfaceRole::adopt_popup`] gets.
+pub use wayland_protocols::xdg::shell::client::xdg_popup::XdgPopup;

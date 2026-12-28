@@ -5,9 +5,10 @@ use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
 
-use wadi_ui_core::{Input, Tree, View, Viewport};
+use wadi_ui_core::{Input, MAX_PIXELS, Tree, View, Viewport};
 use wadi_ui_wayland::SurfaceId;
 
+use crate::popup::Popup;
 use crate::timers::Call;
 use crate::{App, Counters};
 
@@ -16,7 +17,7 @@ use crate::{App, Counters};
 /// It stays open if nobody keeps this. The compositor or [`Window::close`] closes it.
 #[derive(Clone)]
 pub struct Window {
-    app: App,
+    pub(crate) app: App,
     pub(crate) shown: Rc<Shown>,
 }
 
@@ -30,11 +31,30 @@ pub(crate) struct Shown {
     /// When the last picture was drawn.
     pub(crate) drawn_at: Cell<Duration>,
     pub(crate) is_open: Cell<bool>,
+    pub(crate) is_active: Cell<bool>,
+    pub(crate) has_blur: Cell<bool>,
+    pub(crate) popup: Option<Popup>,
     pub(crate) on_close: RefCell<Option<Call>>,
+    pub(crate) on_closed: RefCell<Vec<Box<dyn FnOnce()>>>,
+}
+
+impl Shown {
+    /// Forgets the elements of a window that is closed. Their functions can own the window, and
+    /// it would never go away.
+    pub(crate) fn clear(&self) {
+        let old = match self.view.try_borrow_mut() {
+            Ok(mut view) if !self.is_open.get() => Some(view.clear()),
+            // Whoever uses them now does this later.
+            _ => None,
+        };
+        // What the functions own may use the window too when it is dropped.
+        drop(old);
+    }
 }
 
 impl Window {
-    pub(crate) fn new(app: &App, id: SurfaceId, viewport: Viewport) -> Self {
+    pub(crate) fn new(app: &App, id: SurfaceId, size: (u32, u32), popup: Option<Popup>) -> Self {
+        let viewport = first_viewport(size);
         Self {
             app: app.clone(),
             shown: Rc::new(Shown {
@@ -44,7 +64,11 @@ impl Window {
                 painted_pixels: Cell::new(0),
                 drawn_at: Cell::new(Duration::ZERO),
                 is_open: Cell::new(true),
+                is_active: Cell::new(false),
+                has_blur: Cell::new(false),
+                popup,
                 on_close: RefCell::new(None),
+                on_closed: RefCell::new(Vec::new()),
             }),
         }
     }
@@ -62,7 +86,12 @@ impl Window {
             .view
             .try_borrow_mut()
             .expect("the elements of this window are in use already");
-        with(view.tree_mut())
+        let result = with(view.tree_mut());
+        drop(view);
+        if !self.is_open() {
+            self.shown.clear();
+        }
+        result
     }
 
     /// The size in logical pixels and the scale of the last picture.
@@ -101,7 +130,29 @@ impl Window {
         drop(old);
     }
 
-    /// Closes the window.
+    /// Runs a function in [`App::run`] after the window was closed, for whatever reason: by
+    /// [`Window::close`], by the compositor, or together with the window that a popup belongs to.
+    /// If it is closed already, the function runs too.
+    ///
+    /// The elements are gone by then.
+    pub fn on_closed(&self, run: impl FnOnce() + 'static) {
+        let run = Box::new(run);
+        if self.is_open() {
+            self.shown.on_closed.borrow_mut().push(run);
+        } else {
+            self.app.run_soon([run as Box<dyn FnOnce()>]);
+        }
+    }
+
+    /// Asks the compositor to blur what shines through the window. Few can do this, so the
+    /// window has to look right without it.
+    pub fn set_blur(&self, blur: bool) {
+        self.shown.has_blur.set(blur);
+        self.app
+            .with_backend(|wayland| wayland.set_blur(self.shown.id, blur));
+    }
+
+    /// Closes the window, and the popups that belong to it. Its elements are gone then.
     pub fn close(&self) {
         self.app.close(&self.shown);
     }
@@ -129,4 +180,10 @@ impl fmt::Debug for Window {
             .field("is_open", &self.is_open())
             .finish_non_exhaustive()
     }
+}
+
+/// The size until the compositor has chosen one.
+fn first_viewport(size: (u32, u32)) -> Viewport {
+    let [width, height] = [size.0, size.1].map(|side| side.clamp(1, MAX_PIXELS));
+    Viewport::new(width, height, 1.0).expect("the size was limited above")
 }

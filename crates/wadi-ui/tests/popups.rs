@@ -1,0 +1,679 @@
+//! Popups, and windows with a shadow, on a compositor that lives in the test.
+
+#![allow(missing_docs)]
+
+#[path = "../../../tests/support/compositor.rs"]
+mod compositor;
+#[path = "../../../tests/support/fonts.rs"]
+mod fonts;
+#[path = "../../../tests/support/session.rs"]
+mod session;
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use compositor::{ACTIVATED, EVERYTHING, FULLSCREEN, Offer};
+use session::{Session, options};
+use wadi_ui::{
+    Align, BoxStyle, Color, ElementId, Headless, Insets, KeyCode, Length, PopupOptions, Property,
+    Shadow, Shortcut, Side, TextStyle, Tree, Window, WindowOptions,
+};
+
+const PAPER: Color = Color::rgb(244, 241, 234);
+const INK: Color = Color::rgb(20, 20, 30);
+const SHADOW: Shadow = Shadow {
+    x: 0.0,
+    y: 4.0,
+    blur: 16.0,
+    color: Color::rgba(0, 0, 0, 90),
+};
+
+const ESCAPE: u32 = 1;
+const ENTER: u32 = 28;
+
+/// A window of 200 times 100 pixels with a button of 40 times 20 at a chosen place.
+fn with_button(session: &mut Session, x: f32, y: f32) -> (Window, ElementId) {
+    let window = session.open(&options(200, 100));
+    let button = window.tree(|tree| {
+        let page = BoxStyle {
+            background: PAPER,
+            align: Align::Start,
+            padding: Insets {
+                left: x,
+                top: y,
+                ..Insets::default()
+            },
+            ..BoxStyle::default()
+        };
+        tree.set_style(tree.root(), page).unwrap();
+        tree.add(tree.root(), fixed(40.0, 20.0, INK)).unwrap()
+    });
+    session.settle();
+    (window, button)
+}
+
+fn fixed(width: f32, height: f32, background: Color) -> BoxStyle {
+    BoxStyle {
+        width: Length::Px(width),
+        height: Length::Px(height),
+        shrink: 0.0,
+        background,
+        ..BoxStyle::default()
+    }
+}
+
+fn content(tree: &mut Tree) {
+    let card = BoxStyle {
+        padding: Insets::symmetric(9.0, 5.0),
+        radius: 6.0,
+        background: PAPER,
+        shadow: SHADOW,
+        ..BoxStyle::default()
+    };
+    tree.set_style(tree.root(), card).unwrap();
+    tree.add_label(tree.root(), "Rename the note", TextStyle::default())
+        .unwrap();
+}
+
+/// Somebody clicks in a window, which gives the right to open a menu.
+fn click(session: &mut Session, index: usize, x: f64, y: f64) {
+    let desk = &mut session.compositor.desk;
+    desk.point_at(index, x, y);
+    desk.button(true);
+    desk.button(false);
+    session.settle();
+}
+
+fn press_key(session: &mut Session, key: u32) {
+    session.compositor.desk.key(key, true);
+    session.compositor.desk.key(key, false);
+    session.settle();
+}
+
+/// The left, top, right and bottom sides.
+fn sides([x, y, width, height]: [i32; 4]) -> [i32; 4] {
+    [x, y, x + width, y + height]
+}
+
+#[test]
+fn a_popup_shows_its_content_and_a_shadow_around_it() {
+    for (scale, fractional) in [(120, true), (150, true), (192, true), (240, false)] {
+        let mut session = Session::new(Offer {
+            fractional,
+            ..EVERYTHING
+        });
+        let (window, button) = with_button(&mut session, 50.0, 40.0);
+        session.compositor.desk.rescale(0, scale);
+        click(&mut session, 0, 5.0, 5.0);
+        let popup = window.open_popup(PopupOptions::beside(button));
+        popup.tree(content);
+        session.settle();
+        let sheet = &session.compositor.desk.surfaces[1];
+        assert_eq!(popup.counters().frames, 1);
+
+        // The same as without a compositor, at its natural size.
+        let viewport = popup.viewport();
+        assert_eq!(viewport.scale(), f64::from(scale) / 120.0);
+        let mut ui = Headless::new(&session.app, viewport);
+        content(ui.tree_mut());
+        ui.show_shadow(true);
+        ui.draw().unwrap();
+        let mut pixels = ui.picture().pixels.to_vec();
+        pixels
+            .chunks_exact_mut(4)
+            .for_each(|pixel| pixel.swap(0, 2));
+        assert!(sheet.screen == pixels);
+
+        // 20 pixels for the blur, moved by 4.
+        let (width, height) = viewport.logical_size();
+        let window = [20, 16, width as i32, height as i32];
+        assert_eq!(sheet.geometry, Some(window));
+        assert_eq!(sheet.input, Some(vec![window]));
+        assert!(!sheet.is_opaque && sheet.has_grab);
+        let beside = session.compositor.desk.window_of(1);
+        assert_eq!(beside[..2], [50, 60]);
+    }
+}
+
+#[test]
+fn a_popup_stays_on_the_screen_and_beside_its_element() {
+    let sides_and_aligns = [Side::Above, Side::Below, Side::Left, Side::Right].map(|side| {
+        [Align::Start, Align::Center, Align::End, Align::Stretch].map(|align| (side, align))
+    });
+    let mut session = Session::new(EVERYTHING);
+    let (window, button) = with_button(&mut session, 50.0, 40.0);
+    session.settle();
+    session.compositor.desk.screen = [100, 50, 600, 400];
+    let mut flipped = 0;
+    // The window is in every corner, at every edge and in the middle, and partly outside.
+    for x in [40, 100, 300, 500, 560] {
+        for y in [10, 50, 200, 350, 400] {
+            session.compositor.desk.surfaces[0].at = (x, y);
+            for (side, align) in sides_and_aligns.into_iter().flatten() {
+                let popup = window.open_popup(PopupOptions {
+                    side,
+                    align,
+                    gap: 6,
+                    ..PopupOptions::beside(button)
+                });
+                popup.tree(|tree| {
+                    tree.set_style(tree.root(), fixed(90.0, 70.0, PAPER))
+                        .unwrap();
+                });
+                session.settle();
+                let index = session.compositor.desk.popups()[0];
+                let [left, top, right, bottom] = sides(session.compositor.desk.window_of(index));
+                let context = format!("{side:?} {align:?} of a window at {x}, {y}");
+                assert_eq!((right - left, bottom - top), (90, 70), "{context}");
+                assert!(left >= 100 && top >= 50, "{context}: {left}, {top}");
+                assert!(
+                    right <= 700 && bottom <= 450,
+                    "{context}: {right}, {bottom}"
+                );
+                // The button, with the gap around it.
+                let [b_left, b_top, b_right, b_bottom] = sides([x + 50, y + 40, 40, 20]);
+                let ways = [
+                    b_top - bottom,
+                    top - b_bottom,
+                    b_left - right,
+                    left - b_right,
+                ];
+                let (wanted, other) = match side {
+                    Side::Above => (ways[0], ways[1]),
+                    Side::Below => (ways[1], ways[0]),
+                    Side::Left => (ways[2], ways[3]),
+                    Side::Right => (ways[3], ways[2]),
+                };
+                assert!(wanted == 6 || other == 6, "{context}: {ways:?}");
+                flipped += u32::from(other == 6);
+                popup.close();
+            }
+        }
+    }
+    assert!(flipped > 20, "{flipped}");
+}
+
+#[test]
+fn a_popup_without_room_gets_smaller() {
+    let mut session = Session::new(EVERYTHING);
+    let (window, button) = with_button(&mut session, 50.0, 40.0);
+    session.compositor.desk.screen = [0, 0, 200, 100];
+    let popup = window.open_popup(PopupOptions::beside(button));
+    popup.tree(|tree| {
+        tree.set_style(tree.root(), fixed(300.0, 90.0, PAPER))
+            .unwrap()
+    });
+    session.settle();
+    assert_eq!(popup.viewport().logical_size(), (200, 90));
+    assert_eq!(session.compositor.desk.window_of(1), [0, 10, 200, 90]);
+}
+
+#[test]
+fn a_popup_follows_its_content_and_its_element() {
+    for windows in [2, 6] {
+        let mut session = Session::new(Offer {
+            windows,
+            ..EVERYTHING
+        });
+        let (window, button) = with_button(&mut session, 50.0, 40.0);
+        let popup = window.open_popup(PopupOptions {
+            align: Align::Stretch,
+            ..PopupOptions::beside(button)
+        });
+        let root = popup.tree(|tree| {
+            tree.set_style(tree.root(), fixed(10.0, 30.0, PAPER))
+                .unwrap();
+            tree.root()
+        });
+        session.settle();
+        // At least as wide as the button.
+        assert_eq!(popup.viewport().logical_size(), (40, 30));
+        let grow = |size: f32| {
+            popup.tree(|tree| tree.set(root, Property::Width, Length::Px(size)).unwrap());
+        };
+        grow(70.0);
+        session.settle();
+        assert_eq!(popup.viewport().logical_size(), (70, 30));
+        window.tree(|tree| tree.set(button, Property::Width, Length::Px(80.0)).unwrap());
+        session.settle();
+        assert_eq!(popup.viewport().logical_size(), (80, 30));
+        // Old compositors leave it where it is.
+        let moves = session.compositor.desk.surfaces[1].moves;
+        assert_eq!(moves, if windows == 2 { 0 } else { 2 });
+
+        // At rest nobody says anything.
+        let (requests, wakeups) = (session.compositor.desk.requests, session.app.wakeups());
+        session.app.turn(Some(Duration::from_millis(50))).unwrap();
+        session.compositor.turn();
+        assert_eq!(session.compositor.desk.requests, requests);
+        assert_eq!(session.app.wakeups(), wakeups + 1);
+
+        window.tree(|tree| tree.remove(button).unwrap());
+        session.settle();
+        assert!(!popup.is_open());
+    }
+}
+
+#[test]
+fn a_popup_can_be_at_a_point() {
+    let mut session = Session::new(EVERYTHING);
+    let (window, _) = with_button(&mut session, 50.0, 40.0);
+    session.compositor.desk.surfaces[0].at = (300, 200);
+    let root = window.tree(|tree| tree.root());
+    let popup = window.open_popup(PopupOptions {
+        point: Some((120.4, 33.0)),
+        ..PopupOptions::beside(root)
+    });
+    popup.tree(content);
+    session.settle();
+    assert_eq!(session.compositor.desk.window_of(1)[..2], [420, 234]);
+}
+
+/// A chain of menus. Each one is beside the root of the one before.
+fn chain(session: &mut Session, window: &Window, button: ElementId) -> [Window; 3] {
+    click(session, 0, 60.0, 50.0);
+    let open = |session: &mut Session, below: &Window, at: ElementId| {
+        let popup = below.open_popup(PopupOptions {
+            side: Side::Right,
+            ..PopupOptions::beside(at)
+        });
+        popup.tree(content);
+        session.settle();
+        popup
+    };
+    let root = |window: &Window| window.tree(|tree| tree.root());
+    let first = open(session, window, button);
+    let second = open(session, &first, root(&first));
+    let third = open(session, &second, root(&second));
+    [first, second, third]
+}
+
+fn are_open(windows: &[Window]) -> Vec<bool> {
+    windows.iter().map(Window::is_open).collect()
+}
+
+#[test]
+fn menus_close_when_somebody_wants_something_else() {
+    let mut session = Session::new(EVERYTHING);
+    let (window, button) = with_button(&mut session, 50.0, 40.0);
+    let clicks = Rc::new(Cell::new(0));
+    let count = Rc::clone(&clicks);
+    window.tree(|tree| {
+        tree.on_click(button, move || count.set(count.get() + 1))
+            .unwrap();
+    });
+    session.compositor.desk.type_into(0, &[]);
+    let menus = chain(&mut session, &window, button);
+    assert_eq!((are_open(&menus), clicks.get()), (vec![true; 3], 1));
+    assert!(
+        session.compositor.desk.surfaces[1..]
+            .iter()
+            .all(|sheet| sheet.has_grab)
+    );
+
+    // Escape closes the last one, and the keyboard goes back by one.
+    press_key(&mut session, ESCAPE);
+    assert_eq!(are_open(&menus), [true, true, false]);
+    // A click inside of a menu closes nothing by itself.
+    click(&mut session, 1, 30.0, 25.0);
+    assert_eq!(are_open(&menus), [true, true, false]);
+    // A click on the window closes all, and does nothing else: the button is not used.
+    click(&mut session, 0, 60.0, 50.0);
+    assert_eq!((are_open(&menus), clicks.get()), (vec![false; 3], 1));
+    click(&mut session, 0, 60.0, 50.0);
+    assert_eq!(clicks.get(), 2);
+
+    // Another application gets the click.
+    let menus = chain(&mut session, &window, button);
+    session.compositor.desk.dismiss();
+    session.settle();
+    assert_eq!(are_open(&menus), [false; 3]);
+
+    // Another menu takes its place. Only what it belongs to stays.
+    let menus = chain(&mut session, &window, button);
+    let root = menus[0].tree(|tree| tree.root());
+    let other = menus[0].open_popup(PopupOptions::beside(root));
+    session.settle();
+    assert_eq!(
+        (are_open(&menus), other.is_open()),
+        (vec![true, false, false], true)
+    );
+
+    window.close();
+    assert!(!other.is_open() && !menus[0].is_open());
+    session.compositor.turn();
+    assert_eq!(session.compositor.desk.mistakes, [""; 0]);
+    assert!(
+        session
+            .compositor
+            .desk
+            .surfaces
+            .iter()
+            .all(|sheet| !sheet.exists)
+    );
+}
+
+#[test]
+fn a_compositor_can_close_a_popup_at_any_time() {
+    let mut session = Session::new(EVERYTHING);
+    let (window, button) = with_button(&mut session, 50.0, 40.0);
+    session.settle();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let open = |name: &'static str| {
+        let popup = window.open_popup(PopupOptions::beside(button));
+        popup.tree(content);
+        let log = Rc::clone(&log);
+        popup.on_closed(move || log.borrow_mut().push(name));
+        popup
+    };
+    // Its first request arrived, but it never got a size.
+    let popup = open("early");
+    session.app.turn(Some(Duration::ZERO)).unwrap();
+    session.compositor.turn();
+    session.compositor.desk.dismiss();
+    session.settle();
+    assert!(!popup.is_open() && *log.borrow() == ["early"]);
+    // It is closed before the compositor heard of it.
+    let popup = open("never");
+    popup.close();
+    assert_eq!(*log.borrow(), ["early"]);
+    session.settle();
+    assert_eq!(*log.borrow(), ["early", "never"]);
+    // Both sides close it at the same time.
+    let popup = open("both");
+    session.settle();
+    session.compositor.desk.dismiss();
+    session.compositor.turn();
+    popup.close();
+    popup.close();
+    session.settle();
+    assert_eq!(*log.borrow(), ["early", "never", "both"]);
+    // On a popup that is closed, everything is a popup that is closed.
+    let nested = popup.open_popup(PopupOptions::beside(button));
+    let late = Rc::clone(&log);
+    nested.on_closed(move || late.borrow_mut().push("nested"));
+    session.settle();
+    assert!(!nested.is_open());
+    assert_eq!(*log.borrow(), ["early", "never", "both", "nested"]);
+
+    // The last thing that happens to an application.
+    let last = open("last");
+    session.settle();
+    window.on_closed({
+        let log = Rc::clone(&log);
+        move || log.borrow_mut().push("window")
+    });
+    session.compositor.desk.request_close(0);
+    session.compositor.turn();
+    assert_eq!(session.app.run(), Ok(()));
+    assert!(!last.is_open());
+    assert_eq!(log.borrow()[4..], ["last", "window"]);
+}
+
+#[test]
+fn a_popup_waits_for_the_first_picture_of_its_window() {
+    let mut session = Session::new(EVERYTHING);
+    let window = session.app.open(&options(200, 100)).unwrap();
+    let root = window.tree(|tree| tree.root());
+    let popup = window.open_popup(PopupOptions::beside(root));
+    popup.tree(content);
+    session.settle();
+    assert_eq!(session.compositor.desk.surfaces.len(), 1);
+    session.compositor.desk.configure(0, 0, 0, &[]);
+    session.settle();
+    assert_eq!(session.compositor.desk.popups(), [1]);
+    assert_eq!(popup.counters().frames, 1);
+}
+
+/// Without a click before, no compositor gives the keyboard to a popup.
+#[test]
+fn a_menu_that_nobody_asked_for_still_works() {
+    let mut session = Session::new(EVERYTHING);
+    let (window, button) = with_button(&mut session, 50.0, 40.0);
+    session.compositor.desk.type_into(0, &[]);
+    let keys = Rc::new(Cell::new(0));
+    let open = || {
+        let popup = window.open_popup(PopupOptions::beside(button));
+        popup.tree(|tree| {
+            let item = tree.add(tree.root(), fixed(20.0, 20.0, INK)).unwrap();
+            tree.set_focusable(item, true).unwrap();
+            tree.focus(Some(item)).unwrap();
+            let count = Rc::clone(&keys);
+            tree.on_click(item, move || count.set(count.get() + 1))
+                .unwrap();
+        });
+        popup
+    };
+    session.settle();
+    let popup = open();
+    session.settle();
+    session.compositor.desk.type_elsewhere(0);
+    session.settle();
+    assert!(!popup.is_open());
+
+    session.compositor.desk.type_into(0, &[]);
+    session.settle();
+    let popup = open();
+    session.settle();
+    assert!(!session.compositor.desk.surfaces[2].has_grab);
+    let states = popup.tree(|tree| tree.states(tree.focused().unwrap()).unwrap());
+    assert!(states.get().focused);
+    press_key(&mut session, ENTER);
+    assert_eq!(keys.get(), 1);
+    press_key(&mut session, ESCAPE);
+    assert!(!popup.is_open());
+}
+
+#[test]
+fn a_hint_is_in_nobodys_way() {
+    let mut session = Session::new(EVERYTHING);
+    let (window, button) = with_button(&mut session, 50.0, 40.0);
+    let clicks = Rc::new(Cell::new(0));
+    let count = Rc::clone(&clicks);
+    window.tree(|tree| {
+        tree.on_click(button, move || count.set(count.get() + 1))
+            .unwrap();
+        let count = Rc::clone(&clicks);
+        let shortcut = Shortcut {
+            modifiers: Default::default(),
+            key: KeyCode::Escape,
+        };
+        tree.on_shortcut(shortcut, move || count.set(count.get() + 10));
+    });
+    session.compositor.desk.type_into(0, &[]);
+    click(&mut session, 0, 60.0, 50.0);
+    let hint = window.open_popup(PopupOptions {
+        takes_input: false,
+        max_width: Some(60),
+        ..PopupOptions::beside(button)
+    });
+    hint.tree(content);
+    session.settle();
+    let sheet = &session.compositor.desk.surfaces[1];
+    assert_eq!(
+        (sheet.input.as_deref(), sheet.has_grab),
+        (Some(&[][..]), false)
+    );
+    // Its text wraps.
+    let (width, height) = hint.viewport().logical_size();
+    assert!(width == 60 && height > 35, "{width} {height}");
+    click(&mut session, 0, 60.0, 50.0);
+    press_key(&mut session, ESCAPE);
+    assert_eq!((clicks.get(), hint.is_open()), (12, true));
+    // A menu has nothing to do with it.
+    let menu = window.open_popup(PopupOptions::beside(button));
+    session.settle();
+    assert!(hint.is_open() && menu.is_open());
+    click(&mut session, 0, 60.0, 50.0);
+    assert!(hint.is_open() && !menu.is_open());
+}
+
+#[test]
+fn a_thousand_popups_leave_nothing_behind() {
+    let mut session = Session::new(EVERYTHING);
+    let (window, button) = with_button(&mut session, 50.0, 40.0);
+    session.settle();
+    let owned = Rc::new(());
+    let signal = session.app.signal(0);
+    let closed = Rc::new(Cell::new(0));
+    for round in 0..1000 {
+        let popup = window.open_popup(PopupOptions::beside(button));
+        // Everything in it knows the popup itself, which is what applications write.
+        let (this, held) = (popup.clone(), Rc::clone(&owned));
+        popup.tree(|tree| {
+            content(tree);
+            let root = tree.root();
+            let number = signal.clone();
+            tree.bind(root, Property::Height, move || {
+                Length::Px(20.0 + (number.get() % 2) as f32)
+            })
+            .unwrap();
+            let click = move || {
+                let _ = &held;
+                this.close();
+            };
+            tree.on_click(root, click).unwrap();
+        });
+        let count = Rc::clone(&closed);
+        popup.on_closed(move || count.set(count.get() + 1));
+        if round % 10 < 8 {
+            session.settle();
+        }
+        let index = session.compositor.desk.popups().first().copied();
+        match (round % 4, index) {
+            (0, Some(_)) => session.compositor.desk.dismiss(),
+            (1, Some(index)) => {
+                let desk = &mut session.compositor.desk;
+                desk.point_at(index, 30.0, 25.0);
+                desk.button(true);
+                desk.button(false);
+            }
+            _ => popup.close(),
+        }
+        signal.update(|n| *n += 1);
+        session.settle();
+        assert!(!popup.is_open(), "round {round}");
+        if round % 100 == 0 {
+            // They are gone, or this test would remember them all.
+            assert!(
+                session.compositor.desk.surfaces[1..]
+                    .iter()
+                    .all(|s| !s.exists)
+            );
+            session.compositor.desk.surfaces.truncate(1);
+        }
+    }
+    assert_eq!((closed.get(), Rc::strong_count(&owned)), (1000, 1));
+    let wakeups = session.app.wakeups();
+    let requests = session.compositor.desk.requests;
+    session.app.turn(Some(Duration::from_millis(100))).unwrap();
+    session.compositor.turn();
+    assert_eq!(session.app.wakeups(), wakeups + 1);
+    assert_eq!(session.compositor.desk.requests, requests);
+}
+
+#[test]
+fn a_window_can_draw_its_own_frame() {
+    let mut session = Session::new(EVERYTHING);
+    let window = session.open(&WindowOptions {
+        own_frame: true,
+        ..options(100, 60)
+    });
+    window.tree(|tree| {
+        let card = BoxStyle {
+            background: PAPER,
+            shadow: SHADOW,
+            ..BoxStyle::default()
+        };
+        tree.set_style(tree.root(), card).unwrap();
+    });
+    session.settle();
+    let state = |session: &Session| {
+        let sheet = &session.compositor.desk.surfaces[0];
+        (sheet.geometry, sheet.shown_size, sheet.is_opaque)
+    };
+    assert_eq!(
+        state(&session),
+        (Some([20, 16, 100, 60]), (140, 100), false)
+    );
+    assert_eq!(window.viewport().logical_size(), (100, 60));
+    // In a corner of the screen or as large as it, there is no room for a shadow.
+    session
+        .compositor
+        .desk
+        .configure(0, 300, 200, &[FULLSCREEN, ACTIVATED]);
+    session.settle();
+    assert_eq!(state(&session), (Some([0, 0, 300, 200]), (300, 200), true));
+    assert_eq!(session.compositor.desk.surfaces[0].input, None);
+    session.compositor.desk.configure(0, 0, 0, &[]);
+    session.settle();
+    assert_eq!(
+        state(&session),
+        (Some([20, 16, 100, 60]), (140, 100), false)
+    );
+}
+
+#[test]
+fn blur_is_a_wish() {
+    for blur in [true, false] {
+        let mut session = Session::new(Offer { blur, ..EVERYTHING });
+        let (window, button) = with_button(&mut session, 50.0, 40.0);
+        session.settle();
+        let popup = window.open_popup(PopupOptions::beside(button));
+        popup.tree(content);
+        popup.set_blur(true);
+        session.settle();
+        let area = |session: &Session, index: usize| -> i32 {
+            let rows = &session.compositor.desk.surfaces[index].blur;
+            rows.iter()
+                .map(|[_, _, width, height]| width * height)
+                .sum()
+        };
+        let (width, height) = popup.viewport().logical_size();
+        let whole = (width * height) as i32;
+        if !blur {
+            assert_eq!(area(&session, 1), 0);
+            continue;
+        }
+        // Without the corners.
+        assert!((whole - 60..whole).contains(&area(&session, 1)));
+        // It also works for a window that shows nothing new.
+        let frames = window.counters().frames;
+        window.set_blur(true);
+        session.settle();
+        assert_eq!(area(&session, 0), 200 * 100);
+        window.set_blur(false);
+        session.settle();
+        assert_eq!((area(&session, 0), window.counters().frames), (0, frames));
+    }
+}
+
+/// A function that runs while windows are drawn can close others.
+#[test]
+fn closing_a_window_does_not_make_another_one_wait() {
+    let mut session = Session::new(EVERYTHING);
+    let windows: Vec<_> = (0..4).map(|_| session.open(&options(20, 20))).collect();
+    session.settle();
+    let signal = session.app.signal(0);
+    let old = [windows[0].clone(), windows[1].clone()];
+    windows[2].tree(|tree| {
+        let number = signal.clone();
+        tree.bind(tree.root(), Property::Background, move || {
+            if number.get() > 0 {
+                old.iter().for_each(Window::close);
+            }
+            PAPER
+        })
+        .unwrap();
+    });
+    session.settle();
+    let frames = windows[3].counters().frames;
+    signal.set(1);
+    let paint = |tree: &mut Tree| tree.set(tree.root(), Property::Background, INK).unwrap();
+    windows[3].tree(paint);
+    session.app.turn(Some(Duration::ZERO)).unwrap();
+    assert_eq!(windows[3].counters().frames, frames + 1);
+    assert_eq!(are_open(&windows), [false, false, true, true]);
+    session.settle();
+}

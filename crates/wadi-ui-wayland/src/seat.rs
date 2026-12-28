@@ -27,6 +27,8 @@ pub(crate) struct Seats {
     /// Makes the surfaces for pointers, if the compositor does not know shapes by name.
     pub(crate) compositor: CompositorState,
     seats: Vec<Seat>,
+    /// The last button or key that went down. With it, popups may take the keyboard.
+    pub(crate) last_press: Option<(WlSeat, u32)>,
 }
 
 struct Seat {
@@ -64,6 +66,7 @@ impl Seats {
             known,
             compositor,
             seats: Vec::new(),
+            last_press: None,
         }
     }
 
@@ -202,6 +205,8 @@ impl SeatHandler for State {
             self.remove_capability(connection, queue, wl.clone(), capability);
         }
         self.seats.seats.retain(|seat| seat.wl != wl);
+        let press = &mut self.seats.last_press;
+        press.take_if(|(seat, _)| *seat == wl);
     }
 }
 
@@ -218,11 +223,14 @@ impl PointerHandler for State {
             let mut mice = self.seats.seats.iter_mut();
             let mouse = mice.find_map(|seat| {
                 let mouse = seat.pointer.as_mut()?;
-                (mouse.pointer.pointer() == pointer).then_some(mouse)
+                (mouse.pointer.pointer() == pointer).then_some((mouse, &seat.wl))
             });
-            let (Some(id), Some(mouse)) = (id, mouse) else {
+            let (Some(id), Some((mouse, seat))) = (id, mouse) else {
                 continue;
             };
+            if let PointerEventKind::Press { serial, .. } = event.kind {
+                self.seats.last_press = Some((seat.clone(), serial));
+            }
             let (x, y) = event.position;
             let input = match event.kind {
                 PointerEventKind::Enter { .. } => {
@@ -306,7 +314,11 @@ impl Dispatch2<WlKeyboard, State> for Typed {
             wl_keyboard::Event::Enter { surface, .. } => id(surface),
             _ => None,
         };
-        let Some(board) = state.seats.keyboards().find(|board| board.wl == *wl) else {
+        let mut seats = state.seats.seats.iter_mut();
+        let Some((board, seat)) = seats.find_map(|seat| {
+            let board = seat.keyboard.as_mut()?;
+            (board.wl == *wl).then_some((board, &seat.wl))
+        }) else {
             return;
         };
         let input = match event {
@@ -328,8 +340,16 @@ impl Dispatch2<WlKeyboard, State> for Typed {
                 state.events.extend(event);
                 return;
             }
-            wl_keyboard::Event::Key { key, state, .. } => match state {
-                WEnum::Value(KeyState::Pressed) => board.keys.press(key, Instant::now()),
+            wl_keyboard::Event::Key {
+                key,
+                state: way,
+                serial,
+                ..
+            } => match way {
+                WEnum::Value(KeyState::Pressed) => {
+                    state.seats.last_press = Some((seat.clone(), serial));
+                    board.keys.press(key, Instant::now())
+                }
                 WEnum::Value(KeyState::Repeated) => board.keys.repeated(key),
                 _ => board.keys.release(key),
             },

@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
-use wadi_ui_core::{BindingError, Viewport};
+use wadi_ui_core::{BindingError, Input, Viewport};
 use wadi_ui_render::{PaintError, PixelOrder};
 use wadi_ui_wayland::{Event, Wayland, WaylandError};
 
@@ -76,6 +76,8 @@ pub(crate) struct Events {
     pub(crate) inboxes: RefCell<Vec<Rc<dyn Inbox>>>,
     pub(crate) watches: RefCell<Vec<Rc<dyn Watched>>>,
     waker: OnceCell<Arc<Waker>>,
+    /// What waited for windows that are closed now.
+    pub(crate) closed: RefCell<Vec<Box<dyn FnOnce()>>>,
     pub(crate) on_error: RefCell<Option<OnError>>,
     pub(crate) wakeups: Cell<u64>,
     /// [`QUIET`], or less in tests.
@@ -108,6 +110,7 @@ impl Events {
             inboxes: RefCell::new(Vec::new()),
             watches: RefCell::new(Vec::new()),
             waker: OnceCell::new(),
+            closed: RefCell::new(Vec::new()),
             on_error: RefCell::new(None),
             wakeups: Cell::new(0),
             quiet: Cell::new(QUIET),
@@ -207,7 +210,9 @@ impl Events {
             None => Vec::new(),
         };
         for event in events {
-            let (Event::CloseRequested(id) | Event::Closed(id) | Event::Input(id, _)) = event;
+            let id = match event {
+                Event::CloseRequested(id) | Event::Closed(id) | Event::Input(id, _) => id,
+            };
             let windows = self.windows.borrow();
             let window = windows.iter().find(|window| window.id == id).cloned();
             drop(windows);
@@ -215,7 +220,7 @@ impl Events {
                 continue;
             };
             if let Event::Input(_, input) = event {
-                window.inputs.borrow_mut().push(input);
+                self.sort(app, window, input);
                 continue;
             }
             let on_close = window.on_close.borrow().clone();
@@ -246,6 +251,27 @@ impl Events {
         Ok(())
     }
 
+    /// Keeps an input for the window that it is meant for.
+    fn sort(&self, app: &App, window: Rc<Shown>, input: Input) {
+        if let Input::Active(is_active) = input {
+            window.is_active.set(is_active);
+            if !is_active {
+                app.lost_keyboard(&window);
+            }
+        }
+        if let Some(window) = app.meant_for(window, &input) {
+            window.inputs.borrow_mut().push(input);
+        }
+    }
+
+    /// Runs what waited for windows that are closed. Returns whether there was something.
+    fn run_closed(&self) -> bool {
+        let closed = self.closed.take();
+        let any = !closed.is_empty();
+        closed.into_iter().for_each(|run| run());
+        any
+    }
+
     fn run_timers(&self) {
         let now = self.now();
         let end = self.timers.borrow().end();
@@ -260,16 +286,27 @@ impl Events {
 
     /// Draws every window that looks different, if the compositor wants a picture.
     fn draw(&self, app: &App) -> Result<(), WindowError> {
-        let mut index = 0;
-        // Functions of the application can open and close windows meanwhile.
+        let mut last = None;
+        // Functions of the application can open and close windows meanwhile. New ones come last.
         while let Some(window) = {
             let windows = self.windows.borrow();
-            windows.get(index).cloned()
+            let mut windows = windows.iter();
+            windows.find(|window| Some(window.id) > last).cloned()
         } {
+            last = Some(window.id);
             self.draw_window(app, &window)?;
-            if window.is_open.get() {
-                index += 1;
+            if !window.is_open.get() {
+                window.clear();
             }
+        }
+        Ok(())
+    }
+
+    /// Draws, and runs what the application wants to do after a window closed.
+    fn settle(&self, app: &App) -> Result<(), WindowError> {
+        self.draw(app)?;
+        if self.run_closed() {
+            self.draw(app)?;
         }
         Ok(())
     }
@@ -303,11 +340,13 @@ impl Events {
 
     /// Brings the elements up to date, together with what is under the pointer.
     fn arrange(&self, app: &App, window: &Shown, viewport: Viewport) {
+        let has_room = app.with_backend(|wayland| wayland.has_room(window.id));
         for _ in 0..MAX_ROUNDS {
             let Ok(mut view) = window.view.try_borrow_mut() else {
                 return;
             };
             view.set_viewport(viewport);
+            view.set_room(has_room == Some(true));
             app.arrange(&mut view);
             let is_settled = !view.has_input();
             drop(view);
@@ -319,8 +358,9 @@ impl Events {
         }
     }
 
-    fn draw_window(&self, app: &App, window: &Shown) -> Result<(), WindowError> {
+    fn draw_window(&self, app: &App, window: &Rc<Shown>) -> Result<(), WindowError> {
         self.deliver(app, window);
+        app.place(window);
         let is_quiet = self.now().saturating_sub(window.drawn_at.get()) >= self.quiet.get();
         let time = |wayland: &mut Wayland| {
             if is_quiet {
@@ -386,19 +426,25 @@ impl Events {
     pub(crate) fn turn(&self, app: &App, longest: Option<Duration>) -> Result<bool, WindowError> {
         let turn = || {
             // Things can have changed since the last turn.
-            self.draw(app)?;
+            self.settle(app)?;
             if self.windows.borrow().is_empty() {
                 return Ok(());
             }
-            let ready = self.wait(longest)?;
+            let is_done = self.closed.borrow().is_empty();
+            let ready = self.wait(if is_done {
+                longest
+            } else {
+                Some(Duration::ZERO)
+            })?;
             self.handle(app, ready)?;
-            self.draw(app)
+            self.settle(app)
         };
         let result = turn();
         if result.is_err() {
             // The connection is of no use any more, and neither are the windows on it.
             self.wayland.take();
             app.quit();
+            self.run_closed();
         }
         result.map(|()| !self.windows.borrow().is_empty())
     }

@@ -6,16 +6,20 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use smithay_client_toolkit::compositor::{CompositorState, Region, Surface as OwnedSurface};
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::shell::WaylandSurface;
+use smithay_client_toolkit::shell::xdg::XdgSurface as _;
+use smithay_client_toolkit::shell::xdg::popup::Popup;
 use smithay_client_toolkit::shell::xdg::window::Window;
 use smithay_client_toolkit::shm::Shm;
-use wadi_ui_core::{Areas, Frame, MAX_PIXELS, Viewport};
+use wadi_ui_core::{Areas, Frame, MAX_PIXELS, Margin, Viewport};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, QueueHandle};
+use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1;
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::{
     self, WpFractionalScaleV1,
 };
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
+use wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface;
 
 use crate::buffer::Buffer;
 use crate::connection::State;
@@ -32,6 +36,7 @@ const WHOLE: u32 = 120;
 /// happen before the surface goes.
 pub(crate) enum Role {
     Window(Window),
+    Popup(Popup),
     Other(Box<dyn SurfaceRole>, OwnedSurface),
 }
 
@@ -46,7 +51,7 @@ pub(crate) struct Surface {
     pub(crate) role: Role,
     scaling: Option<Scaling>,
     /// The scale of `scaling`, in units of 1/120.
-    exact_scale: Arc<AtomicU32>,
+    pub(crate) exact_scale: Arc<AtomicU32>,
     /// The scale of compositors that only know whole ones.
     pub(crate) whole_scale: u32,
     /// The size in logical pixels, as the compositor or the application wants it.
@@ -56,6 +61,18 @@ pub(crate) struct Surface {
     /// The last valid combination of size and scale.
     viewport: Viewport,
     pub(crate) is_fullscreen: bool,
+    /// The compositor chose the size alone, because the window fills some part of the screen.
+    pub(crate) is_forced: bool,
+    /// The application draws the frame, and a shadow around it.
+    pub(crate) has_own_frame: bool,
+    /// Without this, the pointer goes through.
+    pub(crate) takes_input: bool,
+    /// The popup has the keyboard until it closes.
+    pub(crate) has_grab: bool,
+    pub(crate) blur: Option<ExtBackgroundEffectSurfaceV1>,
+    /// The window in the last picture, and what the compositor knows of it.
+    outline: Outline,
+    told: Option<Outline>,
     /// Nothing may be shown before the first size arrived.
     pub(crate) is_configured: bool,
     /// The compositor waits for an answer to a new size, even if nothing looks different.
@@ -65,6 +82,39 @@ pub(crate) struct Surface {
     /// The last one is the picture that was handed over last.
     buffers: Vec<Buffer>,
     is_opaque: bool,
+}
+
+/// The window in a picture that can be larger, in logical pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+struct Outline {
+    margin: Margin,
+    size: (u32, u32),
+    radius: f32,
+}
+
+impl Outline {
+    /// Its area as boxes, because the protocol knows nothing else. They stay inside of the round
+    /// corners.
+    fn rows(&self) -> Vec<[i32; 4]> {
+        let (left, top) = (self.margin.left as i32, self.margin.top as i32);
+        let (width, height) = (self.size.0 as i32, self.size.1 as i32);
+        let radius = self.radius.min(width.min(height) as f32 / 2.0).max(0.0);
+        // Rows of one pixel at the top and at the bottom, and one box between them.
+        let round = (radius.ceil() as i32).min(height / 2 + height % 2);
+        let mut rows = vec![[left, top + round, width, height - 2 * round]];
+        for row in 0..round {
+            // Its outer edge is the one that has less room.
+            let up = radius - row as f32;
+            let inset = (radius - (radius * radius - up * up).max(0.0).sqrt()).ceil() as i32;
+            let width = width - 2 * inset;
+            rows.push([left + inset, top + row, width, 1]);
+            if row != height - 1 - row {
+                rows.push([left + inset, top + height - 1 - row, width, 1]);
+            }
+        }
+        rows.retain(|[_, _, width, height]| *width > 0 && *height > 0);
+        rows
+    }
 }
 
 impl Surface {
@@ -80,6 +130,13 @@ impl Surface {
             own_size: size,
             viewport,
             is_fullscreen: false,
+            is_forced: false,
+            has_own_frame: false,
+            takes_input: true,
+            has_grab: false,
+            blur: None,
+            outline: Outline::default(),
+            told: None,
             is_configured: false,
             owes_commit: false,
             waits: Arc::new(AtomicBool::new(false)),
@@ -95,8 +152,31 @@ impl Surface {
     pub(crate) fn wl(&self) -> &WlSurface {
         match &self.role {
             Role::Window(window) => window.wl_surface(),
+            Role::Popup(popup) => popup.wl_surface(),
             Role::Other(_, surface) => surface.wl_surface(),
         }
+    }
+
+    /// What popups of the protocol for windows can have as a parent.
+    pub(crate) fn xdg_surface(&self) -> Option<&XdgSurface> {
+        match &self.role {
+            Role::Window(window) => Some(window.xdg_surface()),
+            Role::Popup(popup) => Some(popup.xdg_surface()),
+            Role::Other(..) => None,
+        }
+    }
+
+    pub(crate) fn has_picture(&self) -> bool {
+        !self.buffers.is_empty()
+    }
+
+    /// Takes effect with the next commit, which it asks for.
+    pub(crate) fn replace_blur(&mut self, new: Option<ExtBackgroundEffectSurfaceV1>) {
+        if let Some(old) = std::mem::replace(&mut self.blur, new) {
+            old.destroy();
+        }
+        self.told = None;
+        self.owes_commit = true;
     }
 
     /// The size and scale to draw with.
@@ -161,7 +241,12 @@ impl Surface {
         self.set_opaque(frame.is_opaque(), compositor);
         buffer.hold();
         self.buffers.push(buffer);
-        self.commit();
+        self.outline = Outline {
+            margin: frame.margin,
+            size: self.viewport.logical_size(),
+            radius: frame.radius,
+        };
+        self.commit(compositor);
         Ok(())
     }
 
@@ -181,9 +266,17 @@ impl Surface {
     }
 
     /// Makes everything effective that was asked for, together with the size.
-    pub(crate) fn commit(&mut self) {
+    pub(crate) fn commit(&mut self, compositor: &CompositorState) {
         self.owes_commit = false;
+        self.tell_outline(compositor);
+        let Margin {
+            left,
+            top,
+            right,
+            bottom,
+        } = self.outline.margin;
         let (width, height) = self.viewport.logical_size();
+        let (width, height) = (width + left + right, height + top + bottom);
         match &self.scaling {
             Some(scaling) => scaling
                 .viewport
@@ -191,6 +284,39 @@ impl Surface {
             None => self.wl().set_buffer_scale(self.viewport.scale() as i32),
         }
         self.wl().commit();
+    }
+
+    /// Says which part of the picture is the window. The rest is only its shadow.
+    fn tell_outline(&mut self, compositor: &CompositorState) {
+        if self.told == Some(self.outline) || !self.has_picture() {
+            return;
+        }
+        let Outline { margin, size, .. } = self.outline;
+        let (left, top) = (margin.left as i32, margin.top as i32);
+        let (width, height) = (size.0 as i32, size.1 as i32);
+        if self.has_own_frame
+            && let Some(xdg) = self.xdg_surface()
+        {
+            xdg.set_window_geometry(left, top, width, height);
+        }
+        // Without a region, everything takes input.
+        let region = (!self.takes_input || margin != Margin::default())
+            .then(|| Region::new(compositor).ok())
+            .flatten();
+        if let Some(region) = region.as_ref().filter(|_| self.takes_input) {
+            region.add(left, top, width, height);
+        }
+        self.wl()
+            .set_input_region(region.as_ref().map(Region::wl_region));
+        if let Some(blur) = &self.blur
+            && let Ok(region) = Region::new(compositor)
+        {
+            for [x, y, width, height] in self.outline.rows() {
+                region.add(x, y, width, height);
+            }
+            blur.set_blur_region(Some(region.wl_region()));
+        }
+        self.told = Some(self.outline);
     }
 
     /// Whether there is memory that is only of use if something changes again soon.
@@ -212,6 +338,9 @@ impl Drop for Surface {
         if let Some(scaling) = &self.scaling {
             scaling.viewport.destroy();
             scaling.scale.destroy();
+        }
+        if let Some(blur) = &self.blur {
+            blur.destroy();
         }
     }
 }
@@ -246,6 +375,52 @@ impl Dispatch2<WpFractionalScaleV1, State> for Scaled {
     ) {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
             self.0.store(scale, Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blur_stays_inside_of_round_corners() {
+        for (size, radius) in [
+            ((40, 30), 8.0),
+            ((40, 30), 7.5),
+            ((9, 9), 99.0),
+            ((200, 1), 6.0),
+            ((3, 50), 0.4),
+            ((60, 20), 0.0),
+        ] {
+            let margin = Margin {
+                left: 5,
+                top: 3,
+                ..Margin::default()
+            };
+            let outline = Outline {
+                margin,
+                size,
+                radius,
+            };
+            let mut area = 0;
+            for [x, y, width, height] in outline.rows() {
+                area += width * height;
+                let (left, top) = ((x - 5) as f32, (y - 3) as f32);
+                let (right, bottom) = (left + width as f32, top + height as f32);
+                let (all_right, all_bottom) = (size.0 as f32, size.1 as f32);
+                assert!(left >= 0.0 && top >= 0.0 && right <= all_right && bottom <= all_bottom);
+                let radius = radius.min(all_right / 2.0).min(all_bottom / 2.0);
+                for (x, y) in [(left, top), (right, top), (left, bottom), (right, bottom)] {
+                    // How far a corner of the box is outside of the middle of the round one.
+                    let over = |at: f32, end: f32| (radius - at).max(at - end + radius).max(0.0);
+                    let away = over(x, all_right).hypot(over(y, all_bottom));
+                    assert!(away <= radius + 0.01, "{size:?} {radius}: {x}, {y}");
+                }
+            }
+            let whole = (size.0 * size.1) as i32;
+            let lost = 4.0 * (radius + 1.0) * (radius + 1.0);
+            assert!(area <= whole && area as f32 >= whole as f32 - lost);
         }
     }
 }

@@ -7,6 +7,8 @@ use wadi_ui_core::MAX_PIXELS;
 use wayland_client::Connection;
 use wayland_client::protocol::wl_surface::WlSurface;
 
+use crate::XdgPopup;
+
 /// What a new window is like.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WindowOptions {
@@ -23,6 +25,10 @@ pub struct WindowOptions {
     pub max_size: Option<(u32, u32)>,
     /// Whether the window begins as large as the screen.
     pub fullscreen: bool,
+    /// Whether the application draws the frame, and no title bar is wanted. The shadow of the
+    /// root then lies around the window, except while the window fills the screen or a part of
+    /// it.
+    pub own_frame: bool,
 }
 
 impl Default for WindowOptions {
@@ -34,6 +40,7 @@ impl Default for WindowOptions {
             min_size: None,
             max_size: None,
             fullscreen: false,
+            own_frame: false,
         }
     }
 }
@@ -97,6 +104,15 @@ pub trait SurfaceRole {
     /// The library calls this before it sleeps, and reads the connection for all queues. So
     /// this must not wait for the compositor.
     fn dispatch(&mut self) -> Result<Vec<RoleEvent>, Box<dyn Error>>;
+
+    /// Makes this surface the parent of a popup that has none yet. The library commits the popup
+    /// afterwards.
+    ///
+    /// Without this, the surface has no popups.
+    fn adopt_popup(&mut self, popup: &XdgPopup) -> Result<(), Box<dyn Error>> {
+        let _ = popup;
+        Err("this kind of surface has no popups".into())
+    }
 }
 
 #[cfg(test)]

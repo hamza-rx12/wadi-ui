@@ -10,9 +10,16 @@ import sys
 ALLOWED = {
     "wadi_ui_core": set(),
     "wadi_ui_render": {"wadi_ui_core"},
-    # `SurfaceRole` hands the connection and the surface to code that makes a panel of it.
-    "wadi_ui_wayland": {"wadi_ui_core", "wayland_client"},
-    "wadi_ui": {"wadi_ui_core", "wadi_ui_render", "wadi_ui_wayland", "wayland_client"},
+    # `SurfaceRole` hands the connection, the surface and its popups to code that makes a panel of
+    # it.
+    "wadi_ui_wayland": {"wadi_ui_core", "wayland_client", "wayland_protocols"},
+    "wadi_ui": {
+        "wadi_ui_core",
+        "wadi_ui_render",
+        "wadi_ui_wayland",
+        "wayland_client",
+        "wayland_protocols",
+    },
 }
 STANDARD = {"std", "core", "alloc"}
 
