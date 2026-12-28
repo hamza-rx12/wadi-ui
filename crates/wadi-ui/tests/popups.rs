@@ -757,7 +757,8 @@ fn closing_a_window_does_not_make_another_one_wait() {
     let windows: Vec<_> = (0..4).map(|_| session.open(&options(20, 20))).collect();
     session.settle();
     let signal = session.app.signal(0);
-    let old = [windows[0].clone(), windows[1].clone()];
+    // Two before it, and itself.
+    let old = windows[..3].to_vec();
     windows[2].tree(|tree| {
         let number = signal.clone();
         tree.bind(tree.root(), Property::Background, move || {
@@ -773,9 +774,15 @@ fn closing_a_window_does_not_make_another_one_wait() {
     signal.set(1);
     let paint = |tree: &mut Tree| tree.set(tree.root(), Property::Background, INK).unwrap();
     windows[3].tree(paint);
+    // A turn draws before it waits, and again after that. The wait can be long, so the first one
+    // counts. A timer runs between them.
+    let seen = Rc::new(Cell::new(0));
+    let (last, now) = (windows[3].clone(), seen.clone());
+    let look = move || now.set(last.counters().frames);
+    session.app.after(Duration::ZERO, look);
     session.app.turn(Some(Duration::ZERO)).unwrap();
-    assert_eq!(windows[3].counters().frames, frames + 1);
-    assert_eq!(are_open(&windows), [false, false, true, true]);
+    assert_eq!(seen.get(), frames + 1);
+    assert_eq!(are_open(&windows), [false, false, false, true]);
     session.settle();
 }
 
