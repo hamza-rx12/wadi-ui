@@ -61,6 +61,24 @@ This also covers changes outside of the window or in invisible elements.
 
 ## Decisions in U02
 
+**Glyphs are drawn from outlines, not from an atlas.** An atlas keeps finished pictures of
+glyphs in one large image. `vello_cpu` offers both, so both were measured, with labels in
+1440x899 pixels:
+
+| | 100 labels | 2000 labels | Process PSS with 100 labels |
+| --- | --- | --- | --- |
+| Outlines | 2.1 ms | 47 ms | 12.6 MiB |
+| Atlas | 1.2 ms | 28 ms | 77 MiB |
+
+The atlas would break the limit of 12 MiB for a window many times over. Drawing only what
+changed (U04) saves far more time than the atlas and costs no memory.
+
+**At most 1024 outlines are kept.** `vello_cpu` forgets those that were not drawn for 64
+frames, but text that grows in an animation fills the memory faster than that. An outline
+takes 2 KB for Latin and up to 5 KB for Chinese, so the limit is about 5 MB. An interface with
+4 styles of Latin text needs about 400 and a page of Chinese about 600. Above the limit all
+are dropped, and the next frame reads again what it needs.
+
 **A label keeps its glyphs, not its layout.** The layout of `parley` takes about 4 KB for each
 label and is needed only while lines are broken. A new width therefore shapes a label again,
 but only if its lines can change.
@@ -77,12 +95,24 @@ Font files are mapped into memory, not copied.
 **An application can say its language.** Chinese and Japanese share characters that look
 different. Without a language this computer shows the Japanese shapes for Chinese text.
 
+**Every glyph is checked before it is drawn first.** `glifo`, the text part of `vello_cpu`,
+panics on damaged fonts. Catching that would not work in programs that abort on a panic. The
+check reads a glyph as `glifo` will, and leaves it out if that fails. It takes 0.5 ms when 100
+labels are drawn for the first time, and nothing later. 150,000 randomly damaged fonts then
+did no harm.
+
+**Text keeps its hinting,** which moves horizontal strokes to whole pixels. It is visibly
+sharper at scale 1.
+
 **An element can refuse to shrink.** Without that, long text beside a sidebar made the sidebar
 narrower.
 
 ## Dependencies
 
-All are maintained and under permissive licences, like everything they bring along.
+All are maintained and under permissive licences, like everything they bring along. The
+library uses 82 crates of others, 14 of them only while building. In U01 it was 27 and 7. The
+stripped notes example has 4.1 MiB instead of 1.4. Most of both comes from `parley`, with the
+tables of Unicode.
 
 | Crate | Licence | For | Instead of |
 | --- | --- | --- | --- |
@@ -90,6 +120,8 @@ All are maintained and under permissive licences, like everything they bring alo
 | `parley` 0.14 | Apache-2.0 or MIT | Shaping, line breaks, both directions, fallback | `cosmic-text`, see the [research](stack-research.md) |
 | `fontique` 0.14 | Apache-2.0 or MIT | Part of `parley`. Named only to load fontconfig late | |
 | `vello_cpu` 0.5 | Apache-2.0 or MIT | Drawing | `tiny-skia`, 4 to 7 times slower with pictures in the research |
+| `glifo` 0.6 | Apache-2.0 or MIT | Part of `vello_cpu`. Named only to make letters bolder | |
+| `skrifa` 0.50 | MIT or Apache-2.0 | Reads fonts for the ones above. Named to find damaged glyphs | |
 | `png` 0.18 | MIT or Apache-2.0 | Emoji. Tests and examples also use it directly | |
 
 ## Known gaps
@@ -101,7 +133,10 @@ All are maintained and under permissive licences, like everything they bring alo
 - All paragraphs of a label have the alignment and direction of the first one.
 - In debug builds, `icu_provider` prints a warning when Chinese or Japanese text is shaped.
   This repository turns it off in `Cargo.toml`. Applications have to do the same.
+- A font made on purpose to use much memory or time is not stopped.
 - Every frame is drawn completely. U04 changes that.
+- Emoji that are stored as pictures are decoded for every frame, about 33 us each. Partial
+  drawing (U04) hides most of it. A cache can come with images (U07).
 - There is no `App` yet. A `Headless` owns one tree and one painter, and nothing is shared.
 - Frames do not say what changed or when to wake up. Nothing needs it before U04 and U09.
 - No minimum and maximum size, percentages, wrapping of boxes, or corners that differ.

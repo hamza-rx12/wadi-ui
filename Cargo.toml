@@ -16,7 +16,11 @@ parley = { version = "0.14.0", default-features = false, features = ["std"] }
 # time at the start, and a system without it still works.
 fontique = { version = "0.14.0", default-features = false, features = ["system", "fontconfig-dlopen"] }
 # Exact, because a new version may change its API or its pixels.
-vello_cpu = { version = "=0.5.0", default-features = false, features = ["std", "u8_pipeline"] }
+vello_cpu = { version = "=0.5.0", default-features = false, features = ["std", "u8_pipeline", "text", "png"] }
+# The text part of `vello_cpu`, which does not hand on the type for bolder letters.
+glifo = { version = "=0.6.0", default-features = false }
+# Reads fonts for `glifo` and `parley`. Here it finds damaged glyphs, on which `glifo` panics.
+skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
 # Only for tests and examples, to read and write pictures.
 png = "0.18.1"
 
