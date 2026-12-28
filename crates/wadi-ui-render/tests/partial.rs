@@ -108,9 +108,13 @@ fn compare(seed: u64, scale: f64, buffers: usize, is_opaque: bool) -> (usize, u6
             };
             view.tree_mut().set_style(root, style).unwrap();
         }
-        if random.below(60) == 0 {
-            let width = random.pick(&[180, 181, 150]);
-            view.set_viewport(Viewport::new(width, 130, scale).unwrap());
+        match random.below(60) {
+            0 => {
+                let width = random.pick(&[180, 181, 150]);
+                view.set_viewport(Viewport::new(width, 130, scale).unwrap());
+            }
+            1 => view.show_changes(random.below(3) == 0),
+            _ => {}
         }
         let now = Duration::from_millis(100 * step as u64);
         let Some(frame) = view.frame(now, &mut fonts) else {

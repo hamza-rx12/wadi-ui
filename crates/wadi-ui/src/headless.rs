@@ -99,6 +99,17 @@ impl Headless {
         self.view.set_viewport(viewport);
     }
 
+    /// Colours every area for a moment when it is drawn again. This shows what costs energy.
+    pub fn show_changes(&mut self, show: bool) {
+        self.view.show_changes(show);
+    }
+
+    /// When the picture changes by itself, if nothing else happens until then. `None` means
+    /// never.
+    pub fn next_frame(&self) -> Option<Duration> {
+        self.view.next_frame()
+    }
+
     /// The time on the clock of this interface.
     pub fn now(&self) -> Duration {
         self.now

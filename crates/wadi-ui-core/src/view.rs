@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::Color;
 use crate::areas::Areas;
 use crate::arena::{Arena, ElementId};
 use crate::command::{BoxShape, ClipShape, Command, PixelRect, Shape, TextShape};
@@ -11,6 +12,9 @@ use crate::layout;
 use crate::pixels::{self, Span, Viewport};
 use crate::state::Runtime;
 use crate::tree::{Element, Tree};
+
+/// How long [`View::show_changes`] colours an area, and with what.
+const FLASH: (Duration, Color) = (Duration::from_millis(300), Color::rgba(255, 0, 160, 70));
 
 /// Work done since the view was created. It does not vary between runs, so tests can rely on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -61,6 +65,9 @@ pub struct View {
     last_commands: Vec<Command>,
     last_size: Option<(u32, u32)>,
     changed: Areas,
+    show_changes: bool,
+    /// The coloured areas, and when each one ends.
+    flashes: Vec<(PixelRect, Duration)>,
     counters: Counters,
 }
 
@@ -75,6 +82,8 @@ impl View {
             last_commands: Vec::new(),
             last_size: None,
             changed: Areas::new(),
+            show_changes: false,
+            flashes: Vec::new(),
             counters: Counters::default(),
         }
     }
@@ -105,6 +114,23 @@ impl View {
         self.viewport = viewport;
     }
 
+    /// Colours every area for a moment when it is drawn again. This shows what costs energy.
+    ///
+    /// Those areas are drawn once more when the colour ends, see [`View::next_frame`].
+    pub fn show_changes(&mut self, show: bool) {
+        self.show_changes = show;
+        if !show {
+            for (_, end) in &mut self.flashes {
+                *end = Duration::ZERO;
+            }
+        }
+    }
+
+    /// When the next frame is due, if nothing else changes until then. `None` means never.
+    pub fn next_frame(&self) -> Option<Duration> {
+        self.flashes.iter().map(|(_, end)| *end).min()
+    }
+
     /// Work done so far.
     pub fn counters(&self) -> Counters {
         Counters {
@@ -125,8 +151,16 @@ impl View {
         self.tree.show_in(&self.identity, fonts);
         let size = self.viewport.physical_size();
         self.changed.clear();
+        if !self.flashes.is_empty() {
+            // Only what comes from the tree is compared.
+            let is_flash = |command: &Command| command.element == ElementId::NONE;
+            self.commands.retain(|command| !is_flash(command));
+        }
         if std::mem::take(&mut self.tree.changed) {
             self.collect(size, fonts);
+        }
+        if self.show_changes || !self.flashes.is_empty() {
+            self.flash(now, PixelRect::sized(size.0, size.1));
         }
         // Something changed, but it may be outside of the picture or invisible.
         if self.changed.is_empty() {
@@ -172,6 +206,36 @@ impl View {
         let picture = PixelRect::sized(size.0, size.1);
         collector.visit(root, x, y, picture);
         collector.changes.skip_to(self.last_commands.len());
+    }
+}
+
+impl View {
+    /// Colours what changed, and ends the colours that were shown long enough.
+    fn flash(&mut self, now: Duration, picture: PixelRect) {
+        let new: Vec<_> = match self.show_changes {
+            true => self.changed.as_slice().to_vec(),
+            false => Vec::new(),
+        };
+        self.flashes.retain(|(area, end)| {
+            let stays = *end > now && !new.contains(area);
+            if !stays {
+                self.changed.add(area.intersect(picture));
+            }
+            stays
+        });
+        let (length, background) = FLASH;
+        let end = now.saturating_add(length);
+        self.flashes.extend(new.into_iter().map(|area| (area, end)));
+        self.commands.extend(self.flashes.iter().map(|(area, _)| {
+            let shape = BoxShape {
+                rect: *area,
+                radius: 0.0,
+                background,
+                border: 0,
+                border_color: Color::TRANSPARENT,
+            };
+            Command::new(Shape::Box(shape), area.intersect(picture))
+        }));
     }
 }
 
