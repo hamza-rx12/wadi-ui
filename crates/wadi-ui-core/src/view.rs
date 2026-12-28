@@ -233,6 +233,21 @@ mod tests {
     }
 
     #[test]
+    fn only_those_who_shrink_give_way() {
+        let mut view = view(100, 10, 1.0);
+        let tree = view.tree_mut();
+        for shrink in [0.0, 1.0, 1.0] {
+            let child = BoxStyle {
+                shrink,
+                ..fixed(60.0, 10.0)
+            };
+            tree.add(tree.root(), child).unwrap();
+        }
+        let expected = [(0, 0, 60, 10), (60, 0, 80, 10), (80, 0, 100, 10)];
+        assert_eq!(rects(&mut view), expected);
+    }
+
+    #[test]
     fn only_visible_changes_make_a_frame() {
         let mut view = view(100, 100, 1.0);
         let tree = view.tree_mut();

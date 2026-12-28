@@ -39,7 +39,8 @@ pub enum Length {
     /// As large as the content, or as the parent decides.
     #[default]
     Auto,
-    /// Logical pixels. The element still shrinks when its parent has too little room.
+    /// Logical pixels. When its parent has too little room, the element still becomes smaller,
+    /// unless [`BoxStyle::shrink`] is 0.
     Px(f32),
 }
 
@@ -108,7 +109,7 @@ pub enum Justify {
 }
 
 /// The style of a box. All lengths are in logical pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoxStyle {
     /// Width, including padding and border.
     pub width: Length,
@@ -118,6 +119,9 @@ pub struct BoxStyle {
     ///
     /// If the shares of all children add up to less than 1, the rest stays free.
     pub grow: f32,
+    /// How much this element gives way when its parent has too little room, compared with its
+    /// neighbours. 1 is normal, and 0 keeps its size.
+    pub shrink: f32,
     /// The direction in which children follow each other.
     pub direction: Direction,
     /// Where children go across the direction.
@@ -138,6 +142,26 @@ pub struct BoxStyle {
     pub background: Color,
 }
 
+impl Default for BoxStyle {
+    fn default() -> Self {
+        Self {
+            width: Length::Auto,
+            height: Length::Auto,
+            grow: 0.0,
+            shrink: 1.0,
+            direction: Direction::Row,
+            align: Align::Stretch,
+            justify: Justify::Start,
+            padding: Insets::all(0.0),
+            gap: 0.0,
+            border: 0.0,
+            border_color: Color::TRANSPARENT,
+            radius: 0.0,
+            background: Color::TRANSPARENT,
+        }
+    }
+}
+
 impl BoxStyle {
     /// Whether changing `self` to `new` can move or resize anything.
     ///
@@ -147,6 +171,7 @@ impl BoxStyle {
             width,
             height,
             grow,
+            shrink,
             direction,
             align,
             justify,
@@ -161,6 +186,7 @@ impl BoxStyle {
         width != new.width
             || height != new.height
             || grow != new.grow
+            || shrink != new.shrink
             || direction != new.direction
             || align != new.align
             || justify != new.justify
@@ -179,6 +205,7 @@ impl BoxStyle {
             ("width", length(self.width)),
             ("height", length(self.height)),
             ("grow", self.grow),
+            ("shrink", self.shrink),
             ("padding.top", self.padding.top),
             ("padding.right", self.padding.right),
             ("padding.bottom", self.padding.bottom),

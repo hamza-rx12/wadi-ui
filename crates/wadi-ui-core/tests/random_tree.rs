@@ -86,6 +86,7 @@ fn random_style(random: &mut Random) -> BoxStyle {
         width: random.pick(&lengths),
         height: random.pick(&lengths),
         grow: random.pick(&[0.0, 0.0, 1.0, 2.5]),
+        shrink: random.pick(&[1.0, 1.0, 0.0]),
         direction: random.pick(&[Direction::Row, Direction::Column]),
         align: random.pick(&[Align::Stretch, Align::Start, Align::Center, Align::End]),
         justify: random.pick(&[

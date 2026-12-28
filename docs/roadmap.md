@@ -6,7 +6,7 @@ kept outside of this repository.
 | Milestone | Outcome | State |
 | --- | --- | --- |
 | U01 | Workspace, element tree, layout and a picture without a display | Done |
-| U02 | Text in every script | Next |
+| U02 | Text in every script | In progress |
 | U03 | State that updates only what uses it | |
 | U04 | Draw only what changed | |
 | U05 | A real window, and the extension point for panels | |
@@ -69,12 +69,17 @@ stripped notes example has 1.4 MiB.
 | `vello_cpu` 0.5 | Apache-2.0 or MIT | Drawing, without its text and PNG features | `tiny-skia`, 4 to 7 times slower with pictures in the research |
 | `png` 0.18 | MIT or Apache-2.0 | Tests and examples only | |
 
+## Decisions in U02
+
+**An element can refuse to shrink.** Without that, long text beside a sidebar made the sidebar
+narrower.
+
 ## Known gaps
 
 - Every frame is drawn completely. U04 changes that.
 - There is no `App` yet. A `Headless` owns one tree and one painter, and nothing is shared.
 - Frames do not say what changed or when to wake up. Nothing needs it before U04 and U09.
-- No minimum and maximum size, percentages, wrapping, shrink factor, or corners that differ.
+- No minimum and maximum size, percentages, wrapping of boxes, or corners that differ.
   They come with their first user.
 - A box that is 1 logical pixel wide is 1 or 2 pixels wide at scale 1.6, depending on where it
   is. Borders are always the same width. A separator element should follow the border rule.

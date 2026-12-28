@@ -250,4 +250,8 @@ impl FlexboxItemStyle for LayoutStyle<'_> {
     fn flex_grow(&self) -> f32 {
         self.style.grow
     }
+
+    fn flex_shrink(&self) -> f32 {
+        self.style.shrink
+    }
 }
