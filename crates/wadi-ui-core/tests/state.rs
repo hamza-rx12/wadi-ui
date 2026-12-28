@@ -559,6 +559,27 @@ fn ten_thousand_bound_elements_give_their_memory_back() {
 }
 
 #[test]
+fn what_ends_while_it_waits_leaves_nothing_in_the_queue() {
+    let state = Runtime::new();
+    let mut view = view(&state);
+    let tree = view.tree_mut();
+    let gap = state.signal(0.0);
+    let mut come_and_go = |times: usize| {
+        for _ in 0..times {
+            let element = tree.add(tree.root(), BoxStyle::default()).unwrap();
+            tree.bind(element, Property::Gap, gap.map(|gap| *gap))
+                .unwrap();
+            gap.update(|gap| *gap = 1.0 - *gap);
+            tree.remove(element).unwrap();
+        }
+        live_bytes()
+    };
+    // As in a hidden window, which is never updated.
+    let settled = come_and_go(10);
+    assert_eq!(come_and_go(10_000), settled);
+}
+
+#[test]
 fn one_change_among_2000_labels_touches_one() {
     let state = Runtime::new();
     let mut view = view(&state);

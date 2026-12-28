@@ -90,10 +90,10 @@ U02, so do not compare across them. Nothing here shapes or paints.
 | --- | --- | --- |
 | Direct handle, a text | 0.07 us | 0.07 us |
 | Direct handle, a colour | 0.04 us | 0.04 us |
-| Signal, a text | 0.20 us | 0.22 us |
-| Signal, a colour | 0.17 us | 0.19 us |
-| Signal through 2 derived values, a colour | 0.33 us | 0.32 us |
-| Signal that all labels use | 15 us | 340 us |
+| Signal, a text | 0.21 us | 0.23 us |
+| Signal, a colour | 0.18 us | 0.20 us |
+| Signal through 2 derived values, a colour | 0.33 us | 0.33 us |
+| Signal that all labels use | 18 us | 420 us |
 | Move one row of a list | 12 us | 240 us |
 | Nothing | 0.007 us | 0.007 us |
 
@@ -107,6 +107,10 @@ U02, so do not compare across them. Nothing here shapes or paints.
   prototype had no owners, errors or trace and could not remove anything. `floem_reactive` needed
   0.40 to 0.56 us and 750 to 810 bytes for the same.
 - A change allocates once, for the new value.
+- The notes example at scale 1.6 needs 9.7 MiB PSS, of which 8.5 MiB are private, as in U02.
+- Bindings wait in an ordered map, so that one can leave when its element is removed. A heap was
+  0.01 us faster for one change and 80 us for 2000, but kept entries of removed elements until
+  the next update, which a hidden window may never have.
 
 Measured in turns with U02 on the same day, medians of 3 rounds:
 

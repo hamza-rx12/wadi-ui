@@ -8,8 +8,7 @@
 //! as long as its element. So closures cannot keep each other alive in a circle.
 
 use std::cell::{Cell, RefCell};
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::BTreeMap;
 use std::fmt;
 use std::panic::Location;
 use std::rc::{Rc, Weak};
@@ -89,9 +88,7 @@ enum Fresh {
     No,
 }
 
-/// A binding that has to run. The oldest comes first. A list is older than its rows, so it can
-/// remove a row before the bindings of that row ask for something that is gone.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// A binding that has to run.
 pub(crate) struct Waiting {
     pub(crate) made: u64,
     pub(crate) element: ElementId,
@@ -99,22 +96,12 @@ pub(crate) struct Waiting {
     pub(crate) cause: Option<&'static Location<'static>>,
 }
 
-impl Ord for Waiting {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.made.cmp(&other.made)
-    }
-}
-
-impl PartialOrd for Waiting {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
 /// The bindings of one tree that have to run.
 #[derive(Default)]
 pub(crate) struct Queue {
-    waiting: RefCell<BinaryHeap<Reverse<Waiting>>>,
+    /// By their number, so the oldest comes first. A list is older than its rows, so it can
+    /// remove a row before the bindings of that row ask for something that is gone.
+    waiting: RefCell<BTreeMap<u64, Waiting>>,
     updates: Cell<u32>,
     is_updating: Cell<bool>,
 }
@@ -140,7 +127,7 @@ impl Queue {
     }
 
     pub(crate) fn pop(&self) -> Option<Waiting> {
-        self.waiting.borrow_mut().pop().map(|Reverse(next)| next)
+        self.waiting.borrow_mut().pop_first().map(|(_, next)| next)
     }
 }
 
@@ -239,7 +226,12 @@ impl Graph {
             read.previous_reader = NONE;
             next = std::mem::replace(&mut read.next_reader, NONE);
         }
-        self.at(id).kind = Kind::Value;
+        if let Kind::Binding { made, queue, .. } =
+            std::mem::replace(&mut self.at(id).kind, Kind::Value)
+        {
+            // A window that is hidden may not be updated for a long time.
+            queue.waiting.borrow_mut().remove(&made);
+        }
         self.free_nodes.push(id);
     }
 
@@ -289,11 +281,15 @@ impl Graph {
                     made,
                     element,
                     queue,
-                } => queue.waiting.borrow_mut().push(Reverse(Waiting {
-                    made: *made,
-                    element: *element,
-                    cause,
-                })),
+                } => {
+                    let (made, element) = (*made, *element);
+                    let waiting = Waiting {
+                        made,
+                        element,
+                        cause,
+                    };
+                    queue.waiting.borrow_mut().insert(made, waiting);
+                }
             }
         }
     }
