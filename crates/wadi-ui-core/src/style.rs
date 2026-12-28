@@ -163,38 +163,6 @@ impl Default for BoxStyle {
 }
 
 impl BoxStyle {
-    /// Whether changing `self` to `new` can move or resize anything.
-    ///
-    /// Names every field, so a new one does not compile until it is sorted in here.
-    pub(crate) fn layout_differs(&self, new: &Self) -> bool {
-        let Self {
-            width,
-            height,
-            grow,
-            shrink,
-            direction,
-            align,
-            justify,
-            padding,
-            gap,
-            border,
-            // These only change how an element looks.
-            border_color: _,
-            radius: _,
-            background: _,
-        } = *self;
-        width != new.width
-            || height != new.height
-            || grow != new.grow
-            || shrink != new.shrink
-            || direction != new.direction
-            || align != new.align
-            || justify != new.justify
-            || padding != new.padding
-            || gap != new.gap
-            || border != new.border
-    }
-
     /// Refuses numbers that no layout can use, such as NaN and negative lengths.
     pub(crate) fn check(&self) -> Result<(), TreeError> {
         let length = |length| match length {
@@ -254,18 +222,5 @@ mod tests {
             ..BoxStyle::default()
         };
         assert_eq!(largest.check(), Ok(()));
-    }
-
-    #[test]
-    fn colours_and_corners_do_not_affect_layout() {
-        let old = BoxStyle::default();
-        let look = BoxStyle {
-            background: Color::rgb(1, 2, 3),
-            border_color: Color::rgb(1, 2, 3),
-            radius: 4.0,
-            ..old
-        };
-        assert!(!old.layout_differs(&look));
-        assert!(old.layout_differs(&BoxStyle { border: 1.0, ..old }));
     }
 }

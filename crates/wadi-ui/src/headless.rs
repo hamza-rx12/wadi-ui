@@ -33,6 +33,8 @@ pub struct Counters {
     /// How often a text was turned into glyphs. A label that ends with an ellipsis needs it
     /// twice, and once more for the width of the ellipsis if its style is new.
     pub shaped: u64,
+    /// How often an element was marked because something about it changed.
+    pub marked: u64,
 }
 
 /// What a [`Headless`] drew last.
@@ -133,6 +135,7 @@ impl Headless {
             frames: view.frames,
             painted_pixels: self.painted_pixels,
             shaped: view.shaped,
+            marked: view.marked,
         }
     }
 }

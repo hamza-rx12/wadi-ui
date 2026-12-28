@@ -25,7 +25,8 @@ Read [docs/architecture.md](docs/architecture.md) for what belongs here,
   allocator in `tests/support`.
 - No panics on input, fonts, images or compositor behaviour. Return errors.
 - All rounding to whole pixels happens in `crates/wadi-ui-core/src/pixels.rs`.
-- `BoxStyle::layout_differs` lists every property that affects layout. Nothing else decides it.
+- The table in `crates/wadi-ui-core/src/property.rs` says what each property affects. Nothing
+  else decides it.
 - Justify each new dependency by maintenance, licence, size and alternatives.
 
 ## Tests

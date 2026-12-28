@@ -426,7 +426,8 @@ fn nothing_is_drawn_until_something_visible_changes() {
         layouts: 1,
         frames: 1,
         painted_pixels: 160 * 80,
-        shaped: 0,
+        marked: 1,
+        ..Counters::default()
     };
     assert_eq!(ui.counters(), once);
     ui.advance(Duration::from_secs(3600));
@@ -439,10 +440,10 @@ fn nothing_is_drawn_until_something_visible_changes() {
         .unwrap();
     assert_eq!(ui.draw(), Ok(true));
     let twice = Counters {
-        layouts: 1,
         frames: 2,
         painted_pixels: 2 * 160 * 80,
-        shaped: 0,
+        marked: 2,
+        ..once
     };
     assert_eq!(ui.counters(), twice);
     assert_eq!(ui.picture().pixel(15, 15), Some([58, 110, 214, 255]));

@@ -84,26 +84,6 @@ impl Default for TextStyle {
 }
 
 impl TextStyle {
-    /// Whether changing `self` to `new` can change or move a glyph.
-    ///
-    /// Names every field, so a new one does not compile until it is sorted in here.
-    pub(crate) fn glyphs_differ(&self, new: &Self) -> bool {
-        let Self {
-            family,
-            size,
-            weight,
-            // This only changes how the glyphs look.
-            color: _,
-            align,
-            max_lines,
-        } = self;
-        *family != new.family
-            || *size != new.size
-            || *weight != new.weight
-            || *align != new.align
-            || *max_lines != new.max_lines
-    }
-
     pub(crate) fn check(&self) -> Result<(), TreeError> {
         let property = if !(self.size > 0.0 && self.size <= MAX_FONT_SIZE) {
             "size"

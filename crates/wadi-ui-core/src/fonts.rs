@@ -10,6 +10,7 @@ use parley::{
     LayoutContext, OverflowWrap, StyleProperty,
 };
 
+use crate::property::Affects;
 use crate::text::{FontFamily, TextStyle};
 
 /// Why a font or a language was refused.
@@ -172,7 +173,7 @@ impl Fonts {
     pub(crate) fn width(&mut self, text: &str, style: &TextStyle, scale: f64) -> f32 {
         if let Some((known, at, width)) = &self.measured
             && *at == scale
-            && !known.glyphs_differ(style)
+            && known.change(style) != Some(Affects::Text)
         {
             return *width;
         }

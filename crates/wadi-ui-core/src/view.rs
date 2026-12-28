@@ -20,6 +20,9 @@ pub struct Counters {
     /// How often a text was turned into glyphs. A label that ends with an ellipsis needs it
     /// twice, and once more for the width of the ellipsis if its style is new.
     pub shaped: u64,
+    /// How often an element was marked because something about it changed. It belongs to the
+    /// tree.
+    pub marked: u64,
 }
 
 /// A picture to draw.
@@ -89,7 +92,10 @@ impl View {
 
     /// Work done so far.
     pub fn counters(&self) -> Counters {
-        self.counters
+        Counters {
+            marked: self.tree.marked,
+            ..self.counters
+        }
     }
 
     /// Returns what to draw now, or `None` if the last frame still looks the same.
@@ -292,14 +298,14 @@ mod tests {
         let outside = tree.add(root, fixed(10.0, 10.0)).unwrap();
         assert!(view.frame(Duration::ZERO, &mut fonts).is_some());
         let before = view.counters();
-        assert_eq!(
-            before,
-            Counters {
-                layouts: 1,
-                frames: 1,
-                shaped: 0,
-            }
-        );
+        let expected = Counters {
+            layouts: 1,
+            frames: 1,
+            // One new style and three new elements.
+            marked: 4,
+            ..Counters::default()
+        };
+        assert_eq!(before, expected);
 
         // Nothing at all, the same value again, and a name.
         assert_eq!(view.frame(Duration::from_secs(1), &mut fonts), None);
@@ -307,6 +313,7 @@ mod tests {
         tree.set_style(shown, tall).unwrap();
         tree.set_name(shown, Some("Shown")).unwrap();
         assert_eq!(view.frame(Duration::from_secs(2), &mut fonts), None);
+        assert_eq!(view.counters(), before);
         // An element that cannot be seen.
         let green = BoxStyle {
             background: Color::rgb(0, 255, 0),
@@ -314,7 +321,13 @@ mod tests {
         };
         view.tree_mut().set_style(outside, green).unwrap();
         assert_eq!(view.frame(Duration::from_secs(3), &mut fonts), None);
-        assert_eq!(view.counters(), before);
+        assert_eq!(
+            view.counters(),
+            Counters {
+                marked: 5,
+                ..before
+            }
+        );
 
         // A colour that can be seen needs a frame, but no layout.
         let green = BoxStyle {
@@ -327,9 +340,9 @@ mod tests {
         assert_eq!(
             view.counters(),
             Counters {
-                layouts: 1,
                 frames: 2,
-                shaped: 0,
+                marked: 6,
+                ..before
             }
         );
     }
@@ -349,7 +362,7 @@ mod tests {
             Counters {
                 layouts: 3,
                 frames: 3,
-                shaped: 0,
+                ..Counters::default()
             }
         );
     }

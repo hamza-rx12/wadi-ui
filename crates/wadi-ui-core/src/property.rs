@@ -1,0 +1,218 @@
+//! The table of all properties, and what each one affects.
+
+use std::fmt;
+
+use crate::style::{Align, BoxStyle, Color, Direction, Insets, Justify, Length};
+use crate::text::{FontFamily, TextAlign, TextStyle};
+use crate::{ElementId, Tree, TreeError};
+
+/// How much has to be done again after a change. Each step includes the ones before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Affects {
+    /// Only how the element looks.
+    Paint,
+    /// The place and size of elements.
+    Layout,
+    /// The glyphs of a label, and so its size too.
+    Text,
+}
+
+/// One property of an element, and the type of its value.
+///
+/// For [`Tree::set`]. Those in [`TextStyle`] and [`Property::Text`] belong
+/// to labels only.
+pub struct Property<T: 'static>(&'static Definition<T>);
+
+pub(crate) struct Definition<T> {
+    pub(crate) name: &'static str,
+    pub(crate) affects: Affects,
+    field: Field<T>,
+}
+
+enum Field<T> {
+    Box(fn(&mut BoxStyle) -> &mut T),
+    Text(fn(&mut TextStyle) -> &mut T),
+    Content(fn(&T) -> &str),
+}
+
+/// Makes a [`Property`] of every line, and a comparison of every group. A field that is in a
+/// style but not in its group does not compile.
+macro_rules! table {
+    ($($style:ident, $kind:ident {
+        $($name:ident, $field:ident: $type:ty, $affects:ident;)*
+    })*) => {
+        $(
+            $(
+                #[allow(non_upper_case_globals)] // They read like the variants of an enum.
+                impl Property<$type> {
+                    #[doc = concat!("[`", stringify!($style), "::", stringify!($field), "`]")]
+                    pub const $name: Self = Self(&Definition {
+                        name: stringify!($name),
+                        affects: Affects::$affects,
+                        field: Field::$kind(|style| &mut style.$field),
+                    });
+                }
+            )*
+
+            impl $style {
+                /// The most that changing `self` to `new` affects, or `None` if they are equal.
+                pub(crate) fn change(&self, new: &Self) -> Option<Affects> {
+                    let Self { $($field),* } = self;
+                    let mut most = None;
+                    $(
+                        if *$field != new.$field {
+                            most = most.max(Some(Affects::$affects));
+                        }
+                    )*
+                    most
+                }
+            }
+        )*
+    };
+}
+
+table! {
+    BoxStyle, Box {
+        Width, width: Length, Layout;
+        Height, height: Length, Layout;
+        Grow, grow: f32, Layout;
+        Shrink, shrink: f32, Layout;
+        Direction, direction: Direction, Layout;
+        Align, align: Align, Layout;
+        Justify, justify: Justify, Layout;
+        Padding, padding: Insets, Layout;
+        Gap, gap: f32, Layout;
+        Border, border: f32, Layout;
+        BorderColor, border_color: Color, Paint;
+        Radius, radius: f32, Paint;
+        Background, background: Color, Paint;
+    }
+    TextStyle, Text {
+        FontFamily, family: FontFamily, Text;
+        FontSize, size: f32, Text;
+        FontWeight, weight: u16, Text;
+        TextColor, color: Color, Paint;
+        TextAlign, align: TextAlign, Text;
+        MaxLines, max_lines: Option<u32>, Text;
+    }
+}
+
+#[allow(non_upper_case_globals)]
+impl Property<String> {
+    /// What a label says.
+    pub const Text: Self = Self(&Definition {
+        name: "Text",
+        affects: Affects::Text,
+        field: Field::Content(|text| text),
+    });
+}
+
+impl<T> Property<T> {
+    pub(crate) fn definition(self) -> &'static Definition<T> {
+        self.0
+    }
+}
+
+impl<T> Clone for Property<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Property<T> {}
+
+impl<T> fmt::Debug for Property<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Property({})", self.0.name)
+    }
+}
+
+impl Tree {
+    /// Changes one property. An equal value changes nothing.
+    pub fn set<T>(
+        &mut self,
+        element: ElementId,
+        property: Property<T>,
+        value: T,
+    ) -> Result<(), TreeError> {
+        match property.0.field {
+            Field::Box(field) => {
+                let mut style = *self.style(element)?;
+                *field(&mut style) = value;
+                self.set_style(element, style)
+            }
+            Field::Text(field) => {
+                let mut style = self.text_style(element)?.clone();
+                *field(&mut style) = value;
+                self.set_text_style(element, style)
+            }
+            Field::Content(text) => self.set_text(element, text(&value)),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_affects_what_the_table_says() {
+        let old = BoxStyle::default();
+        let look = BoxStyle {
+            background: Color::rgb(1, 2, 3),
+            border_color: Color::rgb(1, 2, 3),
+            radius: 4.0,
+            ..old
+        };
+        assert_eq!(old.change(&old), None);
+        assert_eq!(old.change(&look), Some(Affects::Paint));
+        // The larger one counts, whatever the order.
+        let both = BoxStyle {
+            border: 1.0,
+            ..look
+        };
+        assert_eq!(old.change(&both), Some(Affects::Layout));
+
+        let old = TextStyle::default();
+        let look = TextStyle {
+            color: Color::rgb(1, 2, 3),
+            ..old.clone()
+        };
+        assert_eq!(old.change(&look), Some(Affects::Paint));
+        let both = TextStyle { size: 9.0, ..look };
+        assert_eq!(old.change(&both), Some(Affects::Text));
+    }
+
+    #[test]
+    fn one_property_changes_and_the_others_stay() {
+        let mut tree = Tree::new();
+        let label = tree
+            .add_label(tree.root(), "old", TextStyle::default())
+            .unwrap();
+        tree.set(label, Property::Gap, 3.0).unwrap();
+        tree.set(label, Property::Background, Color::rgb(1, 2, 3))
+            .unwrap();
+        tree.set(label, Property::FontSize, 20.0).unwrap();
+        tree.set(label, Property::MaxLines, Some(2)).unwrap();
+        tree.set(label, Property::Text, "new".into()).unwrap();
+        let style = BoxStyle {
+            gap: 3.0,
+            background: Color::rgb(1, 2, 3),
+            ..BoxStyle::default()
+        };
+        let text_style = TextStyle {
+            size: 20.0,
+            max_lines: Some(2),
+            ..TextStyle::default()
+        };
+        assert_eq!(tree.style(label), Ok(&style));
+        assert_eq!(tree.text_style(label), Ok(&text_style));
+        assert_eq!(tree.text(label), Ok("new"));
+
+        let invalid = Err(TreeError::InvalidStyle { property: "gap" });
+        assert_eq!(tree.set(label, Property::Gap, f32::NAN), invalid);
+        assert_eq!(tree.style(label), Ok(&style));
+        let no_label = Err(TreeError::NotALabel);
+        assert_eq!(tree.set(tree.root(), Property::FontSize, 9.0), no_label);
+    }
+}

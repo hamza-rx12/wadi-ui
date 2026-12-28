@@ -7,6 +7,7 @@ use taffy::ClearState;
 
 use crate::arena::{Arena, ElementId};
 use crate::fonts::Fonts;
+use crate::property::{Affects, Property};
 use crate::style::BoxStyle;
 use crate::text::{Label, TextStyle};
 
@@ -134,6 +135,8 @@ pub struct Tree {
     root: ElementId,
     /// Whether anything changed that may be visible.
     pub(crate) changed: bool,
+    /// How often an element was marked, because something about it changed.
+    pub(crate) marked: u64,
     /// The view that used this tree last, and the state of its fonts. An application can swap
     /// the trees of two views, and then neither the layout nor `changed` belongs to the view
     /// that shows it now.
@@ -150,6 +153,7 @@ impl Tree {
             elements,
             root,
             changed: true,
+            marked: 0,
             shown_by: None,
         }
     }
@@ -197,7 +201,7 @@ impl Tree {
         let element = Element::new(Some(parent), style);
         let id = self.elements.insert(element).ok_or(TreeError::Full)?;
         self.element_mut(parent)?.children.insert(index, id);
-        self.mark_layout(parent);
+        self.mark(parent, Affects::Layout);
         Ok(id)
     }
 
@@ -228,8 +232,7 @@ impl Tree {
         let current = self.label_mut(label)?;
         if *current.text != *text {
             current.text = text.into();
-            current.forget();
-            self.mark_layout(label);
+            self.mark(label, Property::Text.definition().affects);
         }
         Ok(())
     }
@@ -243,16 +246,10 @@ impl Tree {
     pub fn set_text_style(&mut self, label: ElementId, style: TextStyle) -> Result<(), TreeError> {
         style.check()?;
         let current = self.label_mut(label)?;
-        if current.style == style {
-            return Ok(());
+        if let Some(affects) = current.style.change(&style) {
+            current.style = style;
+            self.mark(label, affects);
         }
-        let glyphs = current.style.glyphs_differ(&style);
-        current.style = style;
-        if glyphs {
-            current.forget();
-            self.mark_layout(label);
-        }
-        self.changed = true;
         Ok(())
     }
 
@@ -286,8 +283,8 @@ impl Tree {
         self.unlink(element, old_parent);
         self.element_mut(parent)?.children.insert(index, element);
         self.element_mut(element)?.parent = Some(parent);
-        self.mark_layout(old_parent);
-        self.mark_layout(parent);
+        self.mark(old_parent, Affects::Layout);
+        self.mark(parent, Affects::Layout);
         Ok(())
     }
 
@@ -295,7 +292,7 @@ impl Tree {
     pub fn remove(&mut self, element: ElementId) -> Result<(), TreeError> {
         let parent = self.parent(element)?.ok_or(TreeError::Root)?;
         self.unlink(element, parent);
-        self.mark_layout(parent);
+        self.mark(parent, Affects::Layout);
         let mut doomed = vec![element];
         while let Some(id) = doomed.pop() {
             if let Some(gone) = self.elements.remove(id) {
@@ -324,15 +321,10 @@ impl Tree {
     pub fn set_style(&mut self, element: ElementId, style: BoxStyle) -> Result<(), TreeError> {
         style.check()?;
         let current = &mut self.element_mut(element)?.style;
-        if *current == style {
-            return Ok(());
+        if let Some(affects) = current.change(&style) {
+            *current = style;
+            self.mark(element, affects);
         }
-        let layout = current.layout_differs(&style);
-        *current = style;
-        if layout {
-            self.mark_layout(element);
-        }
-        self.changed = true;
         Ok(())
     }
 
@@ -397,10 +389,17 @@ impl Tree {
         self.elements.get_mut(id).ok_or(TreeError::Removed)
     }
 
-    /// Forgets the layout of an element and of everything around it.
-    fn mark_layout(&mut self, id: ElementId) {
+    /// Notes that something about an element changed, and forgets the results that it affects.
+    fn mark(&mut self, id: ElementId, affects: Affects) {
         self.changed = true;
-        let mut next = Some(id);
+        self.marked += 1;
+        if affects == Affects::Text
+            && let Ok(label) = self.label_mut(id)
+        {
+            label.forget();
+        }
+        // A new layout of an element also needs one of everything around it.
+        let mut next = (affects >= Affects::Layout).then_some(id);
         while let Some(element) = next.and_then(|id| self.elements.get_mut(id)) {
             // Layout fills caches from the root down. If this one is empty, so are those above.
             if let ClearState::AlreadyEmpty = element.cache.clear() {

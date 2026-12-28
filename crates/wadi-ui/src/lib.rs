@@ -33,7 +33,7 @@ pub use app::App;
 pub use headless::{Counters, Headless, Picture};
 pub use wadi_ui_core::{
     Align, BoxStyle, Color, Direction, ElementId, FontError, FontFamily, Insets, Justify, Length,
-    MAX_DEPTH, MAX_FONT_SIZE, MAX_LENGTH, MAX_PIXELS, Role, TextAlign, TextStyle, Tree, TreeError,
-    Viewport, ViewportError,
+    MAX_DEPTH, MAX_FONT_SIZE, MAX_LENGTH, MAX_PIXELS, Property, Role, TextAlign, TextStyle, Tree,
+    TreeError, Viewport, ViewportError,
 };
 pub use wadi_ui_render::PaintError;
