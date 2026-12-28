@@ -6,8 +6,8 @@ kept outside of this repository.
 | Milestone | Outcome | State |
 | --- | --- | --- |
 | U01 | Workspace, element tree, layout and a picture without a display | Done |
-| U02 | Text in every script | Ready for review |
-| U03 | State that updates only what uses it | |
+| U02 | Text in every script | Done |
+| U03 | State that updates only what uses it | In progress |
 | U04 | Draw only what changed | |
 | U05 | A real window, and the extension point for panels | |
 
