@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use allocations::live_bytes;
 use wadi_ui_core::{
-    BoxStyle, Color, Derived, Failure, Fonts, Length, Property, Runtime, Signal, TextStyle, Tree,
-    TreeError, View, Viewport,
+    BoxStyle, Color, Derived, ElementId, Failure, Fonts, Length, Property, Role, Runtime, Signal,
+    TextStyle, Tree, TreeError, View, Viewport,
 };
 
 fn view(state: &Runtime) -> View {
@@ -524,20 +524,27 @@ fn ten_thousand_bound_elements_give_their_memory_back() {
         for round in 0..4 {
             let tree = view.tree_mut();
             let list = tree.add(tree.root(), BoxStyle::default()).unwrap();
-            for number in 0..5000 {
-                let row = tree.add(list, BoxStyle::default()).unwrap();
-                tree.bind(row, Property::Background, color.map(|color| *color))
-                    .unwrap();
-                let label = tree.add_label(row, "", TextStyle::default()).unwrap();
-                let note = state.signal(number);
-                tree.bind(label, Property::Text, note.map(i32::to_string))
-                    .unwrap();
-            }
+            let notes = state.signal((0..5000).collect::<Vec<i32>>());
+            let background = color.clone();
+            let rows = tree.bind_list(
+                list,
+                notes.map(Vec::clone),
+                |note| *note,
+                move |tree, row, note| {
+                    tree.bind(row, Property::Background, background.map(|color| *color))?;
+                    let label = tree.add_label(row, "", TextStyle::default())?;
+                    tree.bind(label, Property::Text, note.map(i32::to_string))
+                },
+            );
+            rows.unwrap();
             assert_eq!(tree.len(), 10_002);
+            notes.update(|notes| notes.truncate(2500));
             color.update(|color| color.r = 9 + round);
             tree.update();
+            assert_eq!(tree.len(), 5_002);
             tree.remove(list).unwrap();
             assert_eq!(tree.len(), 1);
+            drop(notes);
             settled.push(live_bytes() - settled.capacity() as i64 * 8);
         }
         // The first round brings the memory that is kept for reuse to its largest size.
@@ -583,4 +590,214 @@ fn one_change_among_2000_labels_touches_one() {
     assert!(view.frame(Duration::ZERO, &mut fonts).is_none());
     assert_eq!(allocations::allocations(), allocations);
     assert_eq!(view.counters(), after);
+}
+
+type Notes = Signal<Vec<(i32, &'static str)>>;
+
+/// The labels of all rows, and the elements that hold them.
+fn rows(tree: &Tree, list: ElementId) -> (String, Vec<ElementId>) {
+    let rows = tree.children(list).unwrap().to_vec();
+    let text = |row: &ElementId| match tree.children(*row).unwrap() {
+        [label, ..] => tree.text(*label).unwrap().to_owned(),
+        [] => "-".to_owned(),
+    };
+    (rows.iter().map(text).collect::<Vec<_>>().join(" "), rows)
+}
+
+fn note_list(tree: &mut Tree, notes: &Notes) -> (ElementId, Rc<Cell<usize>>) {
+    let built = Rc::new(Cell::new(0));
+    let count = Rc::clone(&built);
+    let list = tree.add(tree.root(), BoxStyle::default()).unwrap();
+    let bound = tree.bind_list(
+        list,
+        notes.map(Vec::clone),
+        |(id, _)| *id,
+        move |tree, row, note| {
+            count.set(count.get() + 1);
+            let label = tree.add_label(row, "", TextStyle::default())?;
+            tree.bind(label, Property::Text, note.map(|(_, text)| (*text).into()))
+        },
+    );
+    bound.unwrap();
+    (list, built)
+}
+
+#[test]
+fn rows_with_the_same_key_stay_the_same_elements() {
+    let state = Runtime::new();
+    let mut view = view(&state);
+    let tree = view.tree_mut();
+    let notes = state.signal(vec![(1, "a"), (2, "b"), (3, "c"), (4, "d")]);
+    let (list, built) = note_list(tree, &notes);
+    let (text, old) = rows(tree, list);
+    assert_eq!((&*text, built.get()), ("a b c d", 4));
+    // State that only the row has, and an element of the application after the rows.
+    tree.set_role(old[2], Role::Button).unwrap();
+    let last = tree.add(list, BoxStyle::default()).unwrap();
+
+    let before = view.counters().bindings;
+    notes.set(vec![(3, "c"), (5, "e"), (1, "A"), (4, "d")]);
+    let tree = view.tree_mut();
+    tree.update();
+    let (text, new) = rows(tree, list);
+    assert_eq!(text, "c e A d -");
+    assert_eq!(
+        [new[0], new[2], new[3], new[4]],
+        [old[2], old[0], old[3], last]
+    );
+    assert_eq!(tree.role(new[0]), Ok(Role::Button));
+    assert!(!tree.contains(old[1]));
+    assert_eq!(built.get(), 5);
+    // The list, the label of the new row, and the one label whose text changed.
+    assert_eq!(view.counters().bindings - before, 3);
+
+    // The same key twice changes nothing and says so.
+    let tree = view.tree_mut();
+    notes.set(vec![(1, "x"), (2, "y"), (1, "z")]);
+    tree.update();
+    assert_eq!(rows(tree, list).0, "c e A d -");
+    let errors = tree.take_errors();
+    assert!(
+        matches!(errors[..], [ref e] if matches!(e.failure, Failure::Refused(TreeError::SameKey)))
+    );
+    notes.set(Vec::new());
+    tree.update();
+    assert_eq!(rows(tree, list).1, [last]);
+}
+
+#[test]
+fn rows_survive_what_the_application_does_to_them() {
+    let state = Runtime::new();
+    let mut view = view(&state);
+    let tree = view.tree_mut();
+    let notes = state.signal(vec![(1, "a"), (2, "b"), (3, "c")]);
+    let (list, built) = note_list(tree, &notes);
+    let (_, old) = rows(tree, list);
+    // One removed, and one moved out of the list. The list makes new ones for both.
+    tree.remove(old[0]).unwrap();
+    tree.move_to(old[1], tree.root(), 0).unwrap();
+    notes.update(|notes| notes.push((4, "d")));
+    tree.update();
+    let (text, new) = rows(tree, list);
+    assert_eq!((&*text, built.get()), ("a b c d", 6));
+    assert_eq!(new[2], old[2]);
+    assert_eq!(tree.parent(old[1]), Ok(Some(tree.root())));
+    // The one that was moved out belongs to the application now.
+    notes.set(Vec::new());
+    tree.update();
+    assert_eq!(rows(tree, list).0, "");
+    assert!(tree.contains(old[1]) && !tree.contains(old[2]));
+
+    // A second list takes the place of the first.
+    notes.set(vec![(1, "a"), (2, "b")]);
+    tree.update();
+    let first = rows(tree, list).1;
+    let items = notes.map(|notes| notes[1..].to_vec());
+    tree.bind_list(list, items, |(id, _)| *id, |_, _, _| Ok(()))
+        .unwrap();
+    assert_eq!(tree.children(list).unwrap().len(), 1);
+    assert!(first.iter().all(|row| !tree.contains(*row)));
+    let label = tree
+        .add_label(tree.root(), "", TextStyle::default())
+        .unwrap();
+    let inside = tree.bind_list(label, Vec::<i32>::new, |n| *n, |_, _, _| Ok(()));
+    assert_eq!(inside, Err(TreeError::InsideLabel));
+}
+
+#[test]
+fn a_row_that_cannot_be_built_leaves_nothing_behind() {
+    let state = Runtime::new();
+    let mut view = view(&state);
+    let tree = view.tree_mut();
+    let items = state.signal(vec![1, 2, 3]);
+    let build = |tree: &mut Tree, row, item: &Derived<i32>| {
+        tree.add(row, BoxStyle::default())?;
+        match item.get() {
+            10.. => panic!("a mistake of the application"),
+            // More than there is.
+            5..10 => tree.move_to(row, tree.root(), 100),
+            _ => Ok(()),
+        }
+    };
+    let list = tree.add(tree.root(), BoxStyle::default()).unwrap();
+    // The first time, nothing stays at all.
+    items.set(vec![1, 5]);
+    let refused = tree.bind_list(list, items.map(Vec::clone), |n| *n, build);
+    assert!(
+        matches!(refused, Err(TreeError::NoSuchPlace { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(tree.len(), 2);
+
+    items.set(vec![1, 2]);
+    tree.bind_list(list, items.map(Vec::clone), |n| *n, build)
+        .unwrap();
+    items.set(vec![1, 5, 3]);
+    tree.update();
+    assert_eq!(tree.children(list).unwrap().len(), 2);
+    assert_eq!(tree.take_errors().len(), 1);
+
+    items.set(vec![4, 10, 3]);
+    let panicked = catch_unwind(AssertUnwindSafe(|| tree.update()));
+    assert!(panicked.is_err());
+    items.set(vec![2, 4, 3]);
+    tree.update();
+    assert_eq!(tree.children(list).unwrap().len(), 3);
+    assert_eq!(tree.len(), 2 + 3 * 2);
+}
+
+#[test]
+fn a_list_removes_rows_before_their_bindings_run() {
+    let state = Runtime::new();
+    let mut view = view(&state);
+    let tree = view.tree_mut();
+    let names = state.signal(vec!["a", "b", "c"]);
+    let indexes = {
+        let names = names.clone();
+        move || (0..names.with(Vec::len)).collect()
+    };
+    let list = tree.add(tree.root(), BoxStyle::default()).unwrap();
+    let all = names.clone();
+    // Rows with only the last names exist, so this panics if a removed one still runs.
+    let bound = tree.bind_list(
+        list,
+        indexes,
+        |index| *index,
+        move |tree, row, index| {
+            let index = index.get();
+            let label = tree.add_label(row, "", TextStyle::default())?;
+            tree.bind(label, Property::Text, all.map(move |all| all[index].into()))
+        },
+    );
+    bound.unwrap();
+    names.set(vec!["x"]);
+    tree.update();
+    assert_eq!(rows(tree, list).0, "x");
+}
+
+#[test]
+fn a_row_can_ask_for_an_update_or_remove_its_list() {
+    let state = Runtime::new();
+    let mut view = view(&state);
+    let tree = view.tree_mut();
+    let items = state.signal(vec![1]);
+    let list = tree.add(tree.root(), BoxStyle::default()).unwrap();
+    let build = move |tree: &mut Tree, _, item: &Derived<i32>| {
+        tree.update();
+        match item.get() {
+            3 => tree.remove(list),
+            _ => Ok(()),
+        }
+    };
+    tree.bind_list(list, items.map(Vec::clone), |n| *n, build)
+        .unwrap();
+    items.set(vec![2, 1]);
+    tree.update();
+    assert_eq!(tree.children(list).unwrap().len(), 2);
+    items.set(vec![1, 3, 4]);
+    tree.update();
+    assert_eq!((tree.len(), tree.take_errors().len()), (1, 1));
+    items.set(vec![5]);
+    tree.update();
+    assert_eq!(tree.len(), 1);
 }

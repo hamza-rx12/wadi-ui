@@ -1,5 +1,6 @@
 //! The elements of a view and how they are connected.
 
+use std::collections::HashSet;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -47,6 +48,8 @@ pub enum TreeError {
         /// The name of the property.
         property: &'static str,
     },
+    /// Two items of a list have the same key. See [`Tree::bind_list`].
+    SameKey,
     /// No handle is left for another element.
     Full,
 }
@@ -64,6 +67,7 @@ impl fmt::Display for TreeError {
                 write!(f, "place {index} does not exist among {len} children")
             }
             Self::InvalidStyle { property } => write!(f, "{property} is not a usable number"),
+            Self::SameKey => write!(f, "two items of a list have the same key"),
             Self::Full => write!(f, "too many elements"),
         }
     }
@@ -418,6 +422,29 @@ impl Tree {
             }
             next = element.parent;
         }
+    }
+
+    /// Puts the rows of a list in order, before all other children, and removes those in `gone`.
+    /// Ignores rows that the application moved elsewhere.
+    pub(crate) fn arrange(
+        &mut self,
+        list: ElementId,
+        mut rows: Vec<ElementId>,
+        mut gone: Vec<ElementId>,
+    ) -> Result<(), TreeError> {
+        let is_here = |row: &ElementId| self.parent(*row) == Ok(Some(list));
+        rows.retain(is_here);
+        gone.retain(is_here);
+        let children = self.children(list)?;
+        if gone.is_empty() && children.starts_with(&rows) {
+            return Ok(());
+        }
+        let known: HashSet<_> = rows.iter().chain(&gone).copied().collect();
+        rows.extend(children.iter().filter(|child| !known.contains(child)));
+        self.element_mut(list)?.children = rows;
+        self.mark(list, Affects::Layout);
+        self.discard(gone);
+        Ok(())
     }
 
     /// Drops elements that nothing holds any more, and everything inside of them.

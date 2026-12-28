@@ -12,6 +12,7 @@ mod binding;
 mod command;
 mod fonts;
 mod layout;
+mod list;
 mod pixels;
 mod property;
 mod state;

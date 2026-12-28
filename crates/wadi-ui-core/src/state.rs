@@ -89,7 +89,8 @@ enum Fresh {
     No,
 }
 
-/// A binding that has to run. The oldest comes first.
+/// A binding that has to run. The oldest comes first. A list is older than its rows, so it can
+/// remove a row before the bindings of that row ask for something that is gone.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Waiting {
     pub(crate) made: u64,

@@ -22,7 +22,7 @@ const MAX_ERRORS: usize = 100;
 pub struct Run {
     /// The element that the binding belongs to.
     pub element: ElementId,
-    /// The name of the [`Property`].
+    /// The name of the [`Property`], or `rows` for [`Tree::bind_list`].
     pub property: &'static str,
     /// The line that made the binding.
     pub bound_at: &'static Location<'static>,
@@ -90,6 +90,9 @@ pub(crate) trait Binding {
     fn property(&self) -> &'static str;
 
     fn run(&self, tree: &mut Tree, run: &Run) -> Result<(), Failure>;
+
+    /// Another binding took its place.
+    fn replaced(&self, _tree: &mut Tree, _element: ElementId) {}
 }
 
 impl fmt::Debug for dyn Binding {
@@ -212,6 +215,7 @@ impl Tree {
     pub fn update(&mut self) {
         let queue = Rc::clone(&self.bindings.queue);
         let Some(update) = queue.start() else {
+            // A row that is being built asked for it. The update that builds it goes on later.
             return;
         };
         while let Some(next) = queue.pop() {
@@ -271,10 +275,15 @@ impl Tree {
         };
         match self.run(&*binding, &run) {
             Ok(()) => {}
-            Err(Failure::Refused(error)) => return Err(error),
+            Err(Failure::Refused(error)) => {
+                binding.replaced(self, element);
+                return Err(error);
+            }
             Err(failure) => self.bindings.report(run, failure),
         }
-        self.keep_binding(element, binding)?;
+        if let Some(old) = self.keep_binding(element, binding)? {
+            old.replaced(self, element);
+        }
         Ok(())
     }
 
