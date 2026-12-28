@@ -151,7 +151,9 @@ fn a_color_font_with_any_wrong_byte_does_no_harm() {
             println!("byte {at}, change {change}");
             let mut ui = Headless::new(&app, Viewport::new(80, 20, 1.0).unwrap());
             let tree = ui.tree_mut();
-            tree.add_label(tree.root(), "■□▢▣▤", TextStyle::default())
+            // The font has no letter, so its replacement glyph is drawn too. That one has no
+            // colours and is hinted.
+            tree.add_label(tree.root(), "■□▢▣▤a", TextStyle::default())
                 .unwrap();
             ui.draw().unwrap();
         }
