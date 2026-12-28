@@ -10,8 +10,9 @@ kept outside of this repository.
 | U03 | State that updates only what uses it | Done |
 | U04 | Draw only what changed | Ready for review |
 | U05 | A real window, and the extension point for panels | Ready for review |
+| U06 | Pointer, keyboard and focus | Ready for review |
 
-U06 to U15 follow: input, popups, images, animation, lists, text fields, the GPU, desktop
+U07 to U15 follow: popups, images, animation, lists, text fields, the GPU, desktop
 windows, accessibility and the first release.
 
 ## What works now
@@ -26,6 +27,9 @@ windows, accessibility and the first release.
   what the compositor wants, and draw only when something changed and somebody can see it.
 - Timers, messages from other threads, and files that the application waits for.
 - Surfaces with a role from outside of the library, such as a panel.
+- Pointer, touchpad and keyboard, with every layout of the system, key repeat, shortcuts for each
+  window, and shapes of the pointer. Focus moves with Tab and shows a ring only for the keyboard.
+- A button, a switch and a slider. They use only what applications can use too.
 - Adding, moving and removing at any time. An old handle never points to a newer element.
 - A role and a name on every element. They are stored and nothing reads them yet.
 - Pictures in memory at any size and scale, with a clock that only the test moves.
@@ -253,11 +257,45 @@ Going on with a new connection would be possible, but nothing needs it yet.
 **`Window::tree` takes a function.** The other choice was a guard. With one, `tree.add(tree.root(), ..)`
 does not compile, and a guard that is kept too long would stop the window.
 
+## Decisions in U06
+
+**The view hands out functions, and the backend runs them.** The view cannot run them itself, because
+it is borrowed then, and a function that adds a row or removes its own button would panic. So
+`View::next_call` returns a function, the backend runs it with nothing borrowed, and `View::answer`
+takes the reply. If a function panics or lets the loop turn, the view goes on with the next one.
+
+**States are signals and not flags in a style.** The other choice was a style for each state, such as a
+hover style in `BoxStyle`. That would need rules for which one wins, and memory in each
+element. With a signal the existing bindings do the work, and an element that does not react costs
+nothing: 1000 movements over it run no binding, lay out nothing and draw nothing.
+
+**The pointer is looked up in the last frame.** Somebody clicks on what they see. So a press goes by the
+places of the last picture, also if a signal has changed since. Drawing and looking up share the
+code that works out the edges, and so agree about every pixel.
+
+**Something that flees from the pointer gets three chances.** When a new layout brings another element
+under the pointer, its states can change the layout again. After three rounds the frame is drawn as
+it is.
+
+**An empty space takes no focus away.** Browsers do that, and people who click beside a field then lose
+their place. Here the focus only moves to something that can have it.
+
+**Shortcuts look at the Latin letter of a key.** With an Arabic layout the N key writes ى, and Ctrl+N
+should still work. So each key also has the character of the current layout, or, if that is not
+Latin, of the first layout that has one.
+
+**The keymap is read, not mapped.** Compositors send it as a file, and most programs map it into memory,
+which needs `unsafe`. Reading 70 KB once is as good.
+
+**The ring is drawn by the core,** over the neighbours of the element. As a part of each element it would
+need space there, or be cut off by the next one. An application can change its look, or turn
+it off and use `States::ring`.
+
 ## Dependencies
 
 All are maintained and under permissive licences, like everything they bring along. The
 library uses 105 crates of others. In U01 it was 27, and 82 before there were windows. The
-stripped notes example has 4.8 MiB, instead of 1.4 and 4.2. Most of both comes from `parley`, with
+stripped notes example has 5.0 MiB, instead of 1.4 and 4.2. Most of both comes from `parley`, with
 the tables of Unicode.
 
 | Crate | Licence | For | Instead of |
@@ -268,14 +306,21 @@ the tables of Unicode.
 | `vello_cpu` 0.5 | Apache-2.0 or MIT | Drawing | `tiny-skia`, 4 to 7 times slower with pictures in the research |
 | `glifo` 0.6 | Apache-2.0 or MIT | Part of `vello_cpu`. Named only to make letters bolder | |
 | `skrifa` 0.50 | MIT or Apache-2.0 | Reads fonts for the ones above. Named to find damaged glyphs, and in the core to find out how far glyphs reach | |
-| `smithay-client-toolkit` 0.21 | MIT | Windows, monitors and shared memory, later pointer and keyboard | Writing all of it on `wayland-client`. It brings the protocols of panels along, unused |
+| `smithay-client-toolkit` 0.21 | MIT | Windows, monitors, shared memory and pointers with their shapes | Writing all of it on `wayland-client`. It brings the protocols of panels along, unused |
 | `wayland-client` 0.31, `wayland-protocols` 0.32 | MIT | What the toolkit is made of. Named for fractional scale and for `SurfaceRole` | |
 | `rustix` 1.1 | Apache-2.0 or MIT | `poll` and `eventfd` without `unsafe`. The toolkit uses it too | `calloop`, see above |
+| `xkbcommon` 0.9 | MIT | What keys mean in every layout. Needs `libxkbcommon`, which every Wayland desktop has, and its development files to build | The keyboard of the toolkit. It repeats keys only with `calloop`, and uses an older version of the same crate |
 | `wayland-server` 0.31 | MIT | Only tests: a compositor in the same process | A real one, which is slower and does nothing wrong |
 | `png` 0.18 | MIT or Apache-2.0 | Emoji. Tests and examples also use it directly | |
 
 ## Known gaps
 
+- Touch, gestures, and drag and drop are missing. Dead keys and input methods come with text fields
+  (U11).
+- Two seats, for two people at one computer, work like one: they share the focus and the states.
+- A scroll event says how far. Nothing scrolls by itself yet (U10). So Tab can also reach a row that
+  a clip hides, and then no ring shows.
+- `Tree::set_outline` has straight sides only.
 - GNOME draws no title bars for others. Windows have none there until desktop windows get them.
 - The first picture of a window has scale 1. Compositors tell the scale only after it is shown.
 - A new window size is drawn completely, and needs new memory for each step while it is dragged.
@@ -327,14 +372,3 @@ the tables of Unicode.
 - A panic in a derived value goes through the update, even if the binding that reads it would
   catch it.
 - CI is written but has never run, because the repository has no remote.
-
-## For U05
-
-- `Frame::changed` has the areas for the compositor. A window with several buffers keeps one
-  `Areas` for each, adds the changes of every frame to all of them, and draws and clears the
-  one of the buffer that it uses. The tests in `crates/wadi-ui-render/tests/partial.rs` do this.
-- `View::next_frame` says when the next frame is due if nothing else happens. That is the timer.
-- Nothing shows the errors of bindings unless the application takes them. A window should hand them
-  on by itself, so that a mistake cannot go unnoticed.
-- A backend must learn that a signal changed, or no frame follows. `Headless` does not need that,
-  because the test calls `draw`. The queue of a tree is the place to ask.

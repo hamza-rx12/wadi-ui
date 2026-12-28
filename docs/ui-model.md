@@ -86,6 +86,37 @@ Rules that keep it predictable:
   on. `Tree::take_errors` returns what failed, and where it was bound.
 - The runtime belongs to the `App`. There is no global state.
 
+## Input
+
+Since U06 a backend tells a view what happened, in logical pixels and in the words of
+`Input`. The view finds out whom it is for, and hands out one function of the application after
+the other. Nothing is borrowed while such a function runs, so it can change signals, elements and
+windows, and also remove the element that it belongs to.
+
+```rust
+tree.on_click(button, move || clicks.update(|n| *n += 1))?;
+
+let states = tree.states(button)?; // hovered, pressed, focused, ring and disabled
+tree.bind(button, Property::Background, states.map(|now| if now.hovered { LIGHT } else { DARK }))?;
+```
+
+- An event goes to the innermost element and then outwards, until a function answers
+  `Reply::Stop`. After that the view does what is left: Tab moves the focus, Enter and the space bar
+  click, and shortcuts run.
+- The pointer finds elements where the last frame showed them, with the same edges as in
+  the picture. What a clip or a round corner cuts off is not there. `Tree::set_outline` declares any
+  other shape with straight sides, such as a slanted card.
+- From the first button that goes down until the last one goes up, everything belongs to the element
+  on which it began, also outside of it and outside of the window.
+- States are ordinary values, and only elements that ask for them have any. So a movement over
+  something that does not react marks nothing, and no frame follows.
+- When elements move, the view looks again at what is under the pointer, before it draws. The
+  same frame shows the new place and the new look.
+- Movements wait while the last picture was not shown yet, and only the last one counts.
+  Everything else is handled at once, at the position where it happened.
+- If the element with the focus is removed or disabled, the focus goes to the next one, or to the
+  one before.
+
 ## From a change to pixels
 
 ```
@@ -193,6 +224,7 @@ the picture. That would turn the expensive text case into the cheap picture case
 - A blinking text cursor stops after a few quiet seconds.
 - A window that was quiet for five seconds gives its second buffer back. At 2880x1800 it takes
   20 MiB.
+- A held key wakes the process for each repetition, and only until it goes up.
 - The answer of the compositor to a picture ends the sleep too. So a change is two wakeups:
   one for its reason, and one shortly after for the answer.
 

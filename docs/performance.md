@@ -185,6 +185,24 @@ hidden Sway with 2880x1800 pixels at scale 1.6. 8 seconds to settle, then 10 sec
 - The program of the research bar was not kept. So it is not known why it needed more memory and
   only one wakeup.
 
+## Input
+
+The notes example in a hidden Sway, 1280x720 at scale 1, with the virtual pointer and keyboard of
+`scripts/virtual-input.py`. Times are from the log of `WAYLAND_DEBUG=1`: from the line for the event
+to the line for the commit of the new picture, 60 events each, in two runs. They include writing the
+log, but not the way of the event to the process.
+
+| U06 | Median | Worst |
+| --- | --- | --- |
+| Pointer onto another row, two rows look different | 0.59 ms | 0.81 ms |
+| Press or release of a button | 0.41 ms | 1.46 ms |
+| Tab, the ring moves | 0.57 ms | 1.35 ms |
+
+- 3000 movements over a plain area, as fast as the compositor takes them, need 10 ms of the processor,
+  so about 3 us each. None draws anything.
+- With a pointer and a keyboard the window takes 9.8 MiB PSS at rest, 0.6 MiB more than without. Most
+  of that is the keymap. It has 0 context switches in 8 seconds, also with the pointer over a row.
+
 ## Counters
 
 These decide pass or fail in the tests.
@@ -211,6 +229,12 @@ These decide pass or fail in the tests.
 | One number, set twice | 1 | less than a fifth of 150x100 | 1 commit |
 | 100 changes while hidden | 0 | 0 | 0 |
 | The same size again | 0 | 0 | 1 commit |
+
+| Input | Frames | Bindings run | Layouts | Pixels painted |
+| --- | --- | --- | --- | --- |
+| 1000 movements over something that does not react | 0 | 0 | 0 | 0 |
+| 1000 movements over a box that changes its colour | 1 | 1 | 0 | the box |
+| The ring appears | 1 | not tested | 0 | the box with its ring |
 
 | Change | Bindings run | Elements marked | Shaped |
 | --- | --- | --- | --- |

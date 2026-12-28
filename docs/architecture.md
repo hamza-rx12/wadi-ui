@@ -19,7 +19,7 @@
 | Drawing | CPU and GPU painters, clipping, shadows, transforms | Which surfaces should prefer the GPU |
 | Layout | Flexbox, grid, scrolling, long lists | Where bars and widgets sit on screen |
 | Text | Shaping, font fallback, editing, input methods | Search ranking in the launcher |
-| Elements | Box, text, image, button, text field, slider, list, menu | Clock, tray, workspace list, wallpaper picker |
+| Elements | Box, text, image, button, switch, text field, slider, list, menu | Clock, tray, workspace list, wallpaper picker |
 | Animation | Timing, springs, interruption | Which things animate, and how |
 | Images | Decoding at a target size, memory cache with a limit | Wallpaper folders, thumbnails on disk, icon themes |
 | Style | Style values and a neutral default look | Themes, and reading them from Lua |
@@ -95,7 +95,7 @@ These are the only types of another library in the public API. An application op
 | Wakeups in 4 idle seconds | 0 | 0 |
 | Threads | 1 | 1 |
 
-The prototype talks to `wayland-client` directly and draws flat colours. It does not cover keyboard and pointer input, GPU drawing on a panel, or a monitor being unplugged.
+The prototype talks to `wayland-client` directly and draws flat colours. It does not cover GPU drawing on a panel, or a monitor being unplugged.
 
 ## Sharing resources without breaking the boundary
 
