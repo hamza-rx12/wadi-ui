@@ -737,4 +737,28 @@ mod tests {
         press(&second);
         assert_eq!(who(&log, |e| matches!(e, Event::Press(..))), [2, 1, 0]);
     }
+
+    #[test]
+    fn a_late_answer_does_not_count() {
+        let (view, _, log) = nested();
+        let mut view = view.borrow_mut();
+        view.input(Input::PointerMove { x: 5.0, y: 5.0 });
+        while let Some(call) = view.next_call(true) {
+            let answer = call.run();
+            view.answer(answer);
+        }
+        log.take();
+        view.input(Input::Scroll(Scroll::default()));
+        // The first function lets the application handle input, and only then says stop.
+        let first = view.next_call(true).unwrap();
+        let second = view.next_call(true).unwrap();
+        let mut late = first.run();
+        late.reply = Reply::Stop;
+        view.answer(late);
+        let answer = second.run();
+        view.answer(answer);
+        let answer = view.next_call(true).unwrap().run();
+        view.answer(answer);
+        assert_eq!(who(&log, |e| matches!(e, Event::Scroll(..))), [2, 1, 0]);
+    }
 }

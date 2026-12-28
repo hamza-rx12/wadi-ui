@@ -1,4 +1,4 @@
-//! A keyboard with a few keys, a Latin and an Arabic layout. Real keymaps are written in the same
+//! A keyboard with a few keys, two Latin layouts and an Arabic one. Real keymaps are written in the same
 //! way, but have thousands of lines.
 
 #![allow(dead_code)]
@@ -41,13 +41,14 @@ xkb_compatibility "test" {
 xkb_symbols "test" {
     name[1] = "Latin";
     name[2] = "Arabic";
+    name[3] = "Another Latin one";
     key <ESC> { type = "ONE_LEVEL", [ Escape ] };
     key <AE01> { type = "TWO_LEVEL", [ 1, exclam ], [ Arabic_1, exclam ] };
     key <TAB> { type = "TWO_LEVEL", [ Tab, ISO_Left_Tab ] };
     key <RTRN> { type = "ONE_LEVEL", [ Return ] };
     key <LCTL> { type = "ONE_LEVEL", repeat = no, [ Control_L ] };
     key <LFSH> { type = "ONE_LEVEL", repeat = no, [ Shift_L ] };
-    key <AB06> { type = "TWO_LEVEL", [ n, N ], [ Arabic_alefmaksura, Arabic_maddaonalef ] };
+    key <AB06> { type = "TWO_LEVEL", [ n, N ], [ Arabic_alefmaksura, Arabic_maddaonalef ], [ b, B ] };
     key <SPCE> { type = "ONE_LEVEL", [ space ] };
     key <FK02> { type = "ONE_LEVEL", [ F2 ] };
     key <LEFT> { type = "ONE_LEVEL", [ Left ] };

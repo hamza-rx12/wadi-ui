@@ -1093,12 +1093,22 @@ fn a_held_key_repeats_until_something_ends_it() {
         log.take()
     };
     hold(&mut session);
+    // The key is reason enough to wake up.
+    let start = Instant::now();
+    session.app.turn(Some(Duration::from_secs(20))).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(10));
+    log.take();
     let wakeups = session.app.wakeups();
     assert_eq!(wait(&mut session), ["Right true"; 3]);
     assert!(session.app.wakeups() - wakeups < 40);
     session.compositor.desk.key(keymap::RIGHT, false);
     session.compositor.turn();
     assert_eq!(wait(&mut session), ["up Right"]);
+    // Keys that were pressed for somebody else are of no interest when they go up.
+    session.compositor.desk.type_into(0, &[keymap::N]);
+    session.compositor.desk.key(keymap::N, false);
+    session.settle();
+    assert_eq!(log.take(), [""; 0]);
     // The window loses the keyboard.
     hold(&mut session);
     session.compositor.desk.type_elsewhere(0);
@@ -1118,6 +1128,11 @@ fn a_held_key_repeats_until_something_ends_it() {
     hold(&mut session);
     window.close();
     assert_eq!(wait(&mut session), [""; 0]);
+    // Nobody wakes up for the key either.
+    session.settle();
+    let start = Instant::now();
+    session.app.turn(Some(Duration::from_millis(200))).unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(200));
     // The compositor may still talk about a window that is gone.
     session.compositor.desk.key(keymap::RIGHT, false);
     session.settle();

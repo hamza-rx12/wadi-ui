@@ -507,6 +507,15 @@ fn the_ring_is_only_there_for_the_keyboard() {
     click(&mut ui, 30.0, 30.0);
     ui.draw().unwrap();
     assert_eq!(look(&ui), [white, white]);
+    // A click beside of everything does not take the focus away, and neither does a shortcut
+    // mean that somebody moves it.
+    click(&mut ui, 5.0, 5.0);
+    ui.input(Input::Modifiers(Modifiers::CTRL));
+    ui.input(key(KeyCode::Character('s')));
+    ui.input(Input::Modifiers(Modifiers::NONE));
+    ui.draw().unwrap();
+    assert_eq!(ui.tree().focused(), Some(button));
+    assert_eq!(look(&ui), [white, white]);
     ui.input(key(KeyCode::Tab));
     ui.tree_mut().set_focus_ring(None);
     ui.draw().unwrap();
@@ -591,6 +600,12 @@ fn the_keyboard_uses_elements_and_shortcuts() {
         latin: None,
     }));
     assert_eq!(log.take(), ["second down Tab false", "second up Tab"]);
+    // Tab with Ctrl changes tabs in many applications, not the focus.
+    ui.tree_mut().set_disabled(first, false).unwrap();
+    ui.tree_mut().focus(Some(first)).unwrap();
+    ui.input(Input::Modifiers(Modifiers::CTRL));
+    ui.input(key(KeyCode::Tab));
+    assert_eq!(ui.tree().focused(), Some(first));
 }
 
 #[test]
@@ -624,6 +639,7 @@ fn a_disabled_part_lets_only_scrolling_through() {
     let root = ui.tree().root();
     listen(&mut ui, &log, root, "root", Reply::Pass);
     listen(&mut ui, &log, first, "first", Reply::Pass);
+    listen(&mut ui, &log, inner, "inner", Reply::Pass);
     ui.tree_mut().set(inner, Property::Disabled, true).unwrap();
     let states = ui.tree_mut().states(inner).unwrap();
     assert!(states.get().disabled);
@@ -631,7 +647,7 @@ fn a_disabled_part_lets_only_scrolling_through() {
     assert!(states.get().hovered);
     ui.input(Input::ButtonDown(PRIMARY));
     ui.input(Input::ButtonUp(PRIMARY));
-    assert_eq!(log.take(), ["root enter", "first enter"]);
+    assert_eq!(log.take(), ["root enter", "first enter", "inner enter"]);
     ui.input(Input::Scroll(Scroll {
         x: 1.0,
         ..Scroll::default()

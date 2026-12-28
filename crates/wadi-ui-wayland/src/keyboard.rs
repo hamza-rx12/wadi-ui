@@ -266,6 +266,9 @@ mod tests {
         layouts.update(0, 0, 0, 1);
         assert_eq!(layouts.key(keymap::N), character('ى', 'n'));
         assert_eq!(layouts.key(keymap::ENTER).code, KeyCode::Enter);
+        // On a French keyboard, A is where others have Q. What is printed on the key counts.
+        layouts.update(0, 0, 0, 2);
+        assert_eq!(layouts.key(keymap::N), character('b', 'b'));
         assert!(layouts.repeats(keymap::N) && !layouts.repeats(keymap::SHIFT));
     }
 
