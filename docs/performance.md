@@ -78,6 +78,7 @@ The review of U02 changed these frames. The tables above stayed the same.
 | --- | --- | --- |
 | A text with 1040 different glyphs | 11.2 ms | 4.2 ms |
 | 32 labels in 17 sizes | 0.49 ms | 0.30 ms |
+| 25 labels with 2 emoji each, half see-through | 1.7 ms, but not faded | 2.4 ms |
 
 ## Counters
 

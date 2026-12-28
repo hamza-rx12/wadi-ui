@@ -91,6 +91,8 @@ pub struct Painter {
 struct Known {
     /// Whether it can be drawn.
     is_sound: bool,
+    /// Whether it has colours of its own, like emoji.
+    has_colors: bool,
     /// The last frame that showed it.
     frame: u64,
 }
@@ -191,7 +193,7 @@ impl Painter {
         let kind = (id, index, run.size.to_bits(), run.embolden, &run.variations);
         kind.hash(&mut hasher);
         let kind = hasher.finish();
-        let mut any_sound = false;
+        let (mut any_sound, mut any_colors) = (false, false);
         let mut font = None;
         for glyph in &run.glyphs {
             let known = self.glyphs.entry((kind, glyph.id)).or_insert_with(|| {
@@ -201,18 +203,28 @@ impl Painter {
                 let font = font.as_ref();
                 Known {
                     is_sound: font.is_some_and(|font| font.can_draw(glyph.id)),
+                    has_colors: font.is_some_and(|font| font.has_colors(glyph.id)),
                     frame: 0,
                 }
             });
             known.frame = self.frame;
             any_sound |= known.is_sound;
+            any_colors |= known.has_colors;
         }
         if !any_sound {
             // `glifo` opens the font even for nothing, and panics if it cannot.
             return;
         }
 
-        self.context.set_paint(paint(color));
+        // Emoji ignore the colour of the text. They need a layer to fade together with it.
+        let layer = any_colors && color.a < 255;
+        if layer {
+            let opacity = f32::from(color.a) / 255.0;
+            self.context.push_opacity_layer(opacity);
+        }
+        let opaque = Color { a: 255, ..color };
+        self.context
+            .set_paint(paint(if layer { opaque } else { color }));
         let file = Blob::from_raw_parts(Arc::clone(run.font.data()), id);
         let font = FontData::new(file, index);
         let bolder = if run.embolden { EMBOLDEN } else { 0.0 } * f64::from(run.size);
@@ -230,6 +242,9 @@ impl Painter {
                 x: left + glyph.x,
                 y: top + glyph.y,
             }));
+        if layer {
+            self.context.pop_layer();
+        }
     }
 
     fn draw_box(&mut self, shape: &BoxShape) {

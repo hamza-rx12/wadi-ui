@@ -1,4 +1,4 @@
-//! Finds glyphs that cannot be drawn, because `glifo` panics on some kinds of damage.
+//! Looks at glyphs before they are drawn first, because `glifo` panics on some kinds of damage.
 
 use skrifa::color::{Brush, ColorPainter, ColorStop, CompositeMode, Transform};
 use skrifa::instance::{LocationRef, NormalizedCoord, Size};
@@ -25,6 +25,7 @@ const HINTING: HintingOptions = HintingOptions {
 pub(crate) struct Font<'a> {
     font: FontRef<'a>,
     outlines: OutlineGlyphCollection<'a>,
+    size: Size,
     coords: Vec<NormalizedCoord>,
     hinting: Option<HintingInstance>,
 }
@@ -41,11 +42,13 @@ impl<'a> Font<'a> {
             .copied()
             .map(NormalizedCoord::from_bits)
             .collect();
+        let size = Size::new(size);
         let outlines = font.outline_glyphs();
-        let hinting = HintingInstance::new(&outlines, Size::new(size), &coords[..], HINTING);
+        let hinting = HintingInstance::new(&outlines, size, &coords[..], HINTING);
         Some(Self {
             font,
             outlines,
+            size,
             coords,
             hinting: hinting.ok(),
         })
@@ -70,6 +73,14 @@ impl<'a> Font<'a> {
         // `glifo` draws what comes before an error.
         let _ = color_glyph.paint(LocationRef::new(&self.coords), &mut parts);
         parts.are_sound
+    }
+
+    /// Whether a glyph brings its own colours, as a picture or as coloured shapes.
+    pub(crate) fn has_colors(&self, glyph: u32) -> bool {
+        let glyph = GlyphId::new(glyph);
+        let pictures = self.font.bitmap_strikes();
+        self.font.color_glyphs().get(glyph).is_some()
+            || pictures.glyph_for_size(self.size, glyph).is_some()
     }
 
     fn unhinted(&self) -> DrawSettings<'_> {

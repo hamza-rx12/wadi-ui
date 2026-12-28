@@ -61,7 +61,7 @@ pub struct TextStyle {
     pub size: f32,
     /// Weight of the font from 1 to 1000. 400 is normal and 700 is bold.
     pub weight: u16,
-    /// Colour of the letters. Emoji have their own colours.
+    /// Colour of the letters. Emoji have their own colours, but become as transparent.
     pub color: Color,
     /// Where lines go in a label that is wider than they are.
     pub align: TextAlign,

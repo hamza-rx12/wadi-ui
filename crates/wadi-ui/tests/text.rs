@@ -156,6 +156,41 @@ fn keeps_glyphs(windows: &mut [(Headless, ElementId)]) {
     assert!(asked[2..].iter().all(|asked| *asked < 50), "{asked:?}");
 }
 
+/// Letters and emoji of a text fade together.
+#[test]
+fn a_see_through_color_also_applies_to_emoji() {
+    let app = app_with_fonts();
+    let draw = |alpha| {
+        let mut ui = Headless::new(&app, Viewport::new(120, 30, 1.0).unwrap());
+        let tree = ui.tree_mut();
+        let white = BoxStyle {
+            background: Color::rgb(255, 255, 255),
+            ..BoxStyle::default()
+        };
+        tree.set_style(tree.root(), white).unwrap();
+        let style = TextStyle {
+            size: 20.0,
+            color: Color::rgba(200, 0, 0, alpha),
+            ..TextStyle::default()
+        };
+        tree.add_label(tree.root(), "ab😀■▤", style).unwrap();
+        ui.draw().unwrap();
+        ui.picture().pixels.to_vec()
+    };
+    let opaque = draw(255);
+    for alpha in [0, 1, 100, 200] {
+        for (at, (part, whole)) in draw(alpha).iter().zip(&opaque).enumerate() {
+            let share = f32::from(alpha) / 255.0;
+            let expected = 255.0 + (f32::from(*whole) - 255.0) * share;
+            let error = (f32::from(*part) - expected).abs();
+            assert!(
+                error <= 2.0,
+                "alpha {alpha}, byte {at}: {part}, not {expected}"
+            );
+        }
+    }
+}
+
 /// Files come from the system or the user, so they can be damaged in any way.
 #[test]
 fn damaged_fonts_do_no_harm() {

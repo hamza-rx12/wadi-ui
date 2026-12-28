@@ -85,6 +85,9 @@ frame 2.7 times slower if a page showed more than 1024, so what the last 4 frame
 too. The same happens with hinting for more than 16 fonts, sizes and weights in one frame.
 That limit is now 64.
 
+**A see-through colour fades emoji too.** They have their own colours, so they are drawn on a
+layer that fades as a whole. Letters do not need it and cost the same as before.
+
 **A label keeps its glyphs, not its layout.** The layout of `parley` takes about 4 KB for each
 label and is needed only while lines are broken. A new width therefore shapes a label again,
 but only if its lines can change.
