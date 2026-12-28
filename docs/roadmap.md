@@ -277,6 +277,10 @@ code that works out the edges, and so agree about every pixel.
 under the pointer, its states can change the layout again. After three rounds the frame is drawn as
 it is.
 
+**The focus never stays on something that cannot be seen.** Enter would then press a button that nobody
+sees. If its element is removed, disabled or gets an opacity of 0, the focus goes to the next one
+that can have it, or to the last one before.
+
 **An empty space takes no focus away.** Browsers do that, and people who click beside a field then lose
 their place. Here the focus only moves to something that can have it.
 
@@ -288,7 +292,8 @@ Latin, of the first layout that has one.
 which needs `unsafe`. Reading 70 KB once is as good.
 
 **The ring is drawn by the core,** over the neighbours of the element. As a part of each element it would
-need space there, or be cut off by the next one. An application can change its look, or turn
+need space there, or be cut off by the next one. In a clipped list there is often no room beside a
+row. There the ring moves inwards, so that it always has four sides. An application can change its look, or turn
 it off and use `States::ring`.
 
 ## Dependencies

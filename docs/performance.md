@@ -202,6 +202,8 @@ log, but not the way of the event to the process.
   so about 3 us each. None draws anything.
 - With a pointer and a keyboard the window takes 9.8 MiB PSS at rest, 0.6 MiB more than without. Most
   of that is the keymap. It has 0 context switches in 8 seconds, also with the pointer over a row.
+- Finding the element under the pointer happens at most once for each picture. It takes about 50 ns
+  for each element of the window: 10 us with 200 of them, and 0.22 ms with 4000.
 
 ## Counters
 
