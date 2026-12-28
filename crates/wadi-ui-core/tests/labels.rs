@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use random::Random;
 use wadi_ui_core::{
-    Align, BoxStyle, Color, Command, Counters, Direction, ElementId, FontError, FontFamily, Fonts,
-    Glyph, Insets, Justify, Length, MAX_DEPTH, MAX_FONT_SIZE, Runtime, TextAlign, TextShape,
+    Align, BoxStyle, Color, Counters, Direction, ElementId, FontError, FontFamily, Fonts, Glyph,
+    Insets, Justify, Length, MAX_DEPTH, MAX_FONT_SIZE, Runtime, Shape, TextAlign, TextShape,
     TextStyle, View, Viewport,
 };
 
@@ -45,10 +45,13 @@ fn view(width: u32, height: u32, scale: f64) -> View {
 /// The texts of the next frame.
 fn texts(view: &mut View, fonts: &mut Fonts) -> Vec<TextShape> {
     let frame = view.frame(Duration::ZERO, fonts).unwrap();
-    let texts = frame.commands.iter().filter_map(|command| match command {
-        Command::Text(shape) => Some(shape.clone()),
-        Command::Box(_) => None,
-    });
+    let texts = frame
+        .commands
+        .iter()
+        .filter_map(|command| match &command.shape {
+            Shape::Text(shape) => Some(shape.clone()),
+            _ => None,
+        });
     texts.collect()
 }
 
@@ -419,7 +422,8 @@ fn a_limited_label_makes_room_for_its_neighbours() {
     };
     tree.add(root, button).unwrap();
     let commands = view.frame(Duration::ZERO, &mut fonts).unwrap().commands;
-    let [Command::Text(text), Command::Box(button)] = commands else {
+    let shapes: Vec<_> = commands.iter().map(|command| &command.shape).collect();
+    let [Shape::Text(text), Shape::Box(button)] = shapes[..] else {
         panic!("{commands:?}");
     };
     assert_eq!((button.rect.left, button.rect.right), (150, 200));

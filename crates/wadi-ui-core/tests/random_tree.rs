@@ -10,14 +10,17 @@ mod allocations;
 mod fonts;
 #[path = "../../../tests/support/random.rs"]
 mod random;
+#[path = "../../../tests/support/styles.rs"]
+mod styles;
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use random::Random;
+use styles::{random_style, random_text};
 use wadi_ui_core::{
-    Align, BoxStyle, Color, Command, Direction, ElementId, Fonts, Insets, Justify, Length,
-    MAX_DEPTH, Runtime, TextAlign, TextStyle, TreeError, View, Viewport,
+    BoxStyle, Color, Command, ElementId, Fonts, Length, MAX_DEPTH, Runtime, TextStyle, TreeError,
+    View, Viewport,
 };
 
 const SCALES: [f64; 4] = [1.0, 1.25, 1.6, 2.0];
@@ -93,56 +96,6 @@ impl Model {
         let frame = view.frame(Duration::ZERO, fonts).unwrap();
         frame.commands.to_vec()
     }
-}
-
-fn random_style(random: &mut Random) -> BoxStyle {
-    let small = [0.0, 0.5, 1.0, 3.0, 7.0];
-    let lengths = [
-        Length::Auto,
-        Length::Px(5.0),
-        Length::Px(12.5),
-        Length::Px(33.3),
-    ];
-    BoxStyle {
-        width: random.pick(&lengths),
-        height: random.pick(&lengths),
-        grow: random.pick(&[0.0, 0.0, 1.0, 2.5]),
-        shrink: random.pick(&[1.0, 1.0, 0.0]),
-        direction: random.pick(&[Direction::Row, Direction::Column]),
-        align: random.pick(&[Align::Stretch, Align::Start, Align::Center, Align::End]),
-        justify: random.pick(&[
-            Justify::Start,
-            Justify::Center,
-            Justify::End,
-            Justify::SpaceBetween,
-        ]),
-        padding: Insets::symmetric(random.pick(&small), random.pick(&small)),
-        gap: random.pick(&small),
-        border: random.pick(&small),
-        border_color: Color::rgb(random.below(256) as u8, 0, 0),
-        radius: random.pick(&small),
-        background: Color::rgba(0, random.below(256) as u8, 0, random.pick(&[0, 128, 255])),
-    }
-}
-
-fn random_text(random: &mut Random) -> (&'static str, TextStyle) {
-    let texts = [
-        "",
-        "Notes",
-        "A longer note that has to wrap",
-        "two\nlines",
-        "قائمة التسوق الجديدة",
-        "Mixed مرحبا بالعالم 你好 😀",
-    ];
-    let style = TextStyle {
-        size: random.pick(&[9.0, 14.0, 21.5]),
-        weight: random.pick(&[400, 700]),
-        color: Color::rgb(random.below(256) as u8, 0, 0),
-        align: random.pick(&[TextAlign::Start, TextAlign::Center, TextAlign::End]),
-        max_lines: random.pick(&[None, None, Some(1), Some(2)]),
-        ..TextStyle::default()
-    };
-    (random.pick(&texts), style)
 }
 
 /// Changes a view many times and checks it all the way. Returns every handle that was removed.

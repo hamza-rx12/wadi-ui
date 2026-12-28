@@ -882,6 +882,7 @@ version = "0.1.0"
 dependencies = [
  "fontique",
  "parley",
+ "skrifa",
  "taffy",
 ]
 

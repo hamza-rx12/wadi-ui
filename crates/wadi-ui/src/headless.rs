@@ -109,8 +109,8 @@ impl Headless {
         self.now = self.now.saturating_add(by);
     }
 
-    /// Updates what depends on state, and draws if something visible changed. Returns whether
-    /// it did. A binding that fails does not stop it, see [`Tree::take_errors`].
+    /// Updates what depends on state, and draws what looks different. Returns whether there was
+    /// anything. A binding that fails does not stop it, see [`Tree::take_errors`].
     pub fn draw(&mut self) -> Result<bool, PaintError> {
         // Before the application is borrowed, because closures can use it too.
         self.view.tree_mut().update();
@@ -120,8 +120,11 @@ impl Headless {
         };
         let pixels = frame.width as usize * frame.height as usize;
         self.pixels.resize(pixels * 4, 0);
-        shared.painter.paint(&frame, &mut self.pixels)?;
-        self.painted_pixels += pixels as u64;
+        let before = shared.painter.painted_pixels();
+        shared
+            .painter
+            .paint(&frame, frame.changed, &mut self.pixels)?;
+        self.painted_pixels += shared.painter.painted_pixels() - before;
         (self.width, self.height) = (frame.width, frame.height);
         Ok(true)
     }

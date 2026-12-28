@@ -11,6 +11,12 @@ pub struct ElementId {
 }
 
 impl ElementId {
+    /// No element. A slot with this number never exists.
+    pub(crate) const NONE: Self = Self {
+        index: u32::MAX,
+        generation: u32::MAX,
+    };
+
     pub(crate) fn index(self) -> usize {
         self.index as usize
     }
@@ -49,6 +55,9 @@ impl<T> Arena<T> {
             Some(index) => index,
             None => {
                 let index = u32::try_from(self.slots.len()).ok()?;
+                if index == ElementId::NONE.index {
+                    return None;
+                }
                 self.slots.push(Slot {
                     generation: 0,
                     item: None,

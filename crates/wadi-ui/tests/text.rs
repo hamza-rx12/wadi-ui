@@ -12,9 +12,7 @@ mod random;
 use std::ops::Range;
 
 use random::Random;
-use wadi_ui::{
-    App, BoxStyle, Color, Direction, ElementId, Headless, MAX_FONT_SIZE, TextStyle, Viewport,
-};
+use wadi_ui::{App, BoxStyle, Color, Direction, Headless, MAX_FONT_SIZE, TextStyle, Viewport};
 
 fn app_with_fonts() -> App {
     let app = App::without_system_fonts();
@@ -113,7 +111,7 @@ fn a_page_with_very_many_glyphs_keeps_them() {
 }
 
 /// A window that shows 91 different glyphs in each of these sizes.
-fn window_with_sizes(app: &App, sizes: Range<u32>) -> (Headless, ElementId) {
+fn window_with_sizes(app: &App, sizes: Range<u32>) -> Headless {
     let mut ui = Headless::new(app, Viewport::new(1200, 600, 1.0).unwrap());
     let tree = ui.tree_mut();
     let column = BoxStyle {
@@ -121,7 +119,7 @@ fn window_with_sizes(app: &App, sizes: Range<u32>) -> (Headless, ElementId) {
         ..BoxStyle::default()
     };
     tree.set_style(tree.root(), column).unwrap();
-    let labels = sizes.map(|step| {
+    for step in sizes {
         let style = TextStyle {
             size: 10.0 + step as f32 / 10.0,
             ..TextStyle::default()
@@ -129,25 +127,27 @@ fn window_with_sizes(app: &App, sizes: Range<u32>) -> (Headless, ElementId) {
         let latin = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
         let chinese = "今天的笔记你好世界购物清单这是一段很长文字需要换行显示直骨";
         let text = format!("{latin}{chinese}");
-        tree.add_label(tree.root(), &text, style).unwrap()
-    });
-    let last = labels.last().unwrap();
-    (ui, last)
+        tree.add_label(tree.root(), &text, style).unwrap();
+    }
+    ui
 }
 
-/// Draws all windows a few times, with a new colour each time.
-fn keeps_glyphs(windows: &mut [(Headless, ElementId)]) {
+/// Draws all of every window a few times, with a new colour each time.
+fn keeps_glyphs(windows: &mut [Headless]) {
     let mut asked = Vec::new();
     for red in 0..6 {
         let before = allocations::allocations();
-        for (ui, label) in &mut *windows {
+        for ui in &mut *windows {
             let tree = ui.tree_mut();
-            let style = TextStyle {
-                color: Color::rgb(red, 0, 0),
-                ..tree.text_style(*label).unwrap().clone()
+            // It is behind every label.
+            let page = BoxStyle {
+                background: Color::rgb(red, 0, 0),
+                ..*tree.style(tree.root()).unwrap()
             };
-            tree.set_text_style(*label, style).unwrap();
+            tree.set_style(tree.root(), page).unwrap();
+            let before = ui.counters().painted_pixels;
             assert_eq!(ui.draw(), Ok(true));
+            assert_eq!(ui.counters().painted_pixels - before, 1200 * 600);
         }
         asked.push(allocations::allocations() - before);
     }

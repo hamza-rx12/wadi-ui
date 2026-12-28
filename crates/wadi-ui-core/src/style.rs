@@ -140,6 +140,13 @@ pub struct BoxStyle {
     pub radius: f32,
     /// Colour of the area inside the border.
     pub background: Color,
+    /// How much of the element and everything inside of it can be seen, from 0 to 1.
+    ///
+    /// They fade as one picture, so what is hidden behind a child stays hidden.
+    pub opacity: f32,
+    /// Hides what reaches over the inner edge of the border. The content then no longer keeps
+    /// the element from shrinking.
+    pub clip: bool,
 }
 
 impl Default for BoxStyle {
@@ -158,6 +165,8 @@ impl Default for BoxStyle {
             border_color: Color::TRANSPARENT,
             radius: 0.0,
             background: Color::TRANSPARENT,
+            opacity: 1.0,
+            clip: false,
         }
     }
 }
@@ -182,7 +191,12 @@ impl BoxStyle {
             ("border", self.border),
             ("radius", self.radius),
         ];
-        // The range excludes NaN too.
+        // The ranges exclude NaN too.
+        if !(0.0..=1.0).contains(&self.opacity) {
+            return Err(TreeError::InvalidStyle {
+                property: "opacity",
+            });
+        }
         match numbers
             .into_iter()
             .find(|(_, value)| !(0.0..=MAX_LENGTH).contains(value))
@@ -216,6 +230,16 @@ mod tests {
                 style.check(),
                 Err(TreeError::InvalidStyle { property: "width" })
             );
+        }
+        for bad in [f32::NAN, -0.1, 1.1] {
+            let style = BoxStyle {
+                opacity: bad,
+                ..BoxStyle::default()
+            };
+            let refused = TreeError::InvalidStyle {
+                property: "opacity",
+            };
+            assert_eq!(style.check(), Err(refused));
         }
         let largest = BoxStyle {
             width: Length::Px(MAX_LENGTH),

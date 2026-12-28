@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use allocations::{allocations, live_bytes};
 use wadi_ui_core::{
-    BoxStyle, Color, Direction, ElementId, Fonts, Insets, Length, Runtime, TextStyle, View,
+    Areas, BoxStyle, Color, Direction, ElementId, Fonts, Insets, Length, Runtime, TextStyle, View,
     Viewport,
 };
 use wadi_ui_render::Painter;
@@ -81,6 +81,7 @@ fn measure(count: usize) {
     let viewport = Viewport::new(900, 562, 1.6).unwrap();
     let (width, height) = viewport.physical_size();
     let mut buffer = vec![0; width as usize * height as usize * 4];
+    let whole = Areas::whole(width, height);
     println!("{count} labels in {width}x{height} pixels");
 
     let start = Instant::now();
@@ -126,6 +127,7 @@ fn measure(count: usize) {
     let before = live_bytes();
     let changed = labels[labels.len() / 2];
     let (mut change, mut paint) = (Vec::new(), Vec::new());
+    let mut paint_change = Vec::new();
     let mut paint_allocations = 0;
     for run in 0..RUNS {
         let start = Instant::now();
@@ -134,9 +136,12 @@ fn measure(count: usize) {
         change.push(start.elapsed());
         let asked = allocations();
         let start = Instant::now();
-        painter.paint(&frame, &mut buffer).unwrap();
+        painter.paint(&frame, &whole, &mut buffer).unwrap();
         paint.push(start.elapsed());
         paint_allocations = allocations() - asked;
+        let start = Instant::now();
+        painter.paint(&frame, frame.changed, &mut buffer).unwrap();
+        paint_change.push(start.elapsed());
     }
     let first = paint[0].as_secs_f64() * 1e6;
     println!("  {:<30} {first:>8.1} us", "paint all for the first time");
@@ -155,6 +160,7 @@ fn measure(count: usize) {
     }
     show("one text, row wraps", wrapped);
     show("paint everything", paint);
+    show("paint what changed", paint_change);
     println!("  allocations to paint once      {paint_allocations:>8}");
     let each = tree_bytes / labels.len() as i64;
     println!("  tree, bytes for each label     {each:>8}");

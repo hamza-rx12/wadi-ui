@@ -3,8 +3,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::areas::Areas;
 use crate::arena::{Arena, ElementId};
-use crate::command::{BoxShape, Command, PixelRect, TextShape};
+use crate::command::{BoxShape, ClipShape, Command, PixelRect, Shape, TextShape};
 use crate::fonts::Fonts;
 use crate::layout;
 use crate::pixels::{self, Span, Viewport};
@@ -40,8 +41,12 @@ pub struct Frame<'a> {
     pub height: u32,
     /// The time that was given to [`View::frame`].
     pub time: Duration,
-    /// What to draw, from back to front, over transparent pixels.
+    /// The whole picture, from back to front, over transparent pixels.
     pub commands: &'a [Command],
+    /// What looks different from the frame before. Only commands whose bounds touch it are
+    /// needed to bring a picture of that frame up to date. The first frame, and one of another
+    /// size, changes everything.
+    pub changed: &'a Areas,
 }
 
 /// A tree of elements, shown at one size and scale.
@@ -55,6 +60,7 @@ pub struct View {
     /// The commands of the last frame, and its size. The memory is used in turns.
     last_commands: Vec<Command>,
     last_size: Option<(u32, u32)>,
+    changed: Areas,
     counters: Counters,
 }
 
@@ -68,6 +74,7 @@ impl View {
             commands: Vec::new(),
             last_commands: Vec::new(),
             last_size: None,
+            changed: Areas::new(),
             counters: Counters::default(),
         }
     }
@@ -116,10 +123,27 @@ impl View {
     pub fn frame(&mut self, now: Duration, fonts: &mut Fonts) -> Option<Frame<'_>> {
         self.tree.update();
         self.tree.show_in(&self.identity, fonts);
-        if !std::mem::take(&mut self.tree.changed) {
+        let size = self.viewport.physical_size();
+        self.changed.clear();
+        if std::mem::take(&mut self.tree.changed) {
+            self.collect(size, fonts);
+        }
+        // Something changed, but it may be outside of the picture or invisible.
+        if self.changed.is_empty() {
             return None;
         }
-        let size = self.viewport.physical_size();
+        self.counters.frames += 1;
+        Some(Frame {
+            width: size.0,
+            height: size.1,
+            time: now,
+            commands: &self.commands,
+            changed: &self.changed,
+        })
+    }
+
+    /// Makes the commands, and finds out where they differ from the last ones.
+    fn collect(&mut self, size: (u32, u32), fonts: &mut Fonts) {
         let scale = self.viewport.scale();
         let shaped = fonts.shaped;
         let work = layout::run(&mut self.tree, fonts, size, scale);
@@ -128,81 +152,254 @@ impl View {
         self.counters.shaped += fonts.shaped - shaped;
         std::mem::swap(&mut self.commands, &mut self.last_commands);
         self.commands.clear();
+        if self.last_size != Some(size) {
+            self.last_size = Some(size);
+            self.last_commands.clear();
+            self.changed = Areas::whole(size.0, size.1);
+        }
+        let root = self.tree.root();
         let mut collector = Collector {
-            elements: &self.tree.elements,
+            elements: &mut self.tree.elements,
             scale,
-            size,
             commands: &mut self.commands,
+            changes: Changes {
+                last: &self.last_commands,
+                next: 0,
+                areas: &mut self.changed,
+            },
         };
         let (x, y) = (Span::root(size.0), Span::root(size.1));
-        collector.visit(self.tree.root(), x, y);
-        // Something changed, but it may be outside of the picture or invisible.
-        if self.last_size == Some(size) && self.commands == self.last_commands {
-            return None;
-        }
-        self.last_size = Some(size);
-        self.counters.frames += 1;
-        Some(Frame {
-            width: size.0,
-            height: size.1,
-            time: now,
-            commands: &self.commands,
-        })
+        let picture = PixelRect::sized(size.0, size.1);
+        collector.visit(root, x, y, picture);
+        collector.changes.skip_to(self.last_commands.len());
     }
 }
 
 struct Collector<'a> {
-    elements: &'a Arena<Element>,
+    elements: &'a mut Arena<Element>,
     scale: f64,
-    size: (u32, u32),
     commands: &'a mut Vec<Command>,
+    changes: Changes<'a>,
+}
+
+/// Compares new commands with those of the last picture, one after the other.
+///
+/// A new command stays if it equals one of the old ones, and if no command after that one stayed
+/// already. So those that stay are in the same order in both pictures. The bounds of all others,
+/// old and new, are where the pictures can differ. An element whose place in the order goes
+/// far back can take the ones between along, which draws more than needed but never less.
+struct Changes<'a> {
+    last: &'a [Command],
+    /// The first old command that is not settled yet.
+    next: usize,
+    areas: &'a mut Areas,
+}
+
+/// The start of a group of commands.
+struct Start {
+    /// Its place in the new list.
+    at: usize,
+    /// The place of the end of the same group in the old list, if the group itself is the same.
+    old_end: Option<usize>,
+}
+
+impl Changes<'_> {
+    /// Settles the old commands before a place in the list. They are gone.
+    fn skip_to(&mut self, end: usize) {
+        for gone in self.last.get(self.next..end).unwrap_or_default() {
+            self.areas.add(gone.bounds);
+        }
+        self.next = self.next.max(end);
+    }
+
+    /// Finds an equal command among the old ones of an element, which began around `hint`.
+    fn keep(&mut self, new: &Command, hint: usize) -> Option<&Command> {
+        let is_group = matches!(new.shape, Shape::Fade(_) | Shape::Clip(_));
+        let is_same = |at: &usize| {
+            let old = &self.last[*at];
+            // What is inside of a group is compared on its own.
+            (is_group || old.bounds == new.bounds) && old.shape == new.shape
+        };
+        let is_ours = |at: &usize| {
+            self.last
+                .get(*at)
+                .is_some_and(|old| old.element == new.element)
+        };
+        // Most of the time nothing changed since the last one that stayed.
+        let expected = Some(self.next).filter(|at| is_ours(at) && is_same(at));
+        let at = expected.or_else(|| {
+            let old = (hint.max(self.next)..).take_while(is_ours);
+            old.into_iter().find(is_same)
+        })?;
+        self.skip_to(at);
+        self.next = at + 1;
+        self.last.get(at)
+    }
 }
 
 impl Collector<'_> {
-    /// Adds an element and everything inside of it. The tree limits how deep this goes.
-    fn visit(&mut self, id: ElementId, x: Span, y: Span) {
-        let element = self.elements.at(id.index());
-        let style = &element.style;
+    /// Adds an element and everything inside of it, as far as it shows in `visible`. Returns
+    /// what they cover. The tree limits how deep this goes.
+    fn visit(&mut self, id: ElementId, x: Span, y: Span, visible: PixelRect) -> PixelRect {
+        let next = self.commands.len();
+        let element = self.elements.at_mut(id.index());
+        let hint = std::mem::replace(&mut element.drawn, next as u32) as usize;
+        let style = element.style;
+        if style.opacity == 0.0 {
+            return PixelRect::EMPTY;
+        }
+        let fade = (style.opacity < 1.0).then(|| self.start(id, hint, Shape::Fade(style.opacity)));
         let border = pixels::border(style.border, self.scale);
-        let ((left, right), (top, bottom)) = (x.pixels(), y.pixels());
+        let radius = pixels::scaled(style.radius, self.scale);
         let shape = BoxShape {
-            rect: PixelRect {
-                left,
-                top,
-                right,
-                bottom,
-            },
-            radius: pixels::scaled(style.radius, self.scale),
+            rect: rect(x, y),
+            radius,
             background: style.background,
             border,
             border_color: style.border_color,
         };
-        if shape.is_visible(self.size) {
-            self.commands.push(Command::Box(shape));
+        let mut covered = PixelRect::EMPTY;
+        if shape.is_visible() {
+            covered = self.push(id, hint, Shape::Box(shape), shape.rect.intersect(visible));
         }
+        let (inner_x, inner_y) = (x.inside(border), y.inside(border));
+        let mut visible = visible;
+        let mut clip = None;
+        if style.clip {
+            let shape = ClipShape {
+                rect: rect(inner_x, inner_y),
+                radius: (radius - border as f32).max(0.0),
+            };
+            visible = visible.intersect(shape.rect);
+            clip = Some(self.start(id, hint, Shape::Clip(shape)));
+        }
+        let mut content = PixelRect::EMPTY;
+        if !visible.is_empty() {
+            content = self.visit_content(id, hint, (x, y), (inner_x, inner_y), visible);
+        }
+        if let Some(clip) = clip {
+            self.end(id, clip, Shape::ClipEnd, content);
+        }
+        covered = covered.union(content);
+        if let Some(fade) = fade {
+            self.end(id, fade, Shape::FadeEnd, covered);
+        }
+        covered
+    }
+
+    /// Adds the text and the children of an element.
+    fn visit_content(
+        &mut self,
+        id: ElementId,
+        hint: usize,
+        (x, y): (Span, Span),
+        (inner_x, inner_y): (Span, Span),
+        visible: PixelRect,
+    ) -> PixelRect {
+        let mut covered = PixelRect::EMPTY;
+        let element = self.elements.at(id.index());
         if let Some(label) = &element.label
             && let Some((glyphs, shift)) = label.glyphs()
+            && !glyphs.runs.is_empty()
+            && label.style.color.a > 0
         {
             let padding = |side| pixels::scaled(side, self.scale);
             let text = TextShape {
-                left: x.inside(border).text(padding(style.padding.left) + shift),
-                top: y.inside(border).text(padding(style.padding.top)),
+                left: inner_x.text(padding(element.style.padding.left) + shift),
+                top: inner_y.text(padding(element.style.padding.top)),
                 color: label.style.color,
                 glyphs: Arc::clone(glyphs),
             };
-            if text.is_visible(self.size) {
-                self.commands.push(Command::Text(text));
-            }
+            let bounds = text.bounds().intersect(visible);
+            covered = self.push(id, hint, Shape::Text(text), bounds);
         }
-        let (inner_x, inner_y) = (x.inside(border), y.inside(border));
         let (mut before_x, mut before_y) = (None, None);
-        for child in &element.children {
+        let mut index = 0;
+        while let Some(child) = self.elements.at(id.index()).children.get(index).copied() {
             let place = self.elements.at(child.index()).place;
             let child_x = inner_x.child(x, before_x, place.x, place.width);
             let child_y = inner_y.child(y, before_y, place.y, place.height);
             (before_x, before_y) = (Some(child_x), Some(child_y));
-            self.visit(*child, child_x, child_y);
+            covered = covered.union(self.visit(child, child_x, child_y, visible));
+            index += 1;
         }
+        covered
+    }
+
+    /// Adds a command, unless no pixel of it can be seen.
+    fn push(
+        &mut self,
+        element: ElementId,
+        hint: usize,
+        shape: Shape,
+        bounds: PixelRect,
+    ) -> PixelRect {
+        if bounds.is_empty() {
+            return PixelRect::EMPTY;
+        }
+        let command = Command {
+            shape,
+            bounds,
+            element,
+            end: 0,
+        };
+        if self.changes.keep(&command, hint).is_none() {
+            self.changes.areas.add(bounds);
+        }
+        self.commands.push(command);
+        bounds
+    }
+
+    fn start(&mut self, element: ElementId, hint: usize, shape: Shape) -> Start {
+        let command = Command {
+            shape,
+            bounds: PixelRect::EMPTY,
+            element,
+            end: 0,
+        };
+        let old_end = self.changes.keep(&command, hint).map(|old| old.end);
+        self.commands.push(command);
+        Start {
+            at: self.commands.len() - 1,
+            old_end,
+        }
+    }
+
+    /// Ends a group whose content covers `bounds`.
+    fn end(&mut self, element: ElementId, start: Start, shape: Shape, bounds: PixelRect) {
+        let end = self.commands.len();
+        if end == start.at + 1 {
+            // There is nothing inside.
+            self.commands.pop();
+            return;
+        }
+        match start.old_end {
+            Some(old) => {
+                self.changes.skip_to(old);
+                // This can go back. What came into the group from behind it then counts as gone,
+                // so its place is drawn again.
+                self.changes.next = old + 1;
+            }
+            None => self.changes.areas.add(bounds),
+        }
+        let first = &mut self.commands[start.at];
+        (first.bounds, first.end) = (bounds, end);
+        self.commands.push(Command {
+            shape,
+            bounds,
+            element,
+            end: 0,
+        });
+    }
+}
+
+fn rect(x: Span, y: Span) -> PixelRect {
+    let ((left, right), (top, bottom)) = (x.pixels(), y.pixels());
+    PixelRect {
+        left,
+        top,
+        right,
+        bottom,
     }
 }
 
@@ -223,9 +420,9 @@ mod tests {
     fn rects(view: &mut View) -> Vec<(i32, i32, i32, i32)> {
         let mut fonts = Fonts::without_system();
         let commands = view.frame(Duration::ZERO, &mut fonts).unwrap().commands;
-        let rects = commands.iter().filter_map(|command| match command {
-            Command::Box(shape) => Some(shape.rect),
-            Command::Text(_) => None,
+        let rects = commands.iter().filter_map(|command| match command.shape {
+            Shape::Box(shape) => Some(shape.rect),
+            _ => None,
         });
         rects.map(|r| (r.left, r.top, r.right, r.bottom)).collect()
     }

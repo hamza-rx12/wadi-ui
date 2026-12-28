@@ -88,6 +88,8 @@ table! {
         BorderColor, border_color: Color, Paint;
         Radius, radius: f32, Paint;
         Background, background: Color, Paint;
+        Opacity, opacity: f32, Paint;
+        Clip, clip: bool, Size;
     }
     TextStyle, Text {
         FontFamily, family: FontFamily, Text;

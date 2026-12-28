@@ -1,0 +1,363 @@
+//! Drawing only what changed has to give the same pixels as drawing everything.
+//!
+//! A failure prints the seed. `WADI_UI_SEEDS=500 cargo test --release --test partial` runs more.
+
+#![allow(missing_docs)]
+
+#[path = "../../../tests/support/fonts.rs"]
+mod fonts;
+#[path = "../../../tests/support/random.rs"]
+mod random;
+#[path = "../../../tests/support/styles.rs"]
+mod styles;
+
+use std::time::Duration;
+
+use random::Random;
+use styles::{random_style, random_text};
+use wadi_ui_core::{
+    Areas, BoxShape, BoxStyle, ClipShape, Color, Command, ElementId, Fonts, Frame, MAX_DEPTH,
+    PixelRect, Runtime, Shape, TextStyle, Tree, TreeError, View, Viewport,
+};
+use wadi_ui_render::Painter;
+
+const SCALES: [f64; 3] = [1.0, 1.25, 1.6];
+const STEPS: usize = 150;
+
+fn test_fonts() -> Fonts {
+    let mut fonts = Fonts::without_system();
+    for file in fonts::FONTS {
+        fonts.add(file.to_vec()).unwrap();
+    }
+    fonts
+}
+
+/// A picture that is kept from frame to frame, and what it lacks.
+struct Buffer {
+    pixels: Vec<u8>,
+    lacks: Areas,
+}
+
+fn seeds() -> u64 {
+    let seeds = std::env::var("WADI_UI_SEEDS").ok();
+    seeds.map_or(36, |seeds| seeds.parse().expect("a number of seeds"))
+}
+
+/// Runs a test with all seeds, on all processors.
+fn each_seed<T: Send>(test: impl Fn(u64) -> T + Sync) -> Vec<T> {
+    let threads = std::thread::available_parallelism().map_or(4, usize::from) as u64;
+    std::thread::scope(|scope| {
+        let start = |thread| {
+            let seeds = (thread..seeds()).step_by(threads as usize);
+            let test = &test;
+            scope.spawn(move || seeds.map(test).collect::<Vec<_>>())
+        };
+        let running: Vec<_> = (0..threads).map(start).collect();
+        let done = running
+            .into_iter()
+            .flat_map(|thread| thread.join().unwrap());
+        done.collect()
+    })
+}
+
+/// The first place at which two pictures differ.
+fn difference(is: &[u8], should: &[u8], width: u32) -> Option<String> {
+    let at = (0..should.len()).find(|at| is[*at] != should[*at])?;
+    let (x, y) = (at / 4 % width as usize, at / 4 / width as usize);
+    let (is, should) = (is[at], should[at]);
+    Some(format!("byte {at} at {x}, {y} is {is}, not {should}"))
+}
+
+#[test]
+fn a_partial_picture_equals_a_full_one() {
+    let results = each_seed(|seed| {
+        // Every combination of scale, number of buffers and background.
+        let [scale, buffers] = [seed, seed / 3].map(|part| part as usize % 3);
+        compare(seed, SCALES[scale], 1 + buffers, seed / 9 % 2 == 0)
+    });
+    // Some seeds hide everything early, so only all of them together say something.
+    let sum = |part: fn(&(usize, u64, u64)) -> u64| results.iter().map(part).sum::<u64>();
+    let frames = sum(|result| result.0 as u64);
+    let steps = (results.len() * STEPS) as u64;
+    assert!(frames > steps / 2, "{frames} frames in {steps} steps");
+    let (drawn, all) = (sum(|result| result.1), sum(|result| result.2));
+    assert!(drawn < all * 3 / 4, "{drawn} of {all} pixels");
+}
+
+/// Returns the number of frames, and the pixels drawn for the partial and the full pictures.
+fn compare(seed: u64, scale: f64, buffers: usize, is_opaque: bool) -> (usize, u64, u64) {
+    let context = format!("seed {seed}: scale {scale}, {buffers} buffers, opaque {is_opaque}");
+    let mut random = Random(seed);
+    let mut fonts = test_fonts();
+    let mut view = View::new(Viewport::new(180, 130, scale).unwrap(), &Runtime::new());
+    let root = view.tree().root();
+    let mut alive = vec![root];
+    let (mut painter, mut reference) = (Painter::new(), Painter::new());
+    let (mut kept, mut full) = (Vec::<Buffer>::new(), Vec::new());
+    let (mut frames, mut size) = (0, (0, 0));
+    for step in 0..STEPS {
+        for _ in 0..random.pick(&[1, 1, 1, 4]) {
+            change(view.tree_mut(), &mut alive, &mut random);
+        }
+        if is_opaque {
+            let style = BoxStyle {
+                background: Color::rgb(random.pick(&[250, 250, 250, 240]), 240, 230),
+                opacity: 1.0,
+                border: 0.0,
+                ..*view.tree().style(root).unwrap()
+            };
+            view.tree_mut().set_style(root, style).unwrap();
+        }
+        if random.below(60) == 0 {
+            let width = random.pick(&[180, 181, 150]);
+            view.set_viewport(Viewport::new(width, 130, scale).unwrap());
+        }
+        let now = Duration::from_millis(100 * step as u64);
+        let Some(frame) = view.frame(now, &mut fonts) else {
+            continue;
+        };
+        frames += 1;
+        let whole = Areas::whole(frame.width, frame.height);
+        let length = frame.width as usize * frame.height as usize * 4;
+        if size != (frame.width, frame.height) {
+            size = (frame.width, frame.height);
+            // New buffers hold anything. Every pixel of them has to be drawn once.
+            let new = || Buffer {
+                pixels: vec![0x5a; length],
+                lacks: whole.clone(),
+            };
+            kept = std::iter::repeat_with(new).take(buffers).collect();
+            full = vec![0; length];
+        }
+        for buffer in &mut kept {
+            buffer.lacks.add_all(frame.changed);
+        }
+        let buffer = &mut kept[frames % buffers];
+        painter
+            .paint(&frame, &buffer.lacks, &mut buffer.pixels)
+            .unwrap();
+        buffer.lacks.clear();
+        reference.paint(&frame, &whole, &mut full).unwrap();
+        if let Some(difference) = difference(&buffer.pixels, &full, size.0) {
+            panic!("{context}, step {step}: {difference}");
+        }
+    }
+    let (drawn, all) = (painter.painted_pixels(), reference.painted_pixels());
+    (frames, drawn, all)
+}
+
+/// This finds what depends on the place of an area much sooner than the test above.
+#[test]
+fn any_area_can_be_drawn_alone() {
+    each_seed(|seed| {
+        let mut random = Random(seed);
+        let mut fonts = test_fonts();
+        let scale = random.pick(&SCALES);
+        let mut view = View::new(Viewport::new(180, 130, scale).unwrap(), &Runtime::new());
+        let mut alive = vec![view.tree().root()];
+        for _ in 0..80 {
+            change(view.tree_mut(), &mut alive, &mut random);
+        }
+        let Some(frame) = view.frame(Duration::ZERO, &mut fonts) else {
+            return;
+        };
+        let (width, height) = (frame.width as usize, frame.height as usize);
+        let mut painter = Painter::new();
+        let mut full = vec![0; width * height * 4];
+        let whole = Areas::whole(frame.width, frame.height);
+        painter.paint(&frame, &whole, &mut full).unwrap();
+        for _ in 0..200 {
+            let (left, top) = (random.below(width), random.below(height));
+            let right = left + 1 + random.below((width - left).min(40));
+            let bottom = top + 1 + random.below((height - top).min(20));
+            let mut pixels = full.clone();
+            for row in top..bottom {
+                pixels[(row * width + left) * 4..(row * width + right) * 4].fill(0x5a);
+            }
+            let area = PixelRect {
+                left: left as i32,
+                top: top as i32,
+                right: right as i32,
+                bottom: bottom as i32,
+            };
+            let mut areas = Areas::new();
+            areas.add(area);
+            painter.paint(&frame, &areas, &mut pixels).unwrap();
+            if let Some(difference) = difference(&pixels, &full, frame.width) {
+                panic!("seed {seed}, scale {scale}, {area:?}: {difference}");
+            }
+        }
+    });
+}
+
+/// The painter sums up the colours of such a glyph from the first pixel that it draws.
+#[test]
+fn a_glyph_with_colours_can_be_drawn_from_its_middle() {
+    let mut fonts = test_fonts();
+    let mut painter = Painter::new();
+    for (scale, size) in SCALES
+        .iter()
+        .flat_map(|scale| [9.0, 14.0, 21.5, 30.0].map(|size| (*scale, size)))
+    {
+        let mut view = View::new(Viewport::new(260, 40, scale).unwrap(), &Runtime::new());
+        let root = view.tree().root();
+        let style = TextStyle {
+            size,
+            ..TextStyle::default()
+        };
+        view.tree_mut().add_label(root, "😀■□▢▣▤", style).unwrap();
+        let frame = view.frame(Duration::ZERO, &mut fonts).unwrap();
+        let whole = Areas::whole(frame.width, frame.height);
+        let mut full = vec![0; frame.width as usize * frame.height as usize * 4];
+        painter.paint(&frame, &whole, &mut full).unwrap();
+        assert!(full.iter().any(|byte| *byte > 0));
+        for left in 0..frame.width as i32 {
+            let mut areas = Areas::new();
+            areas.add(PixelRect {
+                left,
+                top: 0,
+                right: frame.width as i32,
+                bottom: frame.height as i32,
+            });
+            let mut pixels = full.clone();
+            painter.paint(&frame, &areas, &mut pixels).unwrap();
+            if let Some(difference) = difference(&pixels, &full, frame.width) {
+                panic!("scale {scale}, size {size}, from {left}: {difference}");
+            }
+        }
+    }
+}
+
+/// `vello_cpu` panics when a round clip and something in it go on far behind the picture.
+#[test]
+fn clips_can_reach_over_the_picture() {
+    let rect = |left, top, right, bottom| PixelRect {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    let (outer, inner) = (rect(0, 2, 38, 26), rect(18, 24, 34, 26));
+    let picture = rect(0, 0, 22, 30);
+    let clip = |rect, radius| Shape::Clip(ClipShape { rect, radius });
+    let red = Shape::Box(BoxShape {
+        rect: inner,
+        radius: 0.0,
+        background: Color::rgb(255, 0, 0),
+        border: 0,
+        border_color: Color::TRANSPARENT,
+    });
+    let [outer_seen, inner_seen] = [outer, inner].map(|rect| rect.intersect(picture));
+    let commands = [
+        Command::new(clip(outer, 10.0), outer_seen),
+        Command::new(clip(inner, 0.0), inner_seen),
+        Command::new(red, inner_seen),
+        Command::new(Shape::ClipEnd, inner_seen),
+        Command::new(Shape::ClipEnd, outer_seen),
+    ];
+    let changed = Areas::whole(22, 30);
+    let frame = Frame {
+        width: 22,
+        height: 30,
+        time: Duration::ZERO,
+        commands: &commands,
+        changed: &changed,
+    };
+    let mut pixels = vec![0; 22 * 30 * 4];
+    Painter::new().paint(&frame, &changed, &mut pixels).unwrap();
+    let at = |x: usize, y: usize| pixels[(y * 22 + x) * 4..][..4].to_vec();
+    assert_eq!(at(20, 25), [255, 0, 0, 255]);
+    assert_eq!([at(17, 25), at(20, 23), at(20, 26)], [[0; 4]; 3]);
+}
+
+/// Ink outside of its bounds would stay behind when the text changes.
+#[test]
+fn damaged_fonts_draw_nothing_outside_of_the_bounds() {
+    each_seed(|seed| {
+        let mut random = Random(seed);
+        for _ in 0..30 {
+            let mut font = random.pick(&fonts::FONTS).to_vec();
+            for _ in 0..1 + random.below(12) {
+                // The tables at the start decide most.
+                let end = random.pick(&[3000, font.len()]).min(font.len());
+                font[random.below(end)] = random.below(256) as u8;
+            }
+            let mut fonts = Fonts::without_system();
+            if fonts.add(font).is_err() {
+                continue;
+            }
+            let mut view = View::new(Viewport::new(300, 60, 1.25).unwrap(), &Runtime::new());
+            let root = view.tree().root();
+            let (text, style) = random_text(&mut random);
+            view.tree_mut().add_label(root, text, style).unwrap();
+            let Some(frame) = view.frame(Duration::ZERO, &mut fonts) else {
+                continue;
+            };
+            let mut pixels = vec![0; frame.width as usize * frame.height as usize * 4];
+            let whole = Areas::whole(frame.width, frame.height);
+            Painter::new().paint(&frame, &whole, &mut pixels).unwrap();
+            for (at, pixel) in pixels.chunks_exact(4).enumerate() {
+                let (x, y) = (at as u32 % frame.width, at as u32 / frame.width);
+                let (x, y) = (x as i32, y as i32);
+                let is_inside = frame.commands.iter().any(|command| {
+                    let bounds = command.bounds;
+                    (bounds.left..bounds.right).contains(&x)
+                        && (bounds.top..bounds.bottom).contains(&y)
+                });
+                assert!(is_inside || pixel[3] == 0, "seed {seed}: ink at {x}, {y}");
+            }
+        }
+    });
+}
+
+/// One change of any kind.
+fn change(tree: &mut Tree, alive: &mut Vec<ElementId>, random: &mut Random) {
+    let root = tree.root();
+    let (element, other) = (random.pick(alive), random.pick(alive));
+    match random.below(if alive.len() < 40 { 10 } else { 13 }) {
+        0..=2 => {
+            let result = if random.below(2) == 0 {
+                let (text, style) = random_text(random);
+                tree.add_label(element, text, style)
+            } else {
+                tree.add(element, random_style(random))
+            };
+            match result {
+                Ok(new) => alive.push(new),
+                Err(TreeError::InsideLabel) => {}
+                Err(error) => panic!("{error}"),
+            }
+        }
+        3 | 4 => {
+            let len = tree.children(other).unwrap().len();
+            // Refused for the root, inside of itself or a label, and after the end.
+            let _ = tree.move_to(element, other, random.below(len + 1));
+        }
+        5..=7 if tree.text(element).is_ok() => {
+            let (text, style) = random_text(random);
+            tree.set_text(element, text).unwrap();
+            if random.below(2) == 0 {
+                tree.set_text_style(element, style).unwrap();
+            }
+        }
+        5..=7 => {
+            // Only the look, so that everything keeps its place.
+            let new = random_style(random);
+            let style = BoxStyle {
+                background: new.background,
+                border_color: new.border_color,
+                radius: new.radius,
+                opacity: new.opacity,
+                ..*tree.style(element).unwrap()
+            };
+            tree.set_style(element, style).unwrap();
+        }
+        8 | 9 => tree.set_style(element, random_style(random)).unwrap(),
+        _ if element == root => {}
+        _ => {
+            tree.remove(element).unwrap();
+            alive.retain(|id| tree.contains(*id));
+        }
+    }
+    assert!(alive.len() < MAX_DEPTH, "no element can be too deep");
+}

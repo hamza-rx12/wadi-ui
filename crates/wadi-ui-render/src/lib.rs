@@ -10,17 +10,22 @@ mod damage;
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 use std::sync::Arc;
 
 use damage::Font;
 use glifo::FontEmbolden;
 use vello_cpu::color::{AlphaColor, Srgb};
-use vello_cpu::kurbo::{BezPath, Diagonal2, Rect, RoundedRect, Shape};
+use vello_cpu::kurbo::{BezPath, Diagonal2, Rect, RoundedRect, Shape as _};
 use vello_cpu::peniko::{Blob, Fill, FontData};
 use vello_cpu::{
-    Glyph, HintCacheConfig, PixmapMut, RenderContext, RenderSettings, ResetOptions, Resources,
+    Glyph, HintCacheConfig, PixmapMut, RasterizerSettings, RenderContext, RenderSettings,
+    ResetOptions, Resources, TargetInit,
 };
-use wadi_ui_core::{BoxShape, Color, Command, Frame, GlyphRun, MAX_PIXELS, PixelRect, TextShape};
+use wadi_ui_core::{
+    Areas, BoxShape, ClipShape, Color, Command, Frame, GlyphRun, MAX_PIXELS, PixelRect, Shape,
+    TextShape,
+};
 
 /// Curves may be this far from their exact shape, in pixels. `vello_cpu` then draws them with
 /// straight lines that may be 0.25 pixels off. A value of 0.001 here took 12 to 37% longer and
@@ -44,6 +49,27 @@ const RECENT_FRAMES: u64 = 4;
 /// How much bolder letters become if their font has no bold ones, on each side and as a part
 /// of the font size.
 const EMBOLDEN: f64 = 1.0 / 48.0;
+
+/// `vello_cpu` works on tiles of this many pixels on each side.
+const TILE: i32 = 4;
+
+/// Extends an area to the left over texts with emoji.
+///
+/// Glyphs with colours are pictures or gradients. `vello_cpu` adds up the place in them from the
+/// first pixel that it draws, and the sum is rounded. So it has to begin at the same pixel always.
+fn cover_colors(frame: &Frame<'_>, mut area: PixelRect) -> PixelRect {
+    while let Some(left) = frame
+        .commands
+        .iter()
+        .filter(|c| matches!(&c.shape, Shape::Text(text) if text.glyphs.has_colors))
+        .filter(|c| !c.bounds.intersect(area).is_empty())
+        .map(|c| c.bounds.left.max(0) / TILE * TILE)
+        .find(|left| *left < area.left)
+    {
+        area.left = left;
+    }
+    area
+}
 
 /// Why a frame could not be painted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +110,8 @@ pub struct Painter {
     /// Counts the frames.
     frame: u64,
     path: BezPath,
+    /// Pixels that are drawn over for a moment.
+    kept: Vec<u8>,
     painted_pixels: u64,
 }
 
@@ -124,6 +152,7 @@ impl Painter {
             glyphs: HashMap::new(),
             frame: 0,
             path: BezPath::new(),
+            kept: Vec::new(),
             painted_pixels: 0,
         }
     }
@@ -133,42 +162,162 @@ impl Painter {
         self.painted_pixels
     }
 
-    /// Replaces the content of a buffer by the frame.
+    /// Replaces the content of some areas of a buffer by the frame.
     ///
     /// The buffer holds rows without padding, from top to bottom. Each pixel is red, green,
     /// blue and alpha, with alpha multiplied into the others.
-    pub fn paint(&mut self, frame: &Frame<'_>, buffer: &mut [u8]) -> Result<(), PaintError> {
-        let side = |side: u32| match u16::try_from(side) {
-            Ok(pixels) if (1..=MAX_PIXELS).contains(&side) => Ok(pixels),
-            _ => Err(PaintError::FrameSize),
-        };
-        let (width, height) = (side(frame.width)?, side(frame.height)?);
-        let pixels = usize::from(width) * usize::from(height);
+    ///
+    /// The areas are everything that changed since this buffer was drawn last, see [`Areas`].
+    /// The result is the same as if all of it was drawn. Areas outside of the frame are ignored.
+    /// An area that touches a text with emoji is extended to the left side of that text.
+    pub fn paint(
+        &mut self,
+        frame: &Frame<'_>,
+        areas: &Areas,
+        buffer: &mut [u8],
+    ) -> Result<(), PaintError> {
+        let sides = 1..=MAX_PIXELS;
+        if !sides.contains(&frame.width) || !sides.contains(&frame.height) {
+            return Err(PaintError::FrameSize);
+        }
+        let needed = frame.width as usize * frame.height as usize * 4;
         let given = buffer.len();
-        let target = PixmapMut::new(width, height, buffer).ok_or(PaintError::BufferSize {
-            needed: pixels * 4,
-            given,
-        })?;
-        self.context.reset_with(ResetOptions {
-            size: Some((width, height)),
-            shrink: false,
-        });
+        if given != needed {
+            return Err(PaintError::BufferSize { needed, given });
+        }
         self.frame += 1;
-        for command in frame.commands {
-            match command {
-                Command::Box(shape) => self.draw_box(shape),
-                Command::Text(shape) => self.draw_text(shape),
+        let picture = PixelRect {
+            left: 0,
+            top: 0,
+            right: frame.width as i32,
+            bottom: frame.height as i32,
+        };
+        for area in areas.as_slice() {
+            let area = area.intersect(picture);
+            if !area.is_empty() {
+                let area = cover_colors(frame, area);
+                self.paint_area(frame, area, buffer);
+                self.painted_pixels += area.pixels();
             }
         }
-        self.context.flush();
-        self.context.render(target, &mut self.resources);
-        self.painted_pixels += pixels as u64;
         self.limit_glyphs();
         Ok(())
     }
 
-    /// Drops all glyphs if there are too many. Those that are still needed come back with the
-    /// next frame. That is slow, so it only happens if most of them are not needed.
+    /// Draws one area, which is inside of the picture and has pixels.
+    ///
+    /// Two things make each pixel the same as in a drawing of the whole picture. Everything is
+    /// drawn at the place that it has there, because positions are rounded. And the scene is a
+    /// tile larger than the area on every side, also outside of the picture, because `vello_cpu`
+    /// treats a tile in which a shape begins or ends as an edge, and rounds colours differently
+    /// there.
+    fn paint_area(&mut self, frame: &Frame<'_>, area: PixelRect, buffer: &mut [u8]) {
+        let start = |side: i32| (side / TILE * TILE - TILE).max(0);
+        // `MAX_PIXELS` is far from the largest number.
+        let end = |side: i32| (side / TILE + 2) * TILE;
+        let scene = PixelRect {
+            left: start(area.left),
+            top: start(area.top),
+            right: end(area.right),
+            bottom: end(area.bottom),
+        };
+        // `MAX_PIXELS` fits into this.
+        self.context.reset_with(ResetOptions {
+            size: Some((scene.right as u16, scene.bottom as u16)),
+            shrink: false,
+        });
+        // The size of the scene already ends it at the right and at the bottom. But `vello_cpu` 0.5
+        // panics when a round clip and something in it go on behind the right side, unless there
+        // is another clip around them.
+        let goes_on = |command: &Command| match &command.shape {
+            Shape::Clip(clip) => clip.radius > 0.0 && clip.rect.right >= scene.right,
+            _ => false,
+        };
+        let is_clipped = (scene.left, scene.top) != (0, 0) || frame.commands.iter().any(goes_on);
+        if is_clipped {
+            self.context.push_clip_rect(&rect(scene));
+        }
+        for command in frame.commands {
+            if !command.bounds.intersect(area).is_empty() {
+                self.draw(command);
+            }
+        }
+        if is_clipped {
+            self.context.pop_clip();
+        }
+        self.context.flush();
+
+        // The target begins at the first pixel of the area, so nothing before it is touched. Its
+        // rows are as long as those of the picture, so each one ends in the next, just before the
+        // area. What the scene draws after the area gets its old pixels back.
+        let [left, top, right, bottom] =
+            [area.left, area.top, area.right, area.bottom].map(|side| side as usize);
+        let width = frame.width as usize;
+        let at = |x: usize, y: usize| (y * width + x) * 4;
+        let end = (scene.right as usize).min(left + width);
+        let length = buffer.len();
+        let after = |y: usize| at(right, y)..at(end, y).min(length);
+        // `vello_cpu` can clear a target only as a whole. That is faster than doing it here.
+        let is_wide = right - left == width;
+        self.kept.clear();
+        if !is_wide {
+            for y in top..bottom {
+                buffer[at(left, y)..at(right, y)].fill(0);
+                self.kept.extend_from_slice(&buffer[after(y)]);
+            }
+        }
+        let mut render = |rows: Range<usize>, width: usize, pixels: &mut [u8]| {
+            let settings = RasterizerSettings {
+                target_init: match is_wide {
+                    true => TargetInit::Clear(paint(Color::TRANSPARENT)),
+                    false => TargetInit::SrcOver,
+                },
+                offset: (-area.left, -(rows.start as i32)),
+                ..RasterizerSettings::default()
+            };
+            if let Some(target) = PixmapMut::new(width as u16, rows.len() as u16, pixels) {
+                self.context
+                    .render_with(target, &mut self.resources, settings);
+            }
+        };
+        // Nothing follows the last row of the picture, so it is drawn on its own.
+        let is_last = bottom == frame.height as usize && left > 0;
+        let last = if is_last { bottom - 1 } else { bottom };
+        render(top..last, width, &mut buffer[at(left, top)..at(left, last)]);
+        if is_last {
+            render(last..bottom, width - left, &mut buffer[at(left, last)..]);
+        }
+        if !is_wide {
+            let mut kept = &self.kept[..];
+            for y in top..bottom {
+                let (row, rest) = kept.split_at(after(y).len());
+                buffer[after(y)].copy_from_slice(row);
+                kept = rest;
+            }
+        }
+    }
+
+    fn draw(&mut self, command: &Command) {
+        match &command.shape {
+            Shape::Box(shape) => self.draw_box(shape),
+            Shape::Text(shape) => self.draw_text(shape, command.bounds),
+            Shape::Fade(opacity) => self.context.push_opacity_layer(*opacity),
+            Shape::FadeEnd => self.context.pop_layer(),
+            Shape::Clip(ClipShape { rect: area, radius }) => {
+                if *radius > 0.0 {
+                    self.path.truncate(0);
+                    self.outline(rect(*area), f64::from(*radius));
+                    self.context.push_clip_path(&self.path);
+                } else {
+                    self.context.push_clip_rect(&rect(*area));
+                }
+            }
+            Shape::ClipEnd => self.context.pop_clip(),
+        }
+    }
+
+    /// Drops all glyphs if there are too many. Those that are still needed come back when they are
+    /// drawn again. That is slow, so it only happens if most of them were not drawn lately.
     fn limit_glyphs(&mut self) {
         let count = self.glyphs.len();
         if count <= MAX_GLYPHS {
@@ -181,13 +330,19 @@ impl Painter {
         }
     }
 
-    fn draw_text(&mut self, shape: &TextShape) {
+    fn draw_text(&mut self, shape: &TextShape, bounds: PixelRect) {
+        // Nobody knows how far a glyph really reaches: hinting moves its edges, `vello_cpu` can
+        // draw spikes when it makes thin letters bolder, and fonts can be damaged. Ink outside of
+        // the bounds would stay behind when the text changes.
+        self.context.push_clip_rect(&rect(bounds));
         for run in &shape.glyphs.runs {
-            self.draw_glyphs(run, shape.color, shape.left as f32, shape.top as f32);
+            self.draw_glyphs(run, shape);
         }
+        self.context.pop_clip();
     }
 
-    fn draw_glyphs(&mut self, run: &GlyphRun, color: Color, left: f32, top: f32) {
+    fn draw_glyphs(&mut self, run: &GlyphRun, shape: &TextShape) {
+        let (color, left, top) = (shape.color, shape.left as f32, shape.top as f32);
         let (id, index) = (run.font.id(), run.font.index());
         let mut hasher = DefaultHasher::new();
         let kind = (id, index, run.size.to_bits(), run.embolden, &run.variations);
@@ -332,7 +487,11 @@ fn paint(color: Color) -> AlphaColor<Srgb> {
 mod tests {
     use std::time::Duration;
 
+    use wadi_ui_core::Shape;
+
     use super::*;
+
+    static NOTHING: Areas = Areas::new();
 
     fn frame(width: u32, height: u32) -> Frame<'static> {
         Frame {
@@ -340,7 +499,12 @@ mod tests {
             height,
             time: Duration::ZERO,
             commands: &[],
+            changed: &NOTHING,
         }
+    }
+
+    fn whole(frame: &Frame<'_>) -> Areas {
+        Areas::whole(frame.width, frame.height)
     }
 
     #[test]
@@ -350,9 +514,12 @@ mod tests {
             needed: 24,
             given: 20,
         };
-        assert_eq!(painter.paint(&frame(3, 2), &mut [0; 20]), Err(wrong));
+        assert_eq!(
+            painter.paint(&frame(3, 2), &Areas::whole(3, 2), &mut [0; 20]),
+            Err(wrong)
+        );
         for (width, height) in [(0, 1), (1, 0), (MAX_PIXELS + 1, 1), (1, u32::MAX)] {
-            let refused = painter.paint(&frame(width, height), &mut []);
+            let refused = painter.paint(&frame(width, height), &NOTHING, &mut []);
             assert_eq!(refused, Err(PaintError::FrameSize));
         }
         assert_eq!(painter.painted_pixels(), 0);
@@ -373,11 +540,13 @@ mod tests {
             border_color: Color::TRANSPARENT,
         };
         let frame = Frame {
-            commands: &[Command::Box(page), Command::Box(shape)],
+            commands: &[page, shape].map(|s| Command::new(Shape::Box(s), s.rect)),
             ..frame(40, 40)
         };
         let mut buffer = vec![0; 40 * 40 * 4];
-        Painter::new().paint(&frame, &mut buffer).unwrap();
+        Painter::new()
+            .paint(&frame, &whole(&frame), &mut buffer)
+            .unwrap();
         buffer
     }
 
@@ -418,7 +587,10 @@ mod tests {
     fn old_pixels_are_replaced() {
         let mut painter = Painter::new();
         let mut buffer = [200; 24];
-        assert_eq!(painter.paint(&frame(3, 2), &mut buffer), Ok(()));
+        assert_eq!(
+            painter.paint(&frame(3, 2), &Areas::whole(3, 2), &mut buffer),
+            Ok(())
+        );
         assert_eq!(buffer, [0; 24]);
         assert_eq!(painter.painted_pixels(), 6);
     }

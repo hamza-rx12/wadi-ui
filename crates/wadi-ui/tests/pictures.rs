@@ -386,6 +386,76 @@ fn changing_the_scale_gives_the_same_picture_as_starting_with_it() {
     assert!(ui.picture() == fresh.picture());
 }
 
+/// Clips with square and round corners, and groups that fade as a whole.
+fn build_groups(tree: &mut Tree) -> Result<(), TreeError> {
+    let root = tree.root();
+    let page = BoxStyle {
+        padding: Insets::all(9.0),
+        gap: 9.0,
+        background: PAPER,
+        ..BoxStyle::default()
+    };
+    tree.set_style(root, page)?;
+    for radius in [0.0, 12.0] {
+        let frame = BoxStyle {
+            border: 2.0,
+            border_color: INK,
+            radius,
+            clip: true,
+            direction: Direction::Column,
+            ..px(50.0, 50.0, YELLOW)
+        };
+        let frame = tree.add(root, frame)?;
+        // Larger than the frame. The part that is outside must not show.
+        let content = BoxStyle {
+            shrink: 0.0,
+            ..px(70.0, 30.0, BLUE)
+        };
+        tree.add(frame, content)?;
+        tree.add_label(frame, "Cut off here", TextStyle::default())?;
+    }
+    for opacity in [1.0, 0.5, 0.2] {
+        let group = BoxStyle {
+            opacity,
+            ..px(40.0, 50.0, BLUE)
+        };
+        let group = tree.add(root, group)?;
+        // The box covers the group. Nothing of the group shows through it.
+        let inside = tree.add(group, px(30.0, 20.0, RED))?;
+        tree.add_label(inside, "Aa", TextStyle::default())?;
+    }
+    // A group in a clip, and a clip in a group.
+    let clip = BoxStyle {
+        clip: true,
+        radius: 20.0,
+        opacity: 0.6,
+        ..px(40.0, 40.0, RED)
+    };
+    let clip = tree.add(root, clip)?;
+    let group = BoxStyle {
+        opacity: 0.5,
+        clip: true,
+        ..px(30.0, 60.0, YELLOW)
+    };
+    let group = tree.add(clip, group)?;
+    tree.add(group, px(60.0, 15.0, INK))?;
+    Ok(())
+}
+
+#[test]
+fn groups_match_their_pictures() {
+    for (name, scale) in [("groups-1", 1.0), ("groups-1.6", 1.6)] {
+        let app = App::without_system_fonts();
+        for file in fonts::FONTS {
+            app.add_font(file.to_vec()).unwrap();
+        }
+        let mut ui = Headless::new(&app, Viewport::new(340, 70, scale).unwrap());
+        build_groups(ui.tree_mut()).unwrap();
+        ui.draw().unwrap();
+        assert_matches(name, ui.picture());
+    }
+}
+
 #[test]
 fn trees_that_change_places_are_drawn_right() {
     // The physical size is the same, so old results of layout would seem to fit.
@@ -442,7 +512,7 @@ fn nothing_is_drawn_until_something_visible_changes() {
     assert_eq!(ui.draw(), Ok(true));
     let twice = Counters {
         frames: 2,
-        painted_pixels: 2 * 160 * 80,
+        painted_pixels: 160 * 80 + 16 * 16,
         marked: 2,
         ..once
     };

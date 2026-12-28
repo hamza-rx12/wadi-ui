@@ -118,6 +118,8 @@ pub(crate) struct Element {
     pub(crate) place: Place,
     /// Earlier results of layout. Empty if this element or one inside of it changed.
     pub(crate) cache: taffy::Cache,
+    /// The place of its first command in the last picture. Only a hint, see `Changes`.
+    pub(crate) drawn: u32,
     role: Role,
     /// Most elements have none, so it takes 8 bytes there.
     extras: Option<Box<Extras>>,
@@ -138,6 +140,7 @@ impl Element {
             label: None,
             place: Place::default(),
             cache: taffy::Cache::new(),
+            drawn: 0,
             role: Role::default(),
             extras: None,
         }

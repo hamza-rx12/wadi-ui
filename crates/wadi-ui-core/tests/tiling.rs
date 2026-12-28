@@ -10,7 +10,7 @@ use std::time::Duration;
 use random::Random;
 use wadi_ui_core::{
     BoxStyle, Color, Command, Direction, ElementId, Fonts, Insets, Justify, Length, PixelRect,
-    Runtime, Tree, View, Viewport,
+    Runtime, Shape, Tree, View, Viewport,
 };
 
 const COLOR: Color = Color::rgb(255, 0, 0);
@@ -40,9 +40,9 @@ fn split(tree: &mut Tree, element: ElementId, random: &mut Random, levels: usize
 
 /// How often each pixel is covered. Everything has to stay inside of the view.
 fn rect(command: &Command) -> Option<PixelRect> {
-    match command {
-        Command::Box(shape) => Some(shape.rect),
-        Command::Text(_) => None,
+    match &command.shape {
+        Shape::Box(shape) => Some(shape.rect),
+        _ => None,
     }
 }
 
@@ -57,7 +57,7 @@ fn coverage(width: u32, height: u32, commands: &[Command]) -> Vec<u8> {
         }
     };
     for command in commands {
-        let Command::Box(shape) = command else {
+        let Shape::Box(shape) = &command.shape else {
             continue;
         };
         let rect = shape.rect;

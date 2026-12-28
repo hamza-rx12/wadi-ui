@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # Everything the core may use directly. A new entry is a decision about the core.
-core_may_use='wadi-ui-core|taffy|parley|fontique'
+core_may_use='wadi-ui-core|taffy|parley|fontique|skrifa'
 # These must not come in through others either.
 window_systems='wayland-|smithay|calloop|xkbcommon|winit|x11|xcb|raw-window-handle'
 painters='vello|wgpu|glow|ash'

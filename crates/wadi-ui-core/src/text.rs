@@ -9,6 +9,7 @@ use parley::{Alignment, AlignmentOptions, BaseDirection, Layout, PositionedLayou
 use taffy::AvailableSpace;
 
 use crate::fonts::Fonts;
+use crate::ink::Ink;
 use crate::{Color, TreeError, pixels};
 
 /// The largest font size a style accepts, in logical pixels.
@@ -171,7 +172,9 @@ pub struct GlyphRun {
 pub struct Glyphs {
     /// Parts with different fonts, from left to right and from top to bottom.
     pub runs: Vec<GlyphRun>,
-    /// Left, top, right and bottom of an area that holds all ink, with some room to spare.
+    /// Whether some glyphs can have colours of their own, like emoji.
+    pub has_colors: bool,
+    /// Left, top, right and bottom of an area that holds all ink.
     pub(crate) bounds: [f32; 4],
 }
 
@@ -272,7 +275,7 @@ impl Label {
             self.placed = layout.map(|layout| Placed {
                 width,
                 is_rtl: layout.is_rtl(),
-                glyphs: Arc::new(collect(layout, limit)),
+                glyphs: Arc::new(collect(layout, limit, &mut fonts.ink)),
             });
         }
         self.layout = None;
@@ -405,38 +408,29 @@ fn shown(text: &str, limit: usize) -> Cow<'_, str> {
 }
 
 /// Copies what a painter needs, for at most `limit` lines.
-fn collect(layout: &Layout<()>, limit: usize) -> Glyphs {
+fn collect(layout: &Layout<()>, limit: usize, ink: &mut Ink) -> Glyphs {
     let mut runs = Vec::new();
+    let mut has_colors = false;
     let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     for line in layout.lines().take(limit) {
-        let metrics = line.metrics();
         for item in line.items() {
             let PositionedLayoutItem::GlyphRun(part) = item else {
                 continue;
             };
             let run = part.run();
-            let size = run.font_size();
-            // Accents and slanted letters reach out of the line and over its ends.
-            let [left, top, right, bottom] = bounds;
-            bounds = [
-                left.min(part.offset() - size),
-                top.min(metrics.block_min_coord - size),
-                right.max(part.offset() + part.advance() + size),
-                bottom.max(metrics.block_max_coord + size),
-            ];
             let (data, id) = run.font().data.clone().into_raw_parts();
             let glyphs = part.positioned_glyphs().map(|glyph| Glyph {
                 id: glyph.id,
                 x: glyph.x,
                 y: glyph.y,
             });
-            runs.push(GlyphRun {
+            let run = GlyphRun {
                 font: Font {
                     data,
                     id,
                     index: run.font().index,
                 },
-                size,
+                size: run.font_size(),
                 embolden: run.synthesis().embolden(),
                 variations: run
                     .normalized_coords()
@@ -444,10 +438,20 @@ fn collect(layout: &Layout<()>, limit: usize) -> Glyphs {
                     .map(|c| c.to_bits())
                     .collect(),
                 glyphs: glyphs.collect(),
-            });
+            };
+            has_colors |= ink.cover(&run, &mut bounds);
+            runs.push(run);
         }
     }
-    Glyphs { runs, bounds }
+    if bounds[0] > bounds[2] {
+        // Nothing but spaces.
+        bounds = [0.0; 4];
+    }
+    Glyphs {
+        runs,
+        has_colors,
+        bounds,
+    }
 }
 
 #[cfg(test)]

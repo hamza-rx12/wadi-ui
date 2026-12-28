@@ -6,9 +6,9 @@
 use taffy::{
     AlignItems, AvailableSpace, Cache, CacheTree, CoreStyle, Dimension, FlexDirection,
     FlexboxContainerStyle, FlexboxItemStyle, JustifyContent, LayoutFlexboxContainer, LayoutInput,
-    LayoutOutput, LayoutPartialTree, LengthPercentage, Line, NodeId, Rect, RequestedAxis, RunMode,
-    Size, SizingMode, TraversePartialTree, compute_cached_layout, compute_flexbox_layout,
-    compute_leaf_layout,
+    LayoutOutput, LayoutPartialTree, LengthPercentage, Line, NodeId, Overflow, Point, Rect,
+    RequestedAxis, RunMode, Size, SizingMode, TraversePartialTree, compute_cached_layout,
+    compute_flexbox_layout, compute_leaf_layout,
 };
 
 use crate::arena::{Arena, ElementId};
@@ -115,8 +115,8 @@ fn is_fixed(tree: &Tree, id: ElementId, along: Direction) -> bool {
     };
     let around = &tree.elements.at(parent.index()).style;
     if around.direction == along {
-        // One that gives way stops at the size of its content.
-        length != Length::Auto && style.shrink == 0.0
+        // One that gives way stops at the size of its content, unless that is clipped.
+        length != Length::Auto && (style.shrink == 0.0 || style.clip)
     } else {
         let fills = around.align == Align::Stretch;
         length != Length::Auto || (fills && is_fixed(tree, parent, along))
@@ -312,6 +312,17 @@ impl CoreStyle for LayoutStyle<'_> {
         Size {
             width: self.dimension(self.style.width),
             height: self.dimension(self.style.height),
+        }
+    }
+
+    fn overflow(&self) -> Point<Overflow> {
+        let overflow = match self.style.clip {
+            true => Overflow::Hidden,
+            false => Overflow::Visible,
+        };
+        Point {
+            x: overflow,
+            y: overflow,
         }
     }
 

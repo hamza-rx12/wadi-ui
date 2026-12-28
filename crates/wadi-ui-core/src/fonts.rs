@@ -10,6 +10,7 @@ use parley::{
     LayoutContext, OverflowWrap, StyleProperty,
 };
 
+use crate::ink::Ink;
 use crate::property::Affects;
 use crate::text::{FontFamily, TextStyle};
 
@@ -49,6 +50,7 @@ pub struct Fonts {
     pub(crate) shaped: u64,
     /// The last result of [`Fonts::width`]. Labels often share a style.
     measured: Option<(TextStyle, f64, f32)>,
+    pub(crate) ink: Ink,
 }
 
 impl fmt::Debug for Fonts {
@@ -88,6 +90,7 @@ impl Fonts {
             version: Arc::new(()),
             shaped: 0,
             measured: None,
+            ink: Ink::default(),
         }
     }
 

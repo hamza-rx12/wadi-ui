@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::text::Glyphs;
-use crate::{Color, pixels};
+use crate::{Color, ElementId, pixels};
 
 /// A rectangle on whole physical pixels. `right` and `bottom` are outside of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,21 +16,121 @@ pub struct PixelRect {
 }
 
 impl PixelRect {
-    /// Whether it has no pixels in a picture of this size.
-    pub(crate) fn is_outside(self, (width, height): (u32, u32)) -> bool {
-        // A picture has at most `MAX_PIXELS` on each side.
-        let (width, height) = (width as i32, height as i32);
-        self.left.max(0) >= self.right.min(width) || self.top.max(0) >= self.bottom.min(height)
+    pub(crate) const EMPTY: Self = Self {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+
+    /// A whole picture. It has at most `MAX_PIXELS` on each side.
+    pub(crate) fn sized(width: u32, height: u32) -> Self {
+        Self {
+            left: 0,
+            top: 0,
+            right: width as i32,
+            bottom: height as i32,
+        }
+    }
+
+    /// Whether it has no pixels.
+    pub fn is_empty(self) -> bool {
+        self.left >= self.right || self.top >= self.bottom
+    }
+
+    /// The number of pixels.
+    pub fn pixels(self) -> u64 {
+        let side = |start: i32, end: i32| u64::from(end.saturating_sub(start).max(0) as u32);
+        side(self.left, self.right) * side(self.top, self.bottom)
+    }
+
+    /// The part that both have. It has no pixels if there is none.
+    pub fn intersect(self, other: Self) -> Self {
+        Self {
+            left: self.left.max(other.left),
+            top: self.top.max(other.top),
+            right: self.right.min(other.right),
+            bottom: self.bottom.min(other.bottom),
+        }
+    }
+
+    /// The smallest area that holds both. One without pixels adds nothing.
+    pub fn union(self, other: Self) -> Self {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        Self {
+            left: self.left.min(other.left),
+            top: self.top.min(other.top),
+            right: self.right.max(other.right),
+            bottom: self.bottom.max(other.bottom),
+        }
     }
 }
 
 /// One step of a picture. Later commands cover earlier ones.
+#[derive(Clone, Debug)]
+pub struct Command {
+    /// What to do.
+    pub shape: Shape,
+    /// Every pixel that it can change. It is inside of the picture and of all clips around it.
+    /// The start and the end of a group have the same.
+    pub bounds: PixelRect,
+    pub(crate) element: ElementId,
+    /// For the start of a group: the place of its end in the list.
+    pub(crate) end: usize,
+}
+
+impl Command {
+    /// A command that does not come from an element, for tests of painters.
+    ///
+    /// Every start of a group needs its end, in the right order and with the same bounds. A
+    /// painter can panic otherwise. A [`View`](crate::View) always keeps to this.
+    pub fn new(shape: Shape, bounds: PixelRect) -> Self {
+        Self {
+            shape,
+            bounds,
+            element: ElementId::NONE,
+            end: 0,
+        }
+    }
+}
+
+impl PartialEq for Command {
+    /// Whether both draw the same. They can come from different elements.
+    fn eq(&self, other: &Self) -> bool {
+        (self.bounds, &self.shape) == (other.bounds, &other.shape)
+    }
+}
+
+/// What a [`Command`] does.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Command {
-    /// A box with a background and a border.
+pub enum Shape {
+    /// Draws a box with a background and a border.
     Box(BoxShape),
-    /// A text.
+    /// Draws a text.
     Text(TextShape),
+    /// What follows until [`Shape::FadeEnd`] is drawn as one picture, with this opacity between
+    /// 0 and 1.
+    Fade(f32),
+    /// Ends the last [`Shape::Fade`].
+    FadeEnd,
+    /// What follows until [`Shape::ClipEnd`] is only visible inside of this area.
+    Clip(ClipShape),
+    /// Ends the last [`Shape::Clip`].
+    ClipEnd,
+}
+
+/// An area outside of which nothing is drawn, in physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClipShape {
+    /// The area. It may reach outside of the picture.
+    pub rect: PixelRect,
+    /// Radius of its corners. It may be larger than the area allows.
+    pub radius: f32,
 }
 
 /// A box in physical pixels.
@@ -49,9 +149,8 @@ pub struct BoxShape {
 }
 
 impl BoxShape {
-    pub(crate) fn is_visible(&self, picture: (u32, u32)) -> bool {
-        let border = self.border > 0 && self.border_color.a > 0;
-        (self.background.a > 0 || border) && !self.rect.is_outside(picture)
+    pub(crate) fn is_visible(&self) -> bool {
+        self.background.a > 0 || (self.border > 0 && self.border_color.a > 0)
     }
 }
 
@@ -77,16 +176,16 @@ impl PartialEq for TextShape {
 }
 
 impl TextShape {
-    pub(crate) fn is_visible(&self, picture: (u32, u32)) -> bool {
+    /// The pixels that its glyphs can touch.
+    pub(crate) fn bounds(&self) -> PixelRect {
         let [left, top, right, bottom] = self.glyphs.bounds;
         let (left, right) = pixels::around(self.left, left, right);
         let (top, bottom) = pixels::around(self.top, top, bottom);
-        let rect = PixelRect {
+        PixelRect {
             left,
             top,
             right,
             bottom,
-        };
-        self.color.a > 0 && !self.glyphs.runs.is_empty() && !rect.is_outside(picture)
+        }
     }
 }

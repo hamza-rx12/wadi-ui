@@ -7,10 +7,12 @@
 
 #![forbid(unsafe_code)]
 
+mod areas;
 mod arena;
 mod binding;
 mod command;
 mod fonts;
+mod ink;
 mod layout;
 mod list;
 mod pixels;
@@ -21,9 +23,10 @@ mod text;
 mod tree;
 mod view;
 
+pub use areas::Areas;
 pub use arena::ElementId;
 pub use binding::{BindingError, Failure, Run};
-pub use command::{BoxShape, Command, PixelRect, TextShape};
+pub use command::{BoxShape, ClipShape, Command, PixelRect, Shape, TextShape};
 pub use fonts::{FontError, Fonts};
 pub use pixels::{MAX_PIXELS, Viewport, ViewportError};
 pub use property::Property;

@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use allocations::{allocations, live_bytes};
 use wadi_ui_core::{
-    BoxStyle, Color, Direction, ElementId, Fonts, Insets, Length, Runtime, View, Viewport,
+    Areas, BoxStyle, Color, Direction, ElementId, Fonts, Insets, Length, Runtime, View, Viewport,
 };
 use wadi_ui_render::Painter;
 
@@ -83,6 +83,7 @@ fn measure(count: usize) {
     let viewport = Viewport::new(900, 562, 1.6).unwrap();
     let (width, height) = viewport.physical_size();
     let mut buffer = vec![0; width as usize * height as usize * 4];
+    let whole = Areas::whole(width, height);
     let mut fonts = Fonts::without_system();
     println!("{count} boxes in {width}x{height} pixels");
 
@@ -117,6 +118,7 @@ fn measure(count: usize) {
     let mut colour = Vec::new();
     let mut paint = Vec::new();
     let before = live_bytes();
+    let mut paint_change = Vec::new();
     let mut paint_allocations = 0;
     for run in 0..RUNS {
         let start = Instant::now();
@@ -126,9 +128,12 @@ fn measure(count: usize) {
         colour.push(start.elapsed());
         let asked = allocations();
         let start = Instant::now();
-        painter.paint(&frame, &mut buffer).unwrap();
+        painter.paint(&frame, &whole, &mut buffer).unwrap();
         paint.push(start.elapsed());
         paint_allocations = allocations() - asked;
+        let start = Instant::now();
+        painter.paint(&frame, frame.changed, &mut buffer).unwrap();
+        paint_change.push(start.elapsed());
     }
     let painter_bytes = live_bytes() - before;
     let mut size = Vec::new();
@@ -145,6 +150,7 @@ fn measure(count: usize) {
     show("one colour, commands", colour);
     show("one size, layout and commands", size);
     show("paint everything", paint);
+    show("paint what changed", paint_change);
     println!("  allocations to paint once      {paint_allocations:>8}");
     let elements = view.tree().len();
     println!("  tree, KiB                      {:>8.1}", kib(tree_bytes));
