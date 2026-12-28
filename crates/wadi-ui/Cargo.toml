@@ -24,5 +24,9 @@ harness = false
 name = "state"
 harness = false
 
+[[bench]]
+name = "windows"
+harness = false
+
 [lints]
 workspace = true
