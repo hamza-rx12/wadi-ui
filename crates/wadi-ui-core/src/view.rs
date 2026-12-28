@@ -173,6 +173,7 @@ impl View {
     }
 
     fn lay_out(&mut self, fonts: &mut Fonts) {
+        self.tree.settle_focus(&[]);
         self.tree.show_in(&self.identity, fonts);
         // The clip, the opacity and the shape of an element also count for the pointer.
         self.has_moved |= self.tree.changed;

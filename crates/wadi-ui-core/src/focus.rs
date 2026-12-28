@@ -132,10 +132,8 @@ impl Tree {
 
     /// Whether an element can have the focus. Tab goes through all of these in their order.
     pub fn set_focusable(&mut self, element: ElementId, focusable: bool) -> Result<(), TreeError> {
-        if !focusable {
-            self.leave(&[element], false);
-        }
         self.element_mut(element)?.focusable = focusable;
+        self.settle_focus(&[]);
         Ok(())
     }
 
@@ -153,10 +151,8 @@ impl Tree {
         if self.element(element)?.disabled == disabled {
             return Ok(());
         }
-        if disabled {
-            self.leave(&[element], true);
-        }
         self.element_mut(element)?.disabled = disabled;
+        self.settle_focus(&[]);
         let mut next = vec![element];
         while let Some(id) = next.pop() {
             self.refresh(id);
@@ -207,8 +203,8 @@ impl Tree {
     /// Gives the focus to an element, or takes it away from all.
     pub fn focus(&mut self, element: Option<ElementId>) -> Result<(), TreeError> {
         if let Some(element) = element {
-            let is_focusable = self.element(element)?.focusable;
-            if !is_focusable || !self.is_enabled(element) {
+            self.element(element)?;
+            if !self.can_focus(element) {
                 return Err(TreeError::CannotFocus);
             }
         }
@@ -219,7 +215,8 @@ impl Tree {
     /// Moves the focus to the next element that can have it, or to the one before. After the last
     /// one comes the first.
     pub(crate) fn move_focus(&mut self, back: bool) {
-        let order = self.focus_order();
+        let mut order = self.in_order();
+        order.retain(|id| self.can_focus(*id));
         let current = self.attention.focused;
         let at = order.iter().position(|id| Some(*id) == current);
         let next = match (at, back) {
@@ -232,45 +229,52 @@ impl Tree {
         self.attend(|attention| attention.focused = next);
     }
 
-    /// Finds a new place for the focus before some elements go away, or can no longer have it. It
-    /// goes to the next one that stays, or to the last one before.
-    pub(crate) fn leave(&mut self, gone: &[ElementId], with_content: bool) {
+    /// Finds a new place for the focus if its element is about to go with others, or can no longer
+    /// have it. It goes to the next one that can, or to the last one before.
+    pub(crate) fn settle_focus(&mut self, gone: &[ElementId]) {
         let Some(focused) = self.attention.focused else {
             return;
         };
-        let goes = |id: ElementId| match with_content {
-            true => self.ancestors(id).any(|above| gone.contains(&above)),
-            false => gone.contains(&id),
+        let stays = |id: &ElementId| {
+            self.can_focus(*id) && !self.ancestors(*id).any(|above| gone.contains(&above))
         };
-        if !goes(focused) {
+        if stays(&focused) {
             return;
         }
-        let order = self.focus_order();
+        let order = self.in_order();
         let at = order.iter().position(|id| *id == focused).unwrap_or(0);
         let mut after = order[at..].iter();
         let mut before = order[..at].iter().rev();
-        let next = after.find(|id| !goes(**id));
-        let next = next.or_else(|| before.find(|id| !goes(**id))).copied();
+        let next = after.find(|id| stays(id));
+        let next = next.or_else(|| before.find(|id| stays(id))).copied();
         self.attend(|attention| attention.focused = next);
     }
 
-    /// Everything that can have the focus, in the order of the tree.
-    fn focus_order(&self) -> Vec<ElementId> {
+    /// The elements that want the focus, and the one that has it, in the order of the tree.
+    fn in_order(&self) -> Vec<ElementId> {
         let mut order = Vec::new();
         let mut next = vec![self.root()];
         while let Some(id) = next.pop() {
             let Some(element) = self.elements.get(id) else {
                 continue;
             };
-            if element.disabled || element.style.opacity == 0.0 {
-                continue;
-            }
-            if element.focusable {
+            if element.focusable || self.attention.focused == Some(id) {
                 order.push(id);
             }
             next.extend(element.children.iter().rev());
         }
         order
+    }
+
+    /// Whether an element can have the focus now: it wants it, is enabled, and can be seen.
+    fn can_focus(&self, element: ElementId) -> bool {
+        let is_focusable = self.elements.get(element).is_some_and(|e| e.focusable);
+        let mut path = self.ancestors(element);
+        let is_out = |id| {
+            let element = self.elements.get(id);
+            element.is_none_or(|e| e.disabled || e.style.opacity == 0.0)
+        };
+        is_focusable && !path.any(is_out)
     }
 
     /// Whether neither the element nor one around it is disabled.

@@ -122,6 +122,7 @@ impl View {
                 return Some(call);
             }
             self.check_held();
+            self.tree.settle_focus(&[]);
             if let Some(step) = self.dispatch.steps.pop_front() {
                 self.dispatch.current = Some(step);
             } else {

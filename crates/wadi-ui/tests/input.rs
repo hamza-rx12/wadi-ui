@@ -847,3 +847,27 @@ fn the_ring_stays_inside_of_a_clip() {
     assert_eq!(ui.tree().focused(), Some(rows[2]));
     assert_eq!(look(&ui, &sides), [nothing; 4]);
 }
+
+#[test]
+fn the_focus_leaves_what_becomes_invisible() {
+    let (_, mut ui) = window(1.0);
+    let [first, inner, second] = boxes(&mut ui);
+    let log = Log::default();
+    for (element, name) in [(inner, "inner"), (second, "second")] {
+        ui.tree_mut().set_focusable(element, true).unwrap();
+        listen(&mut ui, &log, element, name, Reply::Pass);
+    }
+    ui.input(Input::Active(true));
+    ui.tree_mut().focus(Some(inner)).unwrap();
+    ui.tree_mut().set(first, Property::Opacity, 0.0).unwrap();
+    // Before the next frame somebody can still see it, but the key comes after the change.
+    ui.input(key(KeyCode::Enter));
+    assert_eq!(log.take(), ["second down Enter false", "second click"]);
+    assert_eq!(ui.tree().focused(), Some(second));
+    assert!(ui.tree_mut().focus(Some(inner)).is_err());
+    // Without a key, a frame is enough.
+    ui.tree_mut().set(first, Property::Opacity, 1.0).unwrap();
+    ui.tree_mut().set(second, Property::Opacity, 0.0).unwrap();
+    ui.draw().unwrap();
+    assert_eq!(ui.tree().focused(), Some(inner));
+}

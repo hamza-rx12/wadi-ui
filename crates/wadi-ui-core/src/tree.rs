@@ -56,7 +56,7 @@ pub enum TreeError {
     },
     /// Two items of a list have the same key. See [`Tree::bind_list`].
     SameKey,
-    /// The element cannot have the focus, or is disabled.
+    /// The element cannot have the focus, or it is disabled or invisible.
     CannotFocus,
     /// No handle is left for another element.
     Full,
@@ -76,7 +76,7 @@ impl fmt::Display for TreeError {
             }
             Self::InvalidStyle { property } => write!(f, "{property} is not a usable number"),
             Self::SameKey => write!(f, "two items of a list have the same key"),
-            Self::CannotFocus => write!(f, "the element cannot have the focus"),
+            Self::CannotFocus => write!(f, "the element cannot have the focus now"),
             Self::Full => write!(f, "too many elements"),
         }
     }
@@ -343,7 +343,7 @@ impl Tree {
     /// Removes an element and everything inside of it.
     pub fn remove(&mut self, element: ElementId) -> Result<(), TreeError> {
         let parent = self.parent(element)?.ok_or(TreeError::Root)?;
-        self.leave(&[element], true);
+        self.settle_focus(&[element]);
         self.unlink(element, parent);
         self.mark(parent, Affects::Content);
         self.discard(vec![element]);
@@ -527,7 +527,7 @@ impl Tree {
         if gone.is_empty() && children.starts_with(&rows) {
             return Ok(());
         }
-        self.leave(&gone, true);
+        self.settle_focus(&gone);
         let children = self.children(list)?;
         let known: HashSet<_> = rows.iter().chain(&gone).copied().collect();
         rows.extend(children.iter().filter(|child| !known.contains(child)));
