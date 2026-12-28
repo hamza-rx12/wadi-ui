@@ -1,0 +1,13 @@
+[package]
+name = "wadi-ui-render"
+description = "Painters of wadi-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+wadi-ui-core.workspace = true
+vello_cpu.workspace = true
+
+[lints]
+workspace = true

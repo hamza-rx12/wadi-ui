@@ -1,0 +1,237 @@
+//! Painters turn the commands of `wadi-ui-core` into pixels.
+//!
+//! There is one so far, on the CPU, with `vello_cpu`. It does not show in this API, so it can
+//! be replaced.
+
+#![forbid(unsafe_code)]
+
+use std::fmt;
+
+use vello_cpu::color::{AlphaColor, Srgb};
+use vello_cpu::kurbo::{BezPath, Rect, RoundedRect, Shape};
+use vello_cpu::peniko::Fill;
+use vello_cpu::{PixmapMut, RenderContext, RenderSettings, ResetOptions, Resources};
+use wadi_ui_core::{BoxShape, Color, Command, Frame, MAX_PIXELS, PixelRect};
+
+/// Curves may be this far from their exact shape, in pixels. Less cannot be seen.
+const TOLERANCE: f64 = 0.1;
+
+/// Why a frame could not be painted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaintError {
+    /// The buffer has the wrong length for the frame.
+    BufferSize {
+        /// The number of bytes the frame needs.
+        needed: usize,
+        /// The number of bytes that were given.
+        given: usize,
+    },
+    /// A side of the frame has no pixels, or more than [`MAX_PIXELS`].
+    FrameSize,
+}
+
+impl fmt::Display for PaintError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BufferSize { needed, given } => {
+                write!(f, "the frame needs {needed} bytes, not {given}")
+            }
+            Self::FrameSize => write!(f, "each side needs 1 to {MAX_PIXELS} pixels"),
+        }
+    }
+}
+
+impl std::error::Error for PaintError {}
+
+/// Draws frames on the CPU, on the calling thread.
+///
+/// It keeps its working memory, so use one for many frames, also of different views.
+pub struct Painter {
+    context: RenderContext,
+    resources: Resources,
+    path: BezPath,
+    painted_pixels: u64,
+}
+
+impl fmt::Debug for Painter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Painter")
+            .field("painted_pixels", &self.painted_pixels)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for Painter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Painter {
+    /// A painter that has not drawn anything yet.
+    pub fn new() -> Self {
+        let settings = RenderSettings {
+            num_threads: 0,
+            ..RenderSettings::default()
+        };
+        Self {
+            context: RenderContext::new_with(1, 1, settings),
+            resources: Resources::new(),
+            path: BezPath::new(),
+            painted_pixels: 0,
+        }
+    }
+
+    /// The number of pixels written into buffers so far.
+    pub fn painted_pixels(&self) -> u64 {
+        self.painted_pixels
+    }
+
+    /// Replaces the content of a buffer by the frame.
+    ///
+    /// The buffer holds rows without padding, from top to bottom. Each pixel is red, green,
+    /// blue and alpha, with alpha multiplied into the others.
+    pub fn paint(&mut self, frame: &Frame<'_>, buffer: &mut [u8]) -> Result<(), PaintError> {
+        let side = |side: u32| match u16::try_from(side) {
+            Ok(pixels) if (1..=MAX_PIXELS).contains(&side) => Ok(pixels),
+            _ => Err(PaintError::FrameSize),
+        };
+        let (width, height) = (side(frame.width)?, side(frame.height)?);
+        let pixels = usize::from(width) * usize::from(height);
+        let given = buffer.len();
+        let target = PixmapMut::new(width, height, buffer).ok_or(PaintError::BufferSize {
+            needed: pixels * 4,
+            given,
+        })?;
+        self.context.reset_with(ResetOptions {
+            size: Some((width, height)),
+            shrink: false,
+        });
+        for command in frame.commands {
+            match command {
+                Command::Box(shape) => self.draw_box(shape),
+            }
+        }
+        self.context.flush();
+        self.context.render(target, &mut self.resources);
+        self.painted_pixels += pixels as u64;
+        Ok(())
+    }
+
+    fn draw_box(&mut self, shape: &BoxShape) {
+        let outer = rect(shape.rect);
+        let radius = f64::from(shape.radius);
+        let border = f64::from(shape.border);
+        if shape.border == 0 || shape.border_color.a == 0 {
+            self.fill(outer, radius, shape.background);
+            return;
+        }
+        // A border that is not opaque shows the background through. Under an opaque one the
+        // background ends halfway, so its colour cannot shine out at round corners.
+        let hidden = if shape.border_color.a == 255 {
+            border / 2.0
+        } else {
+            0.0
+        };
+        self.fill(outer.inset(-hidden), radius - hidden, shape.background);
+        let inner = outer.inset(-border);
+        if inner.width() <= 0.0 || inner.height() <= 0.0 {
+            self.fill(outer, radius, shape.border_color);
+        } else if radius > 0.0 {
+            self.path.truncate(0);
+            self.outline(outer, radius);
+            self.outline(inner, radius - border);
+            self.context.set_paint(paint(shape.border_color));
+            self.context.set_fill_rule(Fill::EvenOdd);
+            self.context.fill_path(&self.path);
+            self.context.set_fill_rule(Fill::NonZero);
+        } else {
+            self.context.set_paint(paint(shape.border_color));
+            for side in [
+                Rect::new(outer.x0, outer.y0, outer.x1, inner.y0),
+                Rect::new(outer.x0, inner.y1, outer.x1, outer.y1),
+                Rect::new(outer.x0, inner.y0, inner.x0, inner.y1),
+                Rect::new(inner.x1, inner.y0, outer.x1, inner.y1),
+            ] {
+                self.context.fill_rect(&side);
+            }
+        }
+    }
+
+    fn fill(&mut self, rect: Rect, radius: f64, color: Color) {
+        if color.a == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
+        self.context.set_paint(paint(color));
+        if radius > 0.0 {
+            self.path.truncate(0);
+            self.outline(rect, radius);
+            self.context.fill_path(&self.path);
+        } else {
+            self.context.fill_rect(&rect);
+        }
+    }
+
+    /// Adds a shape to the path. Uses at most half of the shorter side as radius.
+    fn outline(&mut self, rect: Rect, radius: f64) {
+        if radius > 0.0 {
+            let shape = RoundedRect::from_rect(rect, radius);
+            self.path.extend(shape.path_elements(TOLERANCE));
+        } else {
+            self.path.extend(rect.path_elements(TOLERANCE));
+        }
+    }
+}
+
+fn rect(rect: PixelRect) -> Rect {
+    Rect::new(
+        rect.left.into(),
+        rect.top.into(),
+        rect.right.into(),
+        rect.bottom.into(),
+    )
+}
+
+fn paint(color: Color) -> AlphaColor<Srgb> {
+    AlphaColor::from_rgba8(color.r, color.g, color.b, color.a)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    fn frame(width: u32, height: u32) -> Frame<'static> {
+        Frame {
+            width,
+            height,
+            time: Duration::ZERO,
+            commands: &[],
+        }
+    }
+
+    #[test]
+    fn a_buffer_or_frame_of_the_wrong_size_is_an_error() {
+        let mut painter = Painter::new();
+        let wrong = PaintError::BufferSize {
+            needed: 24,
+            given: 20,
+        };
+        assert_eq!(painter.paint(&frame(3, 2), &mut [0; 20]), Err(wrong));
+        for (width, height) in [(0, 1), (1, 0), (MAX_PIXELS + 1, 1), (1, u32::MAX)] {
+            let refused = painter.paint(&frame(width, height), &mut []);
+            assert_eq!(refused, Err(PaintError::FrameSize));
+        }
+        assert_eq!(painter.painted_pixels(), 0);
+    }
+
+    #[test]
+    fn old_pixels_are_replaced() {
+        let mut painter = Painter::new();
+        let mut buffer = [200; 24];
+        assert_eq!(painter.paint(&frame(3, 2), &mut buffer), Ok(()));
+        assert_eq!(buffer, [0; 24]);
+        assert_eq!(painter.painted_pixels(), 6);
+    }
+}
