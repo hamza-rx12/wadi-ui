@@ -9,7 +9,7 @@ kept outside of this repository.
 | U02 | Text in every script | Done |
 | U03 | State that updates only what uses it | Done |
 | U04 | Draw only what changed | Ready for review |
-| U05 | A real window, and the extension point for panels | |
+| U05 | A real window, and the extension point for panels | Ready for review |
 
 U06 to U15 follow: input, popups, images, animation, lists, text fields, the GPU, desktop
 windows, accessibility and the first release.
@@ -21,7 +21,11 @@ windows, accessibility and the first release.
   after a number of lines. Family, size, weight, colour and alignment can be set.
 - State in signals and derived values. Bindings connect it to single properties, and lists follow
   the items of a signal. A trace says what ran and why.
-- An `App` that owns the fonts, glyphs and state of all its windows.
+- An `App` that owns the fonts, glyphs, state and events of all its windows.
+- Windows on Wayland with a title, limits for the size and fullscreen, at any scale. They follow
+  what the compositor wants, and draw only when something changed and somebody can see it.
+- Timers, messages from other threads, and files that the application waits for.
+- Surfaces with a role from outside of the library, such as a panel.
 - Adding, moving and removing at any time. An old handle never points to a newer element.
 - A role and a name on every element. They are stored and nothing reads them yet.
 - Pictures in memory at any size and scale, with a clock that only the test moves.
@@ -31,7 +35,7 @@ windows, accessibility and the first release.
 - Counters for layouts, placed elements, frames, shaped texts, bindings, marks and painted pixels.
   Tests count allocations themselves.
 
-Try it with `cargo run --example notes -- notes.png 1.6`.
+Try it with `cargo run --example counter` and `cargo run --example notes`.
 
 ## Decisions in U01
 
@@ -217,12 +221,44 @@ costs about 30 us more, however little of it shows.
 and input in U06 needs to know what is cut off. Opacity fades an element and everything in it as one
 picture. An opacity of 0 draws nothing.
 
+## Decisions in U05
+
+**The loop is one call of `poll`, not `calloop`.** Both were built and measured with the same window:
+
+| | Own loop | `calloop` |
+| --- | --- | --- |
+| Wakeups at rest | 0 | 0 |
+| Crates in the experiment | 31 | 38 |
+| Stripped program | 775 KB | 857 KB |
+
+We need timers, one way to wake it from other threads, and a list of files. That is about 100
+lines. The order is also ours: everything that has arrived is handled before the next picture, and
+events that a role read for others are handled before sleeping. `prepare_read` of `wayland-client`
+says that it returns `None` when events are waiting, but version 0.31 does not do that. A test
+found an application that slept with a closed window in its queue.
+
+**Drawing goes directly into the memory that the compositor reads.** `vello_cpu` writes red first and
+Wayland wants blue first, so the drawn areas are swapped afterwards, in place. For a label this
+takes 2.4 us, and for all of 2880x1800 pixels 2.8 ms. A second picture for this would take 20 MiB.
+
+**Each buffer remembers what changed since it was used.** The compositor may keep a buffer for as long
+as it likes. Then another one is used, at most three, and only what it lacks is drawn.
+
+**Reading comes before sending.** A compositor says why it ends a connection. If our next request fails
+first, `wayland-client` refuses to read that reason. So the loop reads once more before it sends.
+
+**A closed connection ends the application.** `App::run` returns an error and all windows are closed.
+Going on with a new connection would be possible, but nothing needs it yet.
+
+**`Window::tree` takes a function.** The other choice was a guard. With one, `tree.add(tree.root(), ..)`
+does not compile, and a guard that is kept too long would stop the window.
+
 ## Dependencies
 
 All are maintained and under permissive licences, like everything they bring along. The
-library uses 82 crates of others, 14 of them only while building. In U01 it was 27 and 7. The
-stripped notes example has 4.2 MiB instead of 1.4. Most of both comes from `parley`, with the
-tables of Unicode.
+library uses 105 crates of others. In U01 it was 27, and 82 before there were windows. The
+stripped notes example has 4.8 MiB, instead of 1.4 and 4.2. Most of both comes from `parley`, with
+the tables of Unicode.
 
 | Crate | Licence | For | Instead of |
 | --- | --- | --- | --- |
@@ -232,10 +268,19 @@ tables of Unicode.
 | `vello_cpu` 0.5 | Apache-2.0 or MIT | Drawing | `tiny-skia`, 4 to 7 times slower with pictures in the research |
 | `glifo` 0.6 | Apache-2.0 or MIT | Part of `vello_cpu`. Named only to make letters bolder | |
 | `skrifa` 0.50 | MIT or Apache-2.0 | Reads fonts for the ones above. Named to find damaged glyphs, and in the core to find out how far glyphs reach | |
+| `smithay-client-toolkit` 0.21 | MIT | Windows, monitors and shared memory, later pointer and keyboard | Writing all of it on `wayland-client`. It brings the protocols of panels along, unused |
+| `wayland-client` 0.31, `wayland-protocols` 0.32 | MIT | What the toolkit is made of. Named for fractional scale and for `SurfaceRole` | |
+| `rustix` 1.1 | Apache-2.0 or MIT | `poll` and `eventfd` without `unsafe`. The toolkit uses it too | `calloop`, see above |
+| `wayland-server` 0.31 | MIT | Only tests: a compositor in the same process | A real one, which is slower and does nothing wrong |
 | `png` 0.18 | MIT or Apache-2.0 | Emoji. Tests and examples also use it directly | |
 
 ## Known gaps
 
+- GNOME draws no title bars for others. Windows have none there until desktop windows get them.
+- The first picture of a window has scale 1. Compositors tell the scale only after it is shown.
+- A new window size is drawn completely, and needs new memory for each step while it is dragged.
+- `App::turn` can be called from a function of the application. A window whose elements are in use at
+  that moment is not drawn until later.
 - An element that moves far back in the order of drawing can take others along, which are then
   drawn too. That is never too little, but it can be more than needed.
 - An area that touches a text draws all glyphs of that text, also those outside of the area. A

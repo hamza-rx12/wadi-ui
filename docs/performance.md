@@ -161,6 +161,30 @@ Measured in turns with U03 on the same day, medians of 3 rounds:
 - Comparing the commands costs about 0.04 us for each. It is what makes the areas small.
 - A complete drawing of labels is 9% slower, because each text is cut at its bounds.
 
+## Windows
+
+`docs/prototypes/measure/session.sh 1.6 python3 docs/prototypes/measure/measure.py NAME COMMAND` in a
+hidden Sway with 2880x1800 pixels at scale 1.6. 8 seconds to settle, then 10 seconds.
+
+| U05 | Picture | PSS | Private | Context switches | Processor |
+| --- | --- | --- | --- | --- | --- |
+| `counter --still` | 512x320 | 3.5 MiB | 2.0 MiB | **0** | 0 |
+| `counter`, one change each second | 512x320 | 3.4 MiB | 2.0 MiB | 2.1 per second | 0.34 ms per second |
+| `counter --still`, as large as the screen | 2874x1755 | 12.9 MiB | 2.1 MiB | **0** | 0 |
+| `counter`, as large as the screen | 2874x1755 | 12.9 MiB | 2.1 MiB | 2.4 per second | 0.46 ms per second |
+| `notes`, with Arabic, Chinese and emoji | 896x576 | 9.9 MiB | 7.8 MiB | **0** | 0 |
+| Research: bar with three labels and a clock | 2880x51 | 6.0 MiB | 5.5 MiB | 1.0 per second | not measured |
+
+- The limit is 12 MiB for the window of the example at rest. It holds with 9.9 MiB. Without a window
+  the example took 9.7 MiB.
+- A picture is shared with the compositor, so half of it counts here. It takes 19 MiB for the whole
+  screen, which no code of ours can change. That is why the large counter is above 12 MiB.
+- A change is two wakeups and not one: the timer, and the answer of the compositor that the picture
+  was shown and the memory is free. Without the answer a window cannot know that it is hidden. Both
+  together take 0.34 ms of the processor.
+- The program of the research bar was not kept. So it is not known why it needed more memory and
+  only one wakeup.
+
 ## Counters
 
 These decide pass or fail in the tests.
@@ -180,6 +204,13 @@ These decide pass or fail in the tests.
 | Colour of one label | 0 | less than 70x20 |
 | Height of one row among 50 | at most 10 | only from that row down |
 | An element outside of a clip, or in a group with opacity 0 | not tested | 0, and no frame |
+
+| In a window | Pictures | Pixels painted | Requests to the compositor |
+| --- | --- | --- | --- |
+| At rest, or the same value again | 0 | 0 | 0 |
+| One number, set twice | 1 | less than a fifth of 150x100 | 1 commit |
+| 100 changes while hidden | 0 | 0 | 0 |
+| The same size again | 0 | 0 | 1 commit |
 
 | Change | Bindings run | Elements marked | Shaped |
 | --- | --- | --- | --- |

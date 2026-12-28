@@ -191,8 +191,10 @@ the picture. That would turn the expensive text case into the cheap picture case
 - A hidden window gets no frames, so its animations end.
 - Clocks wait for the next moment at which the shown text changes, not one second.
 - A blinking text cursor stops after a few quiet seconds.
-- Large windows may release their second buffer when quiet. At 2880x1800 it takes 20 MiB.
-  To be tested in U05.
+- A window that was quiet for five seconds gives its second buffer back. At 2880x1800 it takes
+  20 MiB.
+- The answer of the compositor to a picture ends the sleep too. So a change is two wakeups:
+  one for its reason, and one shortly after for the answer.
 
 The prototypes had 0 wakeups when nothing changed. This is a pass or fail test in every
 milestone, because it does not vary between runs, unlike power.

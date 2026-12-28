@@ -49,12 +49,13 @@ Dependencies point one way, from the shell repository to the library.
 |---|---|
 | `taffy`, `parley` with its `fontique` and `skrifa` | `wadi-ui-core` |
 | `vello_cpu` with its `glifo` and `skrifa`; `vello_gpu` and `wgpu` when `gpu` is on | `wadi-ui-render` |
-| `wayland-client`, `smithay-client-toolkit`, `calloop`, `xkbcommon` | `wadi-ui-wayland` |
+| `wayland-client`, `wayland-protocols`, `smithay-client-toolkit`, `xkbcommon` | `wadi-ui-wayland` |
+| `rustix`, for waiting on files and timers | `wadi-ui` |
 | `accesskit` (optional system link) | `wadi-ui-core` and the backend |
 | `wayland-protocols-wlr` | `wadi-layer-shell` |
 | `mlua`, `zbus` | `wadi-shell` |
 
-Vello, `smithay-client-toolkit` and `calloop` stay out of the public API, so replacing one does not break applications.
+Vello, `smithay-client-toolkit` and `rustix` stay out of the public API, so replacing one does not break applications. `calloop` was planned here too, but one call of `poll` was enough, see [roadmap.md](roadmap.md).
 
 `smithay-client-toolkit` always compiles the panel protocols, even for apps that never use them. That is acceptable as a hidden detail. Our own API must not expose them.
 
@@ -74,11 +75,13 @@ Backends differ, so optional abilities such as blur are asked for and may be ref
 
 ```rust
 pub trait SurfaceRole {
-    fn attach(&mut self, connection: &Connection, surface: &WlSurface);
-    fn dispatch(&mut self) -> Vec<RoleEvent>;            // new size, or closed
-    fn adopt_popup(&mut self, popup: &XdgPopup) -> bool; // menus opened from it
+    fn attach(&mut self, connection: &Connection, surface: &WlSurface) -> Result<(), Box<dyn Error>>;
+    fn dispatch(&mut self) -> Result<Vec<RoleEvent>, Box<dyn Error>>; // new size, or closed
+    fn adopt_popup(&mut self, popup: &XdgPopup) -> bool;              // menus, comes with U07
 }
 ```
+
+These are the only types of another library in the public API. An application opens such a surface with `App::open_with_role` and gets a `Window`.
 
 `wadi-layer-shell` implements it for panels. A lock screen could use the same route, but that is untested.
 
