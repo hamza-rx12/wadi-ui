@@ -5,6 +5,7 @@
 //! start and stop timers, or let the loop turn.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::VecDeque;
 use std::fmt;
 use std::io;
 use std::ops::ControlFlow;
@@ -79,7 +80,7 @@ pub(crate) struct Events {
     /// Kept up to date once somebody asked for it.
     pub(crate) monitors: OnceCell<Signal<Vec<Monitor>>>,
     /// What waited for windows that are closed now.
-    pub(crate) closed: RefCell<Vec<Box<dyn FnOnce()>>>,
+    pub(crate) closed: RefCell<VecDeque<Box<dyn FnOnce()>>>,
     pub(crate) on_error: RefCell<Option<OnError>>,
     pub(crate) wakeups: Cell<u64>,
     /// [`QUIET`], or less in tests.
@@ -113,7 +114,7 @@ impl Events {
             watches: RefCell::new(Vec::new()),
             waker: OnceCell::new(),
             monitors: OnceCell::new(),
-            closed: RefCell::new(Vec::new()),
+            closed: RefCell::new(VecDeque::new()),
             on_error: RefCell::new(None),
             wakeups: Cell::new(0),
             quiet: Cell::new(QUIET),
@@ -276,10 +277,15 @@ impl Events {
 
     /// Runs what waited for windows that are closed. Returns whether there was something.
     fn run_closed(&self) -> bool {
-        let closed = self.closed.take();
-        let any = !closed.is_empty();
-        closed.into_iter().for_each(|run| run());
-        any
+        // Those that come meanwhile wait for the next time. If one panics, the others are left.
+        let count = self.closed.borrow().len();
+        for _ in 0..count {
+            let next = self.closed.borrow_mut().pop_front();
+            if let Some(run) = next {
+                run();
+            }
+        }
+        count > 0
     }
 
     fn run_timers(&self) {

@@ -14,7 +14,7 @@ pub struct MonitorId(u32);
 /// A monitor.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Monitor {
-    /// For [`Wayland::set_fullscreen`](crate::Wayland::set_fullscreen).
+    /// Names it, for example to ask for a window that is as large.
     pub id: MonitorId,
     /// A short name such as `DP-1`. It usually stays the same.
     pub name: String,

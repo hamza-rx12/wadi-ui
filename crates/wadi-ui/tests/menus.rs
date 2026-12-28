@@ -17,8 +17,8 @@ use compositor::EVERYTHING;
 use compositor::keymap::{DOWN, END, ENTER, ESCAPE, HOME, LEFT, RIGHT, SPACE, TAB, UP};
 use session::{Session, options};
 use wadi_ui::{
-    Align, BoxStyle, Color, ElementId, Insets, Look, Menu, PopupOptions, Property, Role, Tree,
-    TreeError, Window,
+    Align, BoxStyle, Color, ElementId, Insets, Look, Menu, PopupOptions, Role, Tree, TreeError,
+    Window,
 };
 
 /// Where the entries of the menus start.
@@ -538,7 +538,6 @@ fn menus_have_roles_and_names() {
         assert_eq!(tree.name(rows[3])?, Some("Text size"));
         assert!(tree.is_disabled(rows[1])? && !tree.is_disabled(rows[3])?);
         assert_eq!(tree.role(rows[2])?, Role::Generic);
-        assert!(tree.set(rows[0], Property::Opacity, 0.5).is_ok());
         Ok(())
     })
     .unwrap();

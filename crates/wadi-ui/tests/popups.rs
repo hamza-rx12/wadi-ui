@@ -10,6 +10,7 @@ mod fonts;
 mod session;
 
 use std::cell::{Cell, RefCell};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -823,4 +824,23 @@ fn a_chain_of_menus_can_open_at_once() {
     assert_eq!(session.compositor.desk.popups(), [3, 2, 1]);
     press_key(&mut session, ESCAPE);
     assert_eq!(are_open(&menus), [true, true, false]);
+}
+
+#[test]
+fn a_panic_after_closing_does_not_stop_the_others() {
+    let mut session = Session::new(EVERYTHING);
+    let (window, button) = with_button(&mut session, 50.0, 40.0);
+    let popup = window.open_popup(PopupOptions::beside(button));
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let (first, second) = (Rc::clone(&log), Rc::clone(&log));
+    popup.on_closed(move || first.borrow_mut().push("popup"));
+    popup.on_closed(|| panic!("on purpose"));
+    window.on_closed(move || second.borrow_mut().push("window"));
+    window.close();
+    let app = session.app.clone();
+    let turn = || app.turn(Some(Duration::ZERO)).map(drop);
+    assert!(catch_unwind(AssertUnwindSafe(turn)).is_err());
+    assert_eq!(*log.borrow(), ["popup"]);
+    turn().unwrap();
+    assert_eq!(*log.borrow(), ["popup", "window"]);
 }
