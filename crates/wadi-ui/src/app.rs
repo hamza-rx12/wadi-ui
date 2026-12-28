@@ -8,7 +8,7 @@ use std::os::unix::net::UnixStream;
 use std::rc::Rc;
 use std::time::Duration;
 
-use wadi_ui_core::{BindingError, Derived, FontError, Fonts, Runtime, Signal, Viewport};
+use wadi_ui_core::{BindingError, Derived, FontError, Fonts, Runtime, Signal, View, Viewport};
 use wadi_ui_render::Painter;
 use wadi_ui_wayland::{SurfaceId, SurfaceRole, Wayland, WindowOptions};
 
@@ -162,6 +162,18 @@ impl App {
         drop(on_close);
     }
 
+    /// Brings a view up to date before it is drawn, also with what is under the pointer now.
+    pub(crate) fn arrange(&self, view: &mut View) {
+        for _ in 0..MAX_ROUNDS {
+            // Before the fonts are borrowed, because closures can use them too.
+            view.tree_mut().update();
+            if !view.arrange(&mut self.shared().fonts) {
+                return;
+            }
+        }
+        view.tree_mut().update();
+    }
+
     /// The backend, if there is one. No function of the application may run meanwhile.
     pub(crate) fn with_backend<R>(&self, with: impl FnOnce(&mut Wayland) -> R) -> Option<R> {
         self.events.wayland.borrow_mut().as_mut().map(with)
@@ -291,6 +303,10 @@ impl App {
         &self.runtime
     }
 }
+
+/// So often a frame starts again because something else is under the pointer. A button that jumps
+/// away from the pointer would never settle.
+pub(crate) const MAX_ROUNDS: usize = 3;
 
 /// The size until the compositor has chosen one.
 fn viewport(size: (u32, u32)) -> Viewport {

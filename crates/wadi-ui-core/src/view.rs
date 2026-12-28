@@ -7,9 +7,11 @@ use crate::Color;
 use crate::areas::Areas;
 use crate::arena::{Arena, ElementId};
 use crate::command::{BoxShape, ClipShape, Command, PixelRect, Shape, TextShape};
+use crate::dispatch::Dispatch;
+use crate::focus::FocusRing;
 use crate::fonts::Fonts;
 use crate::layout;
-use crate::pixels::{self, Span, Viewport};
+use crate::pixels::{self, ChildSpans, Span, Viewport};
 use crate::state::Runtime;
 use crate::tree::{Element, Tree};
 
@@ -71,18 +73,21 @@ impl Frame<'_> {
 /// A tree of elements, shown at one size and scale.
 #[derive(Debug)]
 pub struct View {
-    tree: Tree,
+    pub(crate) tree: Tree,
     /// Tells this view from others. See [`Tree::shown_by`].
     identity: Arc<()>,
-    viewport: Viewport,
+    pub(crate) viewport: Viewport,
     commands: Vec<Command>,
     /// The commands of the last frame, and its size. The memory is used in turns.
     last_commands: Vec<Command>,
     last_size: Option<(u32, u32)>,
+    /// Whether something else can be under the pointer now.
+    pub(crate) has_moved: bool,
     changed: Areas,
     show_changes: bool,
     /// The coloured areas, and when each one ends.
     flashes: Vec<(PixelRect, Duration)>,
+    pub(crate) dispatch: Dispatch,
     counters: Counters,
 }
 
@@ -96,9 +101,11 @@ impl View {
             commands: Vec::new(),
             last_commands: Vec::new(),
             last_size: None,
+            has_moved: false,
             changed: Areas::new(),
             show_changes: false,
             flashes: Vec::new(),
+            dispatch: Dispatch::default(),
             counters: Counters::default(),
         }
     }
@@ -155,15 +162,37 @@ impl View {
         }
     }
 
+    /// Gets ready for a frame: lays out, and finds out what is under the pointer now. If that is
+    /// something else than before, this returns `true`. Then call [`Tree::update`] and this once
+    /// more, so that everything follows.
+    ///
+    /// Something that moves away when the pointer is over it never settles. Give up at some time.
+    pub fn arrange(&mut self, fonts: &mut Fonts) -> bool {
+        self.lay_out(fonts);
+        std::mem::take(&mut self.has_moved) && self.hover()
+    }
+
+    fn lay_out(&mut self, fonts: &mut Fonts) {
+        self.tree.show_in(&self.identity, fonts);
+        // The clip, the opacity and the shape of an element also count for the pointer.
+        self.has_moved |= self.tree.changed;
+        let shaped = fonts.shaped;
+        let size = self.viewport.physical_size();
+        let work = layout::run(&mut self.tree, fonts, size, self.viewport.scale());
+        self.counters.layouts += u64::from(work.any);
+        self.counters.placed += work.placed;
+        self.counters.shaped += fonts.shaped - shaped;
+    }
+
     /// Returns what to draw now, or `None` if the last frame still looks the same.
     ///
     /// Bindings that wait run first. Call [`Tree::update`] before, if something is borrowed that
-    /// their closures could need.
+    /// their closures could need, and [`View::arrange`], if there is a pointer.
     ///
     /// `now` is the time since any fixed moment. The view never reads a clock itself.
     pub fn frame(&mut self, now: Duration, fonts: &mut Fonts) -> Option<Frame<'_>> {
         self.tree.update();
-        self.tree.show_in(&self.identity, fonts);
+        self.lay_out(fonts);
         let size = self.viewport.physical_size();
         self.changed.clear();
         if !self.flashes.is_empty() {
@@ -172,7 +201,7 @@ impl View {
             self.commands.retain(|command| !is_flash(command));
         }
         if std::mem::take(&mut self.tree.changed) {
-            self.collect(size, fonts);
+            self.collect(size);
         }
         if self.show_changes || !self.flashes.is_empty() {
             self.flash(now, PixelRect::sized(size.0, size.1));
@@ -192,13 +221,7 @@ impl View {
     }
 
     /// Makes the commands, and finds out where they differ from the last ones.
-    fn collect(&mut self, size: (u32, u32), fonts: &mut Fonts) {
-        let scale = self.viewport.scale();
-        let shaped = fonts.shaped;
-        let work = layout::run(&mut self.tree, fonts, size, scale);
-        self.counters.layouts += u64::from(work.any);
-        self.counters.placed += work.placed;
-        self.counters.shaped += fonts.shaped - shaped;
+    fn collect(&mut self, size: (u32, u32)) {
         std::mem::swap(&mut self.commands, &mut self.last_commands);
         self.commands.clear();
         if self.last_size != Some(size) {
@@ -207,9 +230,11 @@ impl View {
             self.changed = Areas::whole(size.0, size.1);
         }
         let root = self.tree.root();
+        let ring = self.tree.ringed().zip(self.tree.focus_ring);
         let mut collector = Collector {
             elements: &mut self.tree.elements,
-            scale,
+            scale: self.viewport.scale(),
+            ring,
             commands: &mut self.commands,
             changes: Changes {
                 last: &self.last_commands,
@@ -257,6 +282,8 @@ impl View {
 struct Collector<'a> {
     elements: &'a mut Arena<Element>,
     scale: f64,
+    /// The element that the keyboard is used on.
+    ring: Option<(ElementId, FocusRing)>,
     commands: &'a mut Vec<Command>,
     changes: Changes<'a>,
 }
@@ -331,7 +358,7 @@ impl Collector<'_> {
         let border = pixels::border(style.border, self.scale);
         let radius = pixels::scaled(style.radius, self.scale);
         let shape = BoxShape {
-            rect: rect(x, y),
+            rect: PixelRect::between(x, y),
             radius,
             background: style.background,
             border,
@@ -346,7 +373,7 @@ impl Collector<'_> {
         let mut clip = None;
         if style.clip {
             let shape = ClipShape {
-                rect: rect(inner_x, inner_y),
+                rect: PixelRect::between(inner_x, inner_y),
                 radius: (radius - border as f32).max(0.0),
             };
             visible = visible.intersect(shape.rect);
@@ -392,17 +419,42 @@ impl Collector<'_> {
             let bounds = text.bounds().intersect(visible);
             covered = self.push(id, hint, Shape::Text(text), bounds);
         }
-        let (mut before_x, mut before_y) = (None, None);
+        let mut children = ChildSpans::new((x, y), (inner_x, inner_y));
+        let mut ring = None;
         let mut index = 0;
         while let Some(child) = self.elements.at(id.index()).children.get(index).copied() {
-            let place = self.elements.at(child.index()).place;
-            let child_x = inner_x.child(x, before_x, place.x, place.width);
-            let child_y = inner_y.child(y, before_y, place.y, place.height);
-            (before_x, before_y) = (Some(child_x), Some(child_y));
+            let element = self.elements.at(child.index());
+            let radius = element.style.radius;
+            let (child_x, child_y) = children.next(element.place);
             covered = covered.union(self.visit(child, child_x, child_y, visible));
+            if let Some((_, style)) = self.ring.filter(|(ringed, _)| *ringed == child) {
+                ring = Some(self.ring_around(PixelRect::between(child_x, child_y), radius, style));
+            }
             index += 1;
         }
+        // Over the neighbours, which can be close.
+        if let Some(ring) = ring {
+            let bounds = ring.rect.intersect(visible);
+            covered = covered.union(self.push(id, hint, Shape::Box(ring), bounds));
+        }
         covered
+    }
+
+    /// The line around an element with the focus.
+    fn ring_around(&self, rect: PixelRect, radius: f32, style: FocusRing) -> BoxShape {
+        let width = pixels::border(style.width, self.scale);
+        let by = width + pixels::border(style.gap, self.scale);
+        let radius = match radius > 0.0 {
+            true => pixels::scaled(radius, self.scale) + by as f32,
+            false => 0.0,
+        };
+        BoxShape {
+            rect: rect.grown(by),
+            radius,
+            background: Color::TRANSPARENT,
+            border: width,
+            border_color: style.color,
+        }
     }
 
     /// Adds a command, unless no pixel of it can be seen.
@@ -469,16 +521,6 @@ impl Collector<'_> {
             element,
             end: 0,
         });
-    }
-}
-
-fn rect(x: Span, y: Span) -> PixelRect {
-    let ((left, right), (top, bottom)) = (x.pixels(), y.pixels());
-    PixelRect {
-        left,
-        top,
-        right,
-        bottom,
     }
 }
 

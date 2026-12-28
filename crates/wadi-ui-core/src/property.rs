@@ -9,6 +9,8 @@ use crate::{ElementId, Tree, TreeError};
 /// How much has to be done again after a change. A later one needs layout to start further out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Affects {
+    /// Only what the element does with input. What should look different follows its states.
+    Input,
     /// Only how the element looks.
     Paint,
     /// The glyphs of a label, and so its content.
@@ -35,6 +37,7 @@ enum Field<T> {
     Box(fn(&mut BoxStyle) -> &mut T),
     Text(fn(&mut TextStyle) -> &mut T),
     Content(fn(&T) -> &str),
+    Input(fn(&mut Tree, ElementId, T) -> Result<(), TreeError>),
 }
 
 /// Makes a [`Property`] of every line, and a comparison of every group. A field that is in a
@@ -111,6 +114,16 @@ impl Property<String> {
     });
 }
 
+#[allow(non_upper_case_globals)]
+impl Property<bool> {
+    /// Whether an element is disabled, see [`Tree::set_disabled`].
+    pub const Disabled: Self = Self(&Definition {
+        name: "Disabled",
+        affects: Affects::Input,
+        field: Field::Input(Tree::set_disabled),
+    });
+}
+
 impl<T> Property<T> {
     pub(crate) fn definition(self) -> &'static Definition<T> {
         self.0
@@ -151,6 +164,7 @@ impl Tree {
                 self.set_text_style(element, style)
             }
             Field::Content(text) => self.set_text(element, text(&value)),
+            Field::Input(set) => set(self, element, value),
         }
     }
 }

@@ -2,10 +2,11 @@
 
 use std::time::Duration;
 
-use wadi_ui_core::{Tree, View, Viewport};
+use wadi_ui_core::{Bounds, Cursor, ElementId, Input, Tree, TreeError, View, Viewport};
 use wadi_ui_render::{PaintError, PixelOrder};
 
 use crate::App;
+use crate::app::MAX_ROUNDS;
 
 /// Draws an interface into memory. Meant for tests, also those of applications.
 ///
@@ -135,11 +136,41 @@ impl Headless {
         self.now = self.now.saturating_add(by);
     }
 
+    /// Does what a person would do, and runs the functions of the elements for it. They see the
+    /// elements where the last [`Headless::draw`] put them.
+    pub fn input(&mut self, input: Input) {
+        self.view.input(input);
+        self.deliver();
+    }
+
+    fn deliver(&mut self) {
+        while let Some(call) = self.view.next_call(true) {
+            let answer = call.run();
+            self.view.answer(answer);
+        }
+    }
+
+    /// Where the last [`Headless::draw`] put an element.
+    pub fn bounds(&self, element: ElementId) -> Result<Bounds, TreeError> {
+        self.view.bounds(element)
+    }
+
+    /// The shape of the pointer where it is now.
+    pub fn cursor(&self) -> Cursor {
+        self.view.cursor()
+    }
+
     /// Updates what depends on state, and draws what looks different. Returns whether there was
     /// anything. A binding that fails does not stop it, see [`Tree::take_errors`].
     pub fn draw(&mut self) -> Result<bool, PaintError> {
-        // Before the application is borrowed, because closures can use it too.
-        self.view.tree_mut().update();
+        for _ in 0..MAX_ROUNDS {
+            self.app.arrange(&mut self.view);
+            // Something else can be under the pointer now.
+            if !self.view.has_input() {
+                break;
+            }
+            self.deliver();
+        }
         let mut shared = self.app.shared();
         let Some(frame) = self.view.frame(self.now, &mut shared.fonts) else {
             return Ok(false);

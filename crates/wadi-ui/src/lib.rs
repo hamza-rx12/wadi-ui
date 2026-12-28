@@ -39,9 +39,11 @@ pub use headless::{Counters, Headless, Picture};
 pub use messages::Sender;
 pub use timers::Timer;
 pub use wadi_ui_core::{
-    Align, BindingError, BoxStyle, Color, Derived, Direction, ElementId, Failure, FontError,
-    FontFamily, Insets, Justify, Length, MAX_DEPTH, MAX_FONT_SIZE, MAX_LENGTH, MAX_PIXELS,
-    Property, Role, Run, Signal, TextAlign, TextStyle, Tree, TreeError, Viewport, ViewportError,
+    Align, BindingError, Bounds, BoxStyle, Button, Color, Cursor, Derived, Direction, ElementId,
+    Event, Failure, FocusRing, FontError, FontFamily, Input, Insets, Justify, Key, KeyCode,
+    KeyPress, Length, MAX_DEPTH, MAX_FONT_SIZE, MAX_LENGTH, MAX_PIXELS, Modifiers, Pointer,
+    Property, Reply, Role, Run, Scroll, Shortcut, Signal, States, TextAlign, TextStyle, Tree,
+    TreeError, Viewport, ViewportError,
 };
 pub use wadi_ui_render::PaintError;
 /// For implementing a [`SurfaceRole`].

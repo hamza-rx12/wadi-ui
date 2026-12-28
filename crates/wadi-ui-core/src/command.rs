@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::pixels::Span;
 use crate::text::Glyphs;
 use crate::{Color, ElementId, pixels};
 
@@ -30,6 +31,28 @@ impl PixelRect {
             top: 0,
             right: width as i32,
             bottom: height as i32,
+        }
+    }
+
+    /// The box of an element.
+    pub(crate) fn between(x: Span, y: Span) -> Self {
+        let (left, right) = x.pixels();
+        let (top, bottom) = y.pixels();
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    /// The same, with this many pixels more on each side.
+    pub(crate) fn grown(self, by: i32) -> Self {
+        Self {
+            left: self.left.saturating_sub(by),
+            top: self.top.saturating_sub(by),
+            right: self.right.saturating_add(by),
+            bottom: self.bottom.saturating_add(by),
         }
     }
 

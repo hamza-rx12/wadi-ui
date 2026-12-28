@@ -1,0 +1,653 @@
+//! From input to the functions of the application.
+
+use std::collections::VecDeque;
+
+use crate::focus::Handler;
+use crate::hit;
+use crate::input::{Bounds, Button, Cursor, Event, Input, KeyCode, KeyPress, Pointer, Reply};
+use crate::input::{Modifiers, Scroll};
+use crate::{ElementId, TreeError, View};
+
+/// What waits, and where the pointer is.
+#[derive(Debug, Default)]
+pub(crate) struct Dispatch {
+    waiting: VecDeque<Input>,
+    steps: VecDeque<Step>,
+    current: Option<Step>,
+    /// Tells the answer of a function from that of an earlier one.
+    calls: u64,
+    /// In logical pixels.
+    position: Option<(f64, f64)>,
+    buttons: Vec<Button>,
+    /// Whether the element on which the first button went down gets what the pointer does. It
+    /// does not if it is disabled, or was in between.
+    is_followed: bool,
+    modifiers: Modifiers,
+}
+
+/// One event on its way from the inside out.
+#[derive(Debug)]
+struct Step {
+    event: Event,
+    path: Vec<ElementId>,
+    /// The next function: the place of its element in `path`, and its own among those there.
+    at: usize,
+    function: usize,
+    /// The keys that made a click.
+    keys: Option<KeyPress>,
+}
+
+/// A function of the application that is next. Run it while nothing is borrowed.
+#[derive(Debug)]
+pub struct Call {
+    number: u64,
+    handler: Handler,
+    event: Event,
+}
+
+/// What a function answered, for [`View::answer`].
+#[derive(Debug)]
+#[must_use]
+pub struct Answer {
+    number: u64,
+    reply: Reply,
+}
+
+impl Call {
+    /// Runs the function.
+    pub fn run(self) -> Answer {
+        Answer {
+            number: self.number,
+            reply: self.handler.run(&self.event),
+        }
+    }
+}
+
+/// Input. A backend tells what happened with [`View::input`], and then runs the functions of the
+/// application, one after the other:
+///
+/// ```
+/// # use std::cell::RefCell;
+/// # use wadi_ui_core::{Button, Input, Runtime, View, Viewport};
+/// # let view = RefCell::new(View::new(Viewport::new(200, 100, 1.0)?, &Runtime::new()));
+/// view.borrow_mut().input(Input::PointerMove { x: 10.0, y: 20.0 });
+/// view.borrow_mut().input(Input::ButtonDown(Button::Primary));
+/// loop {
+///     let Some(call) = view.borrow_mut().next_call(true) else {
+///         break;
+///     };
+///     let answer = call.run(); // The view is free, so the function can use it.
+///     view.borrow_mut().answer(answer);
+/// }
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+impl View {
+    /// Notes that something happened. Movements that follow each other become one.
+    pub fn input(&mut self, input: Input) {
+        let waiting = &mut self.dispatch.waiting;
+        match (waiting.back_mut(), input) {
+            (Some(last @ Input::PointerMove { .. }), Input::PointerMove { .. }) => *last = input,
+            (Some(Input::Scroll(last)), Input::Scroll(more)) => {
+                *last = Scroll {
+                    x: last.x + more.x,
+                    y: last.y + more.y,
+                    steps_x: last.steps_x + more.steps_x,
+                    steps_y: last.steps_y + more.steps_y,
+                };
+            }
+            _ => waiting.push_back(input),
+        }
+    }
+
+    /// Whether something waits for [`View::next_call`].
+    pub fn has_input(&self) -> bool {
+        let Dispatch { steps, current, .. } = &self.dispatch;
+        !self.dispatch.waiting.is_empty() || !steps.is_empty() || current.is_some()
+    }
+
+    /// The function that is next. `None` means that all input is handled.
+    ///
+    /// If `with_moves` is `false`, a movement that nothing follows stays where it is. The next
+    /// one can still take its place, so that only one of them counts for each frame.
+    ///
+    /// Elements are where the last frame showed them, because that is what somebody clicks on.
+    pub fn next_call(&mut self, with_moves: bool) -> Option<Call> {
+        loop {
+            if let Some(call) = self.continue_step() {
+                return Some(call);
+            }
+            if let Some(done) = self.dispatch.current.take()
+                && let Some(call) = self.finish(&done)
+            {
+                return Some(call);
+            }
+            self.check_held();
+            if let Some(step) = self.dispatch.steps.pop_front() {
+                self.dispatch.current = Some(step);
+            } else {
+                let waiting = &mut self.dispatch.waiting;
+                let input = waiting.pop_front()?;
+                if !with_moves && waiting.is_empty() && matches!(input, Input::PointerMove { .. }) {
+                    waiting.push_back(input);
+                    return None;
+                }
+                self.take(input);
+            }
+        }
+    }
+
+    /// Takes the answer of the function that ran. If there is none, because it panicked, the next
+    /// one gets the event.
+    pub fn answer(&mut self, answer: Answer) {
+        // If the function made the application handle more input, this is an old one.
+        if answer.number == self.dispatch.calls && answer.reply == Reply::Stop {
+            self.dispatch.current = None;
+        }
+    }
+
+    /// The shape of the pointer where it is now.
+    pub fn cursor(&self) -> Cursor {
+        let held = self.held();
+        let path = if held.is_empty() {
+            &self.tree.attention.hovered
+        } else {
+            &held
+        };
+        let is_enabled = |id: &ElementId| self.tree.is_enabled(*id);
+        let elements = path.iter().filter(|id| is_enabled(id));
+        let mut cursors = elements.filter_map(|id| self.tree.elements.get(*id)?.cursor);
+        cursors.next().unwrap_or_default()
+    }
+
+    /// Where the last layout put an element.
+    pub fn bounds(&self, element: ElementId) -> Result<Bounds, TreeError> {
+        self.tree.parent(element)?;
+        let scale = self.viewport.scale();
+        let logical = |length: f64| (length / scale) as f32;
+        let places = self.tree.ancestors(element);
+        let places = places.filter_map(|id| self.tree.elements.get(id));
+        let (mut x, mut y) = (0.0, 0.0);
+        for above in places {
+            x += f64::from(above.place.x);
+            y += f64::from(above.place.y);
+        }
+        let place = self.tree.elements.at(element.index()).place;
+        Ok(Bounds {
+            x: logical(x),
+            y: logical(y),
+            width: logical(place.width.into()),
+            height: logical(place.height.into()),
+        })
+    }
+
+    /// Finds the element under the pointer again, because the pointer or the elements moved.
+    /// Returns whether it is another one.
+    pub(crate) fn hover(&mut self) -> bool {
+        let hit = self.dispatch.position.and_then(|(x, y)| {
+            let scale = self.viewport.scale();
+            hit::test(&self.tree, self.viewport, (x * scale, y * scale))
+        });
+        let mut path = match hit {
+            Some(id) => self.tree.ancestors(id).collect(),
+            None => Vec::new(),
+        };
+        if !self.dispatch.buttons.is_empty() {
+            // Nothing else reacts while something is dragged.
+            let held = self.held();
+            path.retain(|id| held.contains(id));
+        }
+        let old = self.tree.attention.hovered.clone();
+        if path == old {
+            return false;
+        }
+        let new = path.clone();
+        self.tree.attend(|attention| attention.hovered = path);
+        for id in old.iter().filter(|id| !new.contains(id)) {
+            self.tell(Event::Leave, *id);
+        }
+        for id in new.iter().rev().filter(|id| !old.contains(id)) {
+            self.tell(Event::Enter, *id);
+        }
+        true
+    }
+
+    /// The element on which the first button went down, and those around it. If it was removed,
+    /// the nearest one around it takes its place.
+    fn held(&self) -> Vec<ElementId> {
+        let held = &self.tree.attention.held;
+        match held.iter().find(|id| self.tree.contains(**id)) {
+            Some(id) => self.tree.ancestors(*id).collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// Ends a press on something that is disabled by now.
+    fn check_held(&mut self) {
+        let held = self.held();
+        if held.first().is_some_and(|id| !self.tree.is_enabled(*id)) {
+            self.cancel(held);
+        }
+    }
+
+    /// Tells an element that its press is over, if it knows about one.
+    fn cancel(&mut self, held: Vec<ElementId>) {
+        if std::mem::take(&mut self.dispatch.is_followed) {
+            self.tree.attend(|attention| attention.pressed = None);
+            self.send(Event::Cancel, held);
+        }
+    }
+
+    /// Finds out whom a new input is for.
+    fn take(&mut self, input: Input) {
+        match input {
+            Input::PointerMove { x, y } => {
+                self.dispatch.position = Some((x, y));
+                self.hover();
+                if self.dispatch.buttons.is_empty() || self.dispatch.is_followed {
+                    let path = self.pointed();
+                    self.send_enabled(Event::Move(NOWHERE), path);
+                }
+            }
+            Input::PointerLeave => {
+                self.dispatch.position = None;
+                if !std::mem::take(&mut self.dispatch.buttons).is_empty() {
+                    let held = self.held();
+                    self.cancel(held);
+                    self.tree.attention.held.clear();
+                }
+                self.hover();
+            }
+            Input::ButtonDown(button) => self.press(button),
+            Input::ButtonUp(button) => self.release(button),
+            Input::Scroll(scroll) => {
+                // A list scrolls, also with the pointer over a row that is disabled.
+                let path = self.pointed();
+                let is_disabled = |id: &ElementId| self.tree.is_disabled(*id) == Ok(true);
+                let enabled = path.iter().rposition(is_disabled).map_or(0, |at| at + 1);
+                self.send(Event::Scroll(scroll, NOWHERE), path[enabled..].to_vec());
+            }
+            Input::KeyDown(key) => self.key(key, false),
+            Input::KeyRepeat(key) => self.key(key, true),
+            Input::KeyUp(key) => {
+                let event = Event::KeyUp(KeyPress {
+                    key,
+                    modifiers: self.dispatch.modifiers,
+                    is_repeat: false,
+                });
+                let path = self.focused();
+                self.send_enabled(event, path);
+            }
+            Input::Modifiers(modifiers) => self.dispatch.modifiers = modifiers,
+            Input::Active(is_active) => {
+                self.dispatch.modifiers = Modifiers::NONE;
+                self.tree
+                    .attend(|attention| attention.is_active = is_active);
+            }
+        }
+    }
+
+    fn press(&mut self, button: Button) {
+        let buttons = &mut self.dispatch.buttons;
+        if buttons.contains(&button) {
+            return;
+        }
+        buttons.push(button);
+        if buttons.len() == 1 {
+            let held = self.tree.attention.hovered.clone();
+            let is_enabled = held.first().is_some_and(|id| self.tree.is_enabled(*id));
+            self.tree.attention.held = held;
+            self.dispatch.is_followed = is_enabled;
+        }
+        if !self.dispatch.is_followed {
+            return;
+        }
+        let path = self.held();
+        if button == Button::Primary {
+            let reacts = |id: &&ElementId| !self.tree.handlers(**id).is_empty();
+            let pressed = path.iter().find(reacts).copied();
+            let element = |id: &ElementId| self.tree.elements.get(*id);
+            let can_focus = |id: &&ElementId| element(id).is_some_and(|e| e.focusable);
+            // Beside of everything, the focus stays where it is.
+            let focused = path.iter().find(can_focus).copied();
+            self.tree.attend(|attention| {
+                attention.by_keyboard = false;
+                attention.pressed = pressed;
+                attention.focused = focused.or(attention.focused);
+            });
+        }
+        self.send_enabled(Event::Press(button, NOWHERE), path);
+    }
+
+    fn release(&mut self, button: Button) {
+        let buttons = &mut self.dispatch.buttons;
+        let Some(at) = buttons.iter().position(|held| *held == button) else {
+            return; // It went down somewhere else.
+        };
+        buttons.remove(at);
+        let is_last = buttons.is_empty();
+        if self.dispatch.is_followed {
+            let held = self.held();
+            self.send_enabled(Event::Release(button, NOWHERE), held);
+        }
+        if button == Button::Primary {
+            let pressed = self.tree.attention.pressed;
+            self.tree.attend(|attention| attention.pressed = None);
+            let is_over = |id: &ElementId| self.tree.attention.hovered.contains(id);
+            if let Some(pressed) = pressed.filter(is_over) {
+                let path = self.tree.ancestors(pressed).collect();
+                self.send_enabled(Event::Click, path);
+            }
+        }
+        if is_last {
+            self.tree.attention.held.clear();
+            self.hover();
+        }
+    }
+
+    fn key(&mut self, key: crate::input::Key, is_repeat: bool) {
+        let modifiers = self.dispatch.modifiers;
+        let is_plain = !modifiers.ctrl && !modifiers.alt && !modifiers.logo;
+        if is_plain && key.code != KeyCode::Other {
+            self.tree.attend(|attention| attention.by_keyboard = true);
+        }
+        let press = KeyPress {
+            key,
+            modifiers,
+            is_repeat,
+        };
+        let path = self.focused();
+        self.send_enabled(Event::KeyDown(press), path);
+    }
+
+    /// Whom pointer events are for.
+    fn pointed(&self) -> Vec<ElementId> {
+        if self.dispatch.buttons.is_empty() {
+            self.tree.attention.hovered.clone()
+        } else {
+            self.held()
+        }
+    }
+
+    /// Whom keys are for.
+    fn focused(&self) -> Vec<ElementId> {
+        let focused = self.tree.attention.focused;
+        self.tree
+            .ancestors(focused.unwrap_or(self.tree.root()))
+            .collect()
+    }
+
+    fn send(&mut self, event: Event, path: Vec<ElementId>) {
+        self.dispatch.steps.push_back(Step {
+            event,
+            path,
+            at: 0,
+            function: 0,
+            keys: None,
+        });
+    }
+
+    /// Sends an event, unless its element is disabled.
+    fn send_enabled(&mut self, event: Event, path: Vec<ElementId>) {
+        if path.first().is_some_and(|id| self.tree.is_enabled(*id)) {
+            self.send(event, path);
+        }
+    }
+
+    /// Sends an event to one element and not to its parents.
+    fn tell(&mut self, event: Event, element: ElementId) {
+        if !self.tree.handlers(element).is_empty() {
+            self.send(event, vec![element]);
+        }
+    }
+
+    /// The next function for the current event.
+    fn continue_step(&mut self) -> Option<Call> {
+        let step = self.dispatch.current.as_mut()?;
+        while let Some(element) = step.path.get(step.at).copied() {
+            if let Some(handler) = self.tree.handlers(element).get(step.function) {
+                step.function += 1;
+                let (event, handler) = (step.event, handler.clone());
+                let event = self.seen_from(event, element);
+                return Some(self.call(handler, event));
+            }
+            step.at += 1;
+            step.function = 0;
+        }
+        None
+    }
+
+    fn call(&mut self, handler: Handler, event: Event) -> Call {
+        self.dispatch.calls += 1;
+        Call {
+            number: self.dispatch.calls,
+            handler,
+            event,
+        }
+    }
+
+    /// Does what the view does itself, after no function stopped the event.
+    fn finish(&mut self, done: &Step) -> Option<Call> {
+        let press = match (done.event, done.keys) {
+            (Event::KeyDown(press), _) => press,
+            (Event::Click, Some(press)) => {
+                // Nobody was interested in the click.
+                let handler = self.tree.shortcut(&press)?;
+                return Some(self.call(handler, Event::KeyDown(press)));
+            }
+            _ => return None,
+        };
+        let modifiers = press.modifiers;
+        let only_shift = Modifiers {
+            shift: false,
+            ..modifiers
+        } == Modifiers::NONE;
+        if press.key.code == KeyCode::Tab && only_shift {
+            self.tree.move_focus(modifiers.shift);
+            return None;
+        }
+        if press.is_repeat {
+            return None;
+        }
+        let uses = [KeyCode::Enter, KeyCode::Character(' ')].contains(&press.key.code);
+        if uses && modifiers == Modifiers::NONE && self.tree.attention.focused.is_some() {
+            let path = self.focused();
+            self.send_enabled(Event::Click, path);
+            if let Some(step) = self.dispatch.steps.back_mut() {
+                step.keys = Some(press);
+            }
+            return None;
+        }
+        let handler = self.tree.shortcut(&press)?;
+        Some(self.call(handler, done.event))
+    }
+
+    /// The event with the position of the pointer in this element.
+    fn seen_from(&self, event: Event, element: ElementId) -> Event {
+        let pointer = || {
+            let bounds = self.bounds(element).unwrap_or_default();
+            let (x, y) = self.dispatch.position.unwrap_or_default();
+            Pointer {
+                x: x as f32 - bounds.x,
+                y: y as f32 - bounds.y,
+                width: bounds.width,
+                height: bounds.height,
+                modifiers: self.dispatch.modifiers,
+            }
+        };
+        match event {
+            Event::Move(_) => Event::Move(pointer()),
+            Event::Press(button, _) => Event::Press(button, pointer()),
+            Event::Release(button, _) => Event::Release(button, pointer()),
+            Event::Scroll(scroll, _) => Event::Scroll(scroll, pointer()),
+            other => other,
+        }
+    }
+}
+
+/// Until it is known which element the event goes to.
+const NOWHERE: Pointer = Pointer {
+    x: 0.0,
+    y: 0.0,
+    width: 0.0,
+    height: 0.0,
+    modifiers: Modifiers::NONE,
+};
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::{BoxStyle, Fonts, Length, Runtime, Viewport};
+
+    type Shared = Rc<RefCell<View>>;
+    /// Which box got what.
+    type Log = Rc<RefCell<Vec<(usize, Event)>>>;
+
+    /// Three boxes, each inside of the one before, that write down what they get.
+    fn nested() -> (Shared, [ElementId; 3], Log) {
+        let mut view = View::new(Viewport::new(100, 100, 1.0).unwrap(), &Runtime::new());
+        let log = Log::default();
+        let mut parent = view.tree().root();
+        let elements = [0, 1, 2].map(|depth| {
+            let style = BoxStyle {
+                width: Length::Px(100.0),
+                ..BoxStyle::default()
+            };
+            let tree = view.tree_mut();
+            parent = tree.add(parent, style).unwrap();
+            let log = Rc::clone(&log);
+            let write = move |event: &Event| {
+                log.borrow_mut().push((depth, *event));
+                Reply::Pass
+            };
+            tree.on_event(parent, write).unwrap();
+            parent
+        });
+        view.frame(Duration::ZERO, &mut Fonts::without_system());
+        (Rc::new(RefCell::new(view)), elements, log)
+    }
+
+    fn handle(view: &Shared) {
+        loop {
+            let Some(call) = view.borrow_mut().next_call(true) else {
+                return;
+            };
+            let answer = call.run();
+            view.borrow_mut().answer(answer);
+        }
+    }
+
+    fn press(view: &Shared) {
+        for input in [
+            Input::PointerMove { x: 5.0, y: 5.0 },
+            Input::ButtonDown(Button::Primary),
+        ] {
+            view.borrow_mut().input(input);
+        }
+        handle(view);
+    }
+
+    fn who(log: &Log, is_it: impl Fn(&Event) -> bool) -> Vec<usize> {
+        let log = log.take();
+        let events = log.iter().filter(|(_, event)| is_it(event));
+        events.map(|(who, _)| *who).collect()
+    }
+
+    #[test]
+    fn an_element_can_go_while_its_event_is_on_the_way() {
+        for (gone, press_goes_to) in [(2, vec![2, 1, 0]), (1, vec![2, 0]), (0, vec![2])] {
+            let (view, elements, log) = nested();
+            let shared = Rc::downgrade(&view);
+            let remove = move |event: &Event| {
+                if matches!(event, Event::Press(..)) {
+                    let view = shared.upgrade().unwrap();
+                    view.borrow_mut().tree_mut().remove(elements[gone]).unwrap();
+                }
+                Reply::Pass
+            };
+            let mut borrowed = view.borrow_mut();
+            borrowed.tree_mut().on_event(elements[2], remove).unwrap();
+            drop(borrowed);
+            press(&view);
+            assert_eq!(who(&log, |e| matches!(e, Event::Press(..))), press_goes_to);
+            // What is left gets the rest, before and after the next frame.
+            view.borrow_mut()
+                .input(Input::PointerMove { x: 6.0, y: 6.0 });
+            handle(&view);
+            let left: Vec<_> = (0..gone).rev().collect();
+            assert_eq!(who(&log, |e| matches!(e, Event::Move(_))), left);
+            view.borrow_mut().arrange(&mut Fonts::without_system());
+            view.borrow_mut().input(Input::ButtonUp(Button::Primary));
+            handle(&view);
+            assert_eq!(who(&log, |e| matches!(e, Event::Release(..))), left);
+        }
+    }
+
+    #[test]
+    fn a_function_can_handle_more_input_itself() {
+        let (view, elements, log) = nested();
+        let shared = Rc::downgrade(&view);
+        let click = move || {
+            let view = shared.upgrade().unwrap();
+            view.borrow_mut()
+                .input(Input::ButtonDown(Button::Secondary));
+            handle(&view);
+        };
+        view.borrow_mut()
+            .tree_mut()
+            .on_click(elements[2], click)
+            .unwrap();
+        press(&view);
+        view.borrow_mut().input(Input::ButtonUp(Button::Primary));
+        handle(&view);
+        let is_press = |event: &Event| matches!(event, Event::Press(Button::Secondary, _));
+        assert_eq!(who(&log, is_press), [2, 1, 0]);
+        assert!(!view.borrow().has_input());
+    }
+
+    #[test]
+    fn movements_are_joined_and_nothing_else_is_lost() {
+        let (view, _, log) = nested();
+        let mut borrowed = view.borrow_mut();
+        for x in 0..1000 {
+            borrowed.input(Input::PointerMove {
+                x: f64::from(x % 90),
+                y: 5.0,
+            });
+        }
+        for button in [Button::Primary, Button::Middle] {
+            borrowed.input(Input::ButtonDown(button));
+            borrowed.input(Input::ButtonUp(button));
+        }
+        let scroll = |y| {
+            Input::Scroll(Scroll {
+                y,
+                ..Scroll::default()
+            })
+        };
+        borrowed.input(scroll(1.0));
+        borrowed.input(scroll(2.5));
+        borrowed.input(Input::PointerMove { x: 7.0, y: 5.0 });
+        // The last movement may wait for the next frame.
+        let mut calls = 0;
+        while let Some(call) = borrowed.next_call(false) {
+            let answer = call.run();
+            borrowed.answer(answer);
+            calls += 1;
+        }
+        assert!(borrowed.has_input());
+        // Enter, move, 2 presses, 2 releases, a click and a scroll.
+        assert_eq!(calls, 3 * 8);
+        drop(borrowed);
+        let positions = |event: &Event| matches!(event, Event::Press(_, at) if at.x == 9.0);
+        assert_eq!(who(&log, positions), [2, 1, 0, 2, 1, 0]);
+        handle(&view);
+        assert_eq!(
+            who(&log, |e| matches!(e, Event::Move(at) if at.x == 7.0)),
+            [2, 1, 0]
+        );
+    }
+}

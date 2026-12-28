@@ -7,6 +7,8 @@
 //! 2. The edges of an element, after layout. Widths are never rounded, they follow from the
 //!    edges. Neighbours share an edge, so it lands on the same pixel for both.
 
+use crate::command::PixelRect;
+use crate::tree::Place;
 use std::fmt;
 
 /// The largest width or height of a view in physical pixels.
@@ -82,6 +84,24 @@ pub(crate) fn scaled(length: f32, scale: f64) -> f32 {
     (f64::from(length) * scale) as f32
 }
 
+/// Whether the pixel at a point belongs to a box with round corners. The point is not rounded.
+pub(crate) fn contains(rect: PixelRect, radius: f32, (x, y): (f64, f64)) -> bool {
+    let is_in = |at: f64, start: i32, end: i32| at >= f64::from(start) && at < f64::from(end);
+    if !is_in(x, rect.left, rect.right) || !is_in(y, rect.top, rect.bottom) {
+        return false;
+    }
+    let half = |start: i32, end: i32| (f64::from(end) - f64::from(start)) / 2.0;
+    let half_width = half(rect.left, rect.right);
+    let half_height = half(rect.top, rect.bottom);
+    let radius = f64::from(radius).min(half_width).min(half_height);
+    // How far the point is outside of the part between the middles of the corners.
+    let past = |at: f64, start: i32, half: f64| {
+        ((at - f64::from(start) - half).abs() - (half - radius)).max(0.0)
+    };
+    let past = past(x, rect.left, half_width).hypot(past(y, rect.top, half_height));
+    past <= radius
+}
+
 /// The width of a border in physical pixels: whole, and visible if there is one at all.
 pub(crate) fn border(width: f32, scale: f64) -> i32 {
     if width > 0.0 {
@@ -149,7 +169,7 @@ impl Span {
 
     /// The span of a child. `outer` is the parent with its border, `self` is without it, and
     /// `before` is the previous child.
-    pub(crate) fn child(self, outer: Self, before: Option<Self>, offset: f32, length: f32) -> Self {
+    fn child(self, outer: Self, before: Option<Self>, offset: f32, length: f32) -> Self {
         let edge = |offset: f32| {
             let exact = outer.start.exact + f64::from(offset);
             let shared = [self.start, self.end]
@@ -175,6 +195,34 @@ impl Span {
     /// the element is drawn, so text has the same place in equal boxes.
     pub(crate) fn text(self, offset: f32) -> i32 {
         self.start.pixel.saturating_add(round(offset.into()))
+    }
+}
+
+/// Works out the edges of children, one after the other. Drawing and finding what is under the
+/// pointer both use this, so they agree about every pixel.
+pub(crate) struct ChildSpans {
+    outer: (Span, Span),
+    inner: (Span, Span),
+    before: Option<(Span, Span)>,
+}
+
+impl ChildSpans {
+    /// `outer` is the parent with its border, and `inner` is without it.
+    pub(crate) fn new(outer: (Span, Span), inner: (Span, Span)) -> Self {
+        Self {
+            outer,
+            inner,
+            before: None,
+        }
+    }
+
+    pub(crate) fn next(&mut self, place: Place) -> (Span, Span) {
+        let (inner, outer) = (self.inner, self.outer);
+        let (before_x, before_y) = self.before.unzip();
+        let x = inner.0.child(outer.0, before_x, place.x, place.width);
+        let y = inner.1.child(outer.1, before_y, place.y, place.height);
+        self.before = Some((x, y));
+        (x, y)
     }
 }
 

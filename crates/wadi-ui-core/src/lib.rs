@@ -11,8 +11,12 @@ mod areas;
 mod arena;
 mod binding;
 mod command;
+mod dispatch;
+mod focus;
 mod fonts;
+mod hit;
 mod ink;
+mod input;
 mod layout;
 mod list;
 mod pixels;
@@ -27,7 +31,13 @@ pub use areas::Areas;
 pub use arena::ElementId;
 pub use binding::{BindingError, Failure, Run};
 pub use command::{BoxShape, ClipShape, Command, PixelRect, Shape, TextShape};
+pub use dispatch::{Answer, Call};
+pub use focus::FocusRing;
 pub use fonts::{FontError, Fonts};
+pub use input::{
+    Bounds, Button, Cursor, Event, Input, Key, KeyCode, KeyPress, Modifiers, Pointer, Reply,
+    Scroll, Shortcut, States,
+};
 pub use pixels::{MAX_PIXELS, Viewport, ViewportError};
 pub use property::Property;
 pub use state::{Derived, Runtime, Signal};

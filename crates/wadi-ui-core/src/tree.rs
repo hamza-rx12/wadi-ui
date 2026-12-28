@@ -9,9 +9,11 @@ use taffy::ClearState;
 
 use crate::arena::{Arena, ElementId};
 use crate::binding::{Binding, Bindings};
+use crate::focus::{FocusRing, Handler};
 use crate::fonts::Fonts;
+use crate::input::{Attention, Cursor, Shortcut, States};
 use crate::property::{Affects, Property};
-use crate::state::Runtime;
+use crate::state::{Derived, Runtime};
 use crate::style::BoxStyle;
 use crate::text::{Label, TextStyle};
 
@@ -54,6 +56,8 @@ pub enum TreeError {
     },
     /// Two items of a list have the same key. See [`Tree::bind_list`].
     SameKey,
+    /// The element cannot have the focus, or is disabled.
+    CannotFocus,
     /// No handle is left for another element.
     Full,
 }
@@ -72,6 +76,7 @@ impl fmt::Display for TreeError {
             }
             Self::InvalidStyle { property } => write!(f, "{property} is not a usable number"),
             Self::SameKey => write!(f, "two items of a list have the same key"),
+            Self::CannotFocus => write!(f, "the element cannot have the focus"),
             Self::Full => write!(f, "too many elements"),
         }
     }
@@ -92,6 +97,10 @@ pub enum Role {
     Group,
     /// Something to press.
     Button,
+    /// Something to turn on and off.
+    Switch,
+    /// Something to choose a number with.
+    Slider,
     /// A list. Its children are [`Role::ListItem`]s.
     List,
     /// An entry of a list.
@@ -121,14 +130,21 @@ pub(crate) struct Element {
     /// The place of its first command in the last picture. Only a hint, see `Changes`.
     pub(crate) drawn: u32,
     role: Role,
+    pub(crate) focusable: bool,
+    pub(crate) disabled: bool,
+    pub(crate) cursor: Option<Cursor>,
     /// Most elements have none, so it takes 8 bytes there.
     extras: Option<Box<Extras>>,
 }
 
 #[derive(Debug, Default)]
-struct Extras {
+pub(crate) struct Extras {
     name: Option<Box<str>>,
     bindings: Vec<Rc<dyn Binding>>,
+    pub(crate) handlers: Vec<Handler>,
+    pub(crate) states: Option<Derived<States>>,
+    /// The corners of its shape, if that is not the box.
+    pub(crate) outline: Option<Box<[(f32, f32)]>>,
 }
 
 impl Element {
@@ -142,6 +158,9 @@ impl Element {
             cache: taffy::Cache::new(),
             drawn: 0,
             role: Role::default(),
+            focusable: false,
+            disabled: false,
+            cursor: None,
             extras: None,
         }
     }
@@ -162,6 +181,9 @@ pub struct Tree {
     /// removed by now.
     pub(crate) unplaced: Vec<ElementId>,
     pub(crate) bindings: Bindings,
+    pub(crate) attention: Attention,
+    pub(crate) shortcuts: Vec<(Shortcut, Handler)>,
+    pub(crate) focus_ring: Option<FocusRing>,
     /// The view that used this tree last, and the state of its fonts. An application can swap
     /// the trees of two views, and then neither the layout nor `changed` belongs to the view
     /// that shows it now.
@@ -181,6 +203,9 @@ impl Tree {
             marked: 0,
             unplaced: vec![root],
             bindings: Bindings::new(runtime),
+            attention: Attention::default(),
+            shortcuts: Vec::new(),
+            focus_ring: Some(FocusRing::default()),
             shown_by: None,
         }
     }
@@ -318,6 +343,7 @@ impl Tree {
     /// Removes an element and everything inside of it.
     pub fn remove(&mut self, element: ElementId) -> Result<(), TreeError> {
         let parent = self.parent(element)?.ok_or(TreeError::Root)?;
+        self.leave(&[element], true);
         self.unlink(element, parent);
         self.mark(parent, Affects::Content);
         self.discard(vec![element]);
@@ -382,6 +408,18 @@ impl Tree {
         let fonts = &fonts.version;
         let same = |(by, with): &_| Arc::ptr_eq(by, view) && Arc::ptr_eq(with, fonts);
         if !self.shown_by.as_ref().is_some_and(same) {
+            if self
+                .shown_by
+                .as_ref()
+                .is_some_and(|(by, _)| !Arc::ptr_eq(by, view))
+            {
+                // The pointer was over the other view.
+                self.attend(|attention| {
+                    attention.hovered.clear();
+                    attention.held.clear();
+                    attention.pressed = None;
+                });
+            }
             self.forget_layout();
             self.shown_by = Some((Arc::clone(view), Arc::clone(fonts)));
         }
@@ -428,16 +466,25 @@ impl Tree {
         label.ok_or(TreeError::NotALabel)
     }
 
-    fn element(&self, id: ElementId) -> Result<&Element, TreeError> {
+    pub(crate) fn element(&self, id: ElementId) -> Result<&Element, TreeError> {
         self.elements.get(id).ok_or(TreeError::Removed)
     }
 
-    fn element_mut(&mut self, id: ElementId) -> Result<&mut Element, TreeError> {
+    /// What most elements do not have.
+    pub(crate) fn extras(&self, id: ElementId) -> Option<&Extras> {
+        self.elements.get(id)?.extras.as_deref()
+    }
+
+    pub(crate) fn extras_mut(&mut self, id: ElementId) -> Result<&mut Extras, TreeError> {
+        Ok(self.element_mut(id)?.extras.get_or_insert_default())
+    }
+
+    pub(crate) fn element_mut(&mut self, id: ElementId) -> Result<&mut Element, TreeError> {
         self.elements.get_mut(id).ok_or(TreeError::Removed)
     }
 
     /// Notes that something about an element changed, and forgets the results that it affects.
-    fn mark(&mut self, id: ElementId, affects: Affects) {
+    pub(crate) fn mark(&mut self, id: ElementId, affects: Affects) {
         self.changed = true;
         self.marked += 1;
         if affects == Affects::Text
@@ -480,6 +527,8 @@ impl Tree {
         if gone.is_empty() && children.starts_with(&rows) {
             return Ok(());
         }
+        self.leave(&gone, true);
+        let children = self.children(list)?;
         let known: HashSet<_> = rows.iter().chain(&gone).copied().collect();
         rows.extend(children.iter().filter(|child| !known.contains(child)));
         self.element_mut(list)?.children = rows;
