@@ -9,15 +9,19 @@
 
 mod arena;
 mod command;
+mod fonts;
 mod layout;
 mod pixels;
 mod style;
+mod text;
 mod tree;
 mod view;
 
 pub use arena::ElementId;
-pub use command::{BoxShape, Command, PixelRect};
+pub use command::{BoxShape, Command, PixelRect, TextShape};
+pub use fonts::{FontError, Fonts};
 pub use pixels::{MAX_PIXELS, Viewport, ViewportError};
 pub use style::{Align, BoxStyle, Color, Direction, Insets, Justify, Length, MAX_LENGTH};
+pub use text::{Font, FontFamily, Glyph, GlyphRun, Glyphs, MAX_FONT_SIZE, TextAlign, TextStyle};
 pub use tree::{MAX_DEPTH, Role, Tree, TreeError};
 pub use view::{Counters, Frame, View};

@@ -112,6 +112,8 @@ impl Painter {
         for command in frame.commands {
             match command {
                 Command::Box(shape) => self.draw_box(shape),
+                // The next change draws them.
+                Command::Text(_) => {}
             }
         }
         self.context.flush();

@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use random::Random;
 use wadi_ui_core::{
-    BoxStyle, Color, Command, Direction, ElementId, Insets, Justify, Length, PixelRect, Tree, View,
-    Viewport,
+    BoxStyle, Color, Command, Direction, ElementId, Fonts, Insets, Justify, Length, PixelRect,
+    Tree, View, Viewport,
 };
 
 const COLOR: Color = Color::rgb(255, 0, 0);
@@ -39,6 +39,13 @@ fn split(tree: &mut Tree, element: ElementId, random: &mut Random, levels: usize
 }
 
 /// How often each pixel is covered. Everything has to stay inside of the view.
+fn rect(command: &Command) -> Option<PixelRect> {
+    match command {
+        Command::Box(shape) => Some(shape.rect),
+        Command::Text(_) => None,
+    }
+}
+
 fn coverage(width: u32, height: u32, commands: &[Command]) -> Vec<u8> {
     let mut covered = vec![0; (width * height) as usize];
     let mut add = |rect: PixelRect, by: i8| {
@@ -49,7 +56,10 @@ fn coverage(width: u32, height: u32, commands: &[Command]) -> Vec<u8> {
             }
         }
     };
-    for Command::Box(shape) in commands {
+    for command in commands {
+        let Command::Box(shape) = command else {
+            continue;
+        };
         let rect = shape.rect;
         assert!(rect.left >= 0 && rect.right <= width as i32);
         assert!(rect.top >= 0 && rect.bottom <= height as i32);
@@ -84,7 +94,9 @@ fn neighbours_meet_without_gaps_or_overlaps() {
         let mut view = View::new(viewport);
         let tree = view.tree_mut();
         split(tree, tree.root(), &mut random, 2);
-        let frame = view.frame(Duration::ZERO).unwrap();
+        let frame = view
+            .frame(Duration::ZERO, &mut Fonts::without_system())
+            .unwrap();
         let covered = coverage(frame.width, frame.height, frame.commands);
         if covered.iter().any(|times| *times != 1) {
             wrong.push(seed);
@@ -120,8 +132,11 @@ fn shared_edges(seed: u64, justify: Justify) -> Vec<(i32, i32)> {
         };
         tree.add(tree.root(), style).unwrap();
     }
-    let commands = view.frame(Duration::ZERO).unwrap().commands;
-    let rects: Vec<PixelRect> = commands.iter().map(|Command::Box(s)| s.rect).collect();
+    let commands = view
+        .frame(Duration::ZERO, &mut Fonts::without_system())
+        .unwrap()
+        .commands;
+    let rects: Vec<PixelRect> = commands.iter().filter_map(rect).collect();
     let pairs = rects.windows(2).map(|pair| match direction {
         Direction::Row => (pair[0].right, pair[1].left),
         Direction::Column => (pair[0].bottom, pair[1].top),

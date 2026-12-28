@@ -16,7 +16,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use allocations::{allocations, live_bytes};
-use wadi_ui_core::{BoxStyle, Color, Direction, ElementId, Insets, Length, View, Viewport};
+use wadi_ui_core::{BoxStyle, Color, Direction, ElementId, Fonts, Insets, Length, View, Viewport};
 use wadi_ui_render::Painter;
 
 const RUNS: usize = 300;
@@ -81,6 +81,7 @@ fn measure(count: usize) {
     let viewport = Viewport::new(900, 562, 1.6).unwrap();
     let (width, height) = viewport.physical_size();
     let mut buffer = vec![0; width as usize * height as usize * 4];
+    let mut fonts = Fonts::without_system();
     println!("{count} boxes in {width}x{height} pixels");
 
     let start = Instant::now();
@@ -95,7 +96,7 @@ fn measure(count: usize) {
         build(&mut view, count);
         created.push(start.elapsed());
         let start = Instant::now();
-        assert!(view.frame(Duration::ZERO).is_some());
+        assert!(view.frame(Duration::ZERO, &mut fonts).is_some());
         first.push(start.elapsed());
     }
     show("create", created);
@@ -104,7 +105,7 @@ fn measure(count: usize) {
     let before = live_bytes();
     let mut view = View::new(viewport);
     let boxes = build(&mut view, count);
-    view.frame(Duration::ZERO);
+    view.frame(Duration::ZERO, &mut fonts);
     // The returned list of handles belongs to the application.
     let handles = size_of_val(&boxes[..]) as i64;
     let tree_bytes = live_bytes() - before - handles;
@@ -119,7 +120,7 @@ fn measure(count: usize) {
         let start = Instant::now();
         let tree = view.tree_mut();
         tree.set_style(changed, style(1 + (run % 2) as u8)).unwrap();
-        let frame = view.frame(Duration::ZERO).unwrap();
+        let frame = view.frame(Duration::ZERO, &mut fonts).unwrap();
         colour.push(start.elapsed());
         let asked = allocations();
         let start = Instant::now();
@@ -136,7 +137,7 @@ fn measure(count: usize) {
         };
         let start = Instant::now();
         view.tree_mut().set_style(changed, wide).unwrap();
-        assert!(view.frame(Duration::ZERO).is_some());
+        assert!(view.frame(Duration::ZERO, &mut fonts).is_some());
         size.push(start.elapsed());
     }
     show("one colour, commands", colour);

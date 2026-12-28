@@ -8,15 +8,22 @@ use taffy::{
     FlexboxContainerStyle, FlexboxItemStyle, JustifyContent, LayoutFlexboxContainer, LayoutInput,
     LayoutOutput, LayoutPartialTree, LengthPercentage, Line, NodeId, Rect, RequestedAxis, RunMode,
     Size, SizingMode, TraversePartialTree, compute_cached_layout, compute_flexbox_layout,
+    compute_leaf_layout,
 };
 
 use crate::arena::{Arena, ElementId};
+use crate::fonts::Fonts;
 use crate::pixels;
 use crate::style::{Align, BoxStyle, Direction, Justify, Length};
 use crate::tree::{Element, Place, Tree};
 
 /// Brings the place of every element up to date. Returns whether there was anything to do.
-pub(crate) fn run(tree: &mut Tree, (width, height): (u32, u32), scale: f64) -> bool {
+pub(crate) fn run(
+    tree: &mut Tree,
+    fonts: &mut Fonts,
+    (width, height): (u32, u32),
+    scale: f64,
+) -> bool {
     let root = node(tree.root());
     let size = Size {
         width: width as f32,
@@ -24,6 +31,7 @@ pub(crate) fn run(tree: &mut Tree, (width, height): (u32, u32), scale: f64) -> b
     };
     let mut pass = Pass {
         elements: &mut tree.elements,
+        fonts,
         scale,
         worked: false,
     };
@@ -44,7 +52,20 @@ pub(crate) fn run(tree: &mut Tree, (width, height): (u32, u32), scale: f64) -> b
             vertical_margins_are_collapsible: Line::FALSE,
         },
     );
-    pass.worked
+    let worked = pass.worked;
+    if worked {
+        // Only now the final width of every label is known.
+        for element in tree.elements.iter_mut() {
+            let (style, place) = (&element.style, element.place);
+            if let Some(label) = &mut element.label {
+                let around = pixels::scaled(style.padding.left, scale)
+                    + pixels::scaled(style.padding.right, scale)
+                    + 2.0 * pixels::border(style.border, scale) as f32;
+                label.place(fonts, scale, place.width - around);
+            }
+        }
+    }
+    worked
 }
 
 fn node(id: ElementId) -> NodeId {
@@ -53,6 +74,7 @@ fn node(id: ElementId) -> NodeId {
 
 struct Pass<'a> {
     elements: &'a mut Arena<Element>,
+    fonts: &'a mut Fonts,
     scale: f64,
     worked: bool,
 }
@@ -67,6 +89,26 @@ impl Pass<'_> {
 
     fn cache(&mut self, id: NodeId) -> &mut Cache {
         &mut self.elements.at_mut(id.into()).cache
+    }
+
+    /// Lays out an element without looking into the cache.
+    fn compute(&mut self, id: NodeId, inputs: LayoutInput) -> LayoutOutput {
+        self.worked = true;
+        let Element { style, label, .. } = self.elements.at_mut(id.into());
+        let Some(label) = label else {
+            return compute_flexbox_layout(self, id, inputs);
+        };
+        let (fonts, scale) = (&mut *self.fonts, self.scale);
+        let style = LayoutStyle { style, scale };
+        compute_leaf_layout(
+            inputs,
+            &style,
+            |_, _| 0.0,
+            |_, space| {
+                let (width, height) = label.measure(fonts, scale, space.width);
+                Size { width, height }
+            },
+        )
     }
 }
 
@@ -120,10 +162,7 @@ impl LayoutPartialTree for Pass<'_> {
     }
 
     fn compute_child_layout(&mut self, id: NodeId, inputs: LayoutInput) -> LayoutOutput {
-        compute_cached_layout(self, id, inputs, |pass, id, inputs| {
-            pass.worked = true;
-            compute_flexbox_layout(pass, id, inputs)
-        })
+        compute_cached_layout(self, id, inputs, Self::compute)
     }
 }
 

@@ -11,6 +11,10 @@ publish = false
 wadi-ui-core = { path = "crates/wadi-ui-core" }
 wadi-ui-render = { path = "crates/wadi-ui-render" }
 taffy = { version = "0.17.0", default-features = false, features = ["std", "flexbox"] }
+parley = { version = "0.14.0", default-features = false, features = ["std"] }
+# Only to choose features for `parley`: loading fontconfig when the first text appears saves
+# time at the start, and a system without it still works.
+fontique = { version = "0.14.0", default-features = false, features = ["system", "fontconfig-dlopen"] }
 # Exact, because a new version may change its API or its pixels.
 vello_cpu = { version = "=0.5.0", default-features = false, features = ["std", "u8_pipeline"] }
 # Only for tests and examples, to read and write pictures.
@@ -20,6 +24,14 @@ png = "0.18.1"
 missing_docs = "warn"
 # The library crates forbid it. Tests need one counting allocator.
 unsafe_code = "deny"
+
+# Shaping text in tests would take ten times as long otherwise. Our own crates stay as they are.
+[profile.dev.package."*"]
+opt-level = 2
+
+# Prints a message for every Chinese text otherwise, which means nothing to us.
+[profile.dev.package.icu_provider]
+debug-assertions = false
 
 [profile.release]
 lto = "thin"

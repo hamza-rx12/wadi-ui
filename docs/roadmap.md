@@ -59,23 +59,48 @@ This also covers changes outside of the window or in invisible elements.
 **Elements can be 128 levels deep.** `taffy` calls itself for every level. A debug build on a
 2 MiB stack ended the process between 200 and 400 levels. Adding more is an error instead.
 
-**Three dependencies.** All are maintained and under permissive licences, like everything
-they bring along. The library uses 27 crates of others, 7 of them only while building. The
-stripped notes example has 1.4 MiB.
-
-| Crate | Licence | For | Instead of |
-| --- | --- | --- | --- |
-| `taffy` 0.17 | MIT | Flexbox. The only dependency of the core | Writing our own, which would not pay off |
-| `vello_cpu` 0.5 | Apache-2.0 or MIT | Drawing, without its text and PNG features | `tiny-skia`, 4 to 7 times slower with pictures in the research |
-| `png` 0.18 | MIT or Apache-2.0 | Tests and examples only | |
-
 ## Decisions in U02
+
+**A label keeps its glyphs, not its layout.** The layout of `parley` takes about 4 KB for each
+label and is needed only while lines are broken. A new width therefore shapes a label again,
+but only if its lines can change.
+
+**The ellipsis is our own work,** because `parley` has none. The text is cut in the order in
+which it is read, and shaped again with its first direction. So the ellipsis is at the left
+of an Arabic line, and at the right of an English one that ends with Arabic words.
+
+**Fonts wait for the first text.** Finding the 763 fonts of this computer takes 13 ms, and a
+window without text does not pay it. fontconfig is loaded at that moment too. Linked normally
+it made each start 0.24 ms slower. Without fontconfig there are no system fonts, but no error.
+Font files are mapped into memory, not copied.
+
+**An application can say its language.** Chinese and Japanese share characters that look
+different. Without a language this computer shows the Japanese shapes for Chinese text.
 
 **An element can refuse to shrink.** Without that, long text beside a sidebar made the sidebar
 narrower.
 
+## Dependencies
+
+All are maintained and under permissive licences, like everything they bring along.
+
+| Crate | Licence | For | Instead of |
+| --- | --- | --- | --- |
+| `taffy` 0.17 | MIT | Flexbox | Writing our own, which would not pay off |
+| `parley` 0.14 | Apache-2.0 or MIT | Shaping, line breaks, both directions, fallback | `cosmic-text`, see the [research](stack-research.md) |
+| `fontique` 0.14 | Apache-2.0 or MIT | Part of `parley`. Named only to load fontconfig late | |
+| `vello_cpu` 0.5 | Apache-2.0 or MIT | Drawing | `tiny-skia`, 4 to 7 times slower with pictures in the research |
+| `png` 0.18 | MIT or Apache-2.0 | Emoji. Tests and examples also use it directly | |
+
 ## Known gaps
 
+- A changed text always runs layout, also if the label keeps its size.
+- A long text with a line limit is still shaped completely.
+- Thai and similar scripts wrap in the middle of words. The dictionaries of `parley` for them
+  would add 3 MB to every program.
+- All paragraphs of a label have the alignment and direction of the first one.
+- In debug builds, `icu_provider` prints a warning when Chinese or Japanese text is shaped.
+  This repository turns it off in `Cargo.toml`. Applications have to do the same.
 - Every frame is drawn completely. U04 changes that.
 - There is no `App` yet. A `Headless` owns one tree and one painter, and nothing is shared.
 - Frames do not say what changed or when to wake up. Nothing needs it before U04 and U09.

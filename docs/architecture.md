@@ -47,7 +47,7 @@ Dependencies point one way, from the shell repository to the library.
 
 | Dependency | Belongs to |
 |---|---|
-| `taffy`, `parley` | `wadi-ui-core` |
+| `taffy`, `parley` with its `fontique` | `wadi-ui-core` |
 | `vello_cpu`; `vello_gpu` and `wgpu` when `gpu` is on | `wadi-ui-render` |
 | `wayland-client`, `smithay-client-toolkit`, `calloop`, `xkbcommon` | `wadi-ui-wayland` |
 | `accesskit` (optional system link) | `wadi-ui-core` and the backend |

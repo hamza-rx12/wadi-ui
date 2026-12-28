@@ -6,7 +6,9 @@ use std::sync::Arc;
 use taffy::ClearState;
 
 use crate::arena::{Arena, ElementId};
+use crate::fonts::Fonts;
 use crate::style::BoxStyle;
+use crate::text::{Label, TextStyle};
 
 /// How many elements can be inside of each other.
 ///
@@ -23,6 +25,10 @@ pub enum TreeError {
     Root,
     /// An element cannot move into itself or one of its descendants.
     InsideItself,
+    /// A label holds text and cannot hold other elements.
+    InsideLabel,
+    /// The element holds no text. Only [`Tree::add_label`] makes one that does.
+    NotALabel,
     /// More than [`MAX_DEPTH`] elements would be inside of each other.
     TooDeep,
     /// The place is after the end of the children.
@@ -47,6 +53,8 @@ impl fmt::Display for TreeError {
             Self::Removed => write!(f, "the element was removed"),
             Self::Root => write!(f, "the root cannot be moved or removed"),
             Self::InsideItself => write!(f, "an element cannot move into itself"),
+            Self::InsideLabel => write!(f, "a label cannot hold other elements"),
+            Self::NotALabel => write!(f, "the element is not a label"),
             Self::TooDeep => write!(f, "more than {MAX_DEPTH} elements inside of each other"),
             Self::NoSuchPlace { index, len } => {
                 write!(f, "place {index} does not exist among {len} children")
@@ -66,6 +74,8 @@ pub enum Role {
     /// Nothing worth mentioning, such as a box that only arranges others.
     #[default]
     Generic,
+    /// Text to read.
+    Label,
     /// Elements that belong together.
     Group,
     /// Something to press.
@@ -91,6 +101,8 @@ pub(crate) struct Element {
     parent: Option<ElementId>,
     pub(crate) children: Vec<ElementId>,
     pub(crate) style: BoxStyle,
+    /// The text, if the element is a label. Most elements are not, so it takes 8 bytes there.
+    pub(crate) label: Option<Box<Label>>,
     pub(crate) place: Place,
     /// Earlier results of layout. Empty if this element or one inside of it changed.
     pub(crate) cache: taffy::Cache,
@@ -104,6 +116,7 @@ impl Element {
             parent,
             children: Vec::new(),
             style,
+            label: None,
             place: Place::default(),
             cache: taffy::Cache::new(),
             role: Role::default(),
@@ -121,9 +134,10 @@ pub struct Tree {
     root: ElementId,
     /// Whether anything changed that may be visible.
     pub(crate) changed: bool,
-    /// The view that used this tree last. An application can swap the trees of two views, and
-    /// then neither the layout nor `changed` belongs to the view that shows it now.
-    shown_by: Option<Arc<()>>,
+    /// The view that used this tree last, and the state of its fonts. An application can swap
+    /// the trees of two views, and then neither the layout nor `changed` belongs to the view
+    /// that shows it now.
+    shown_by: Option<(Arc<()>, Arc<()>)>,
 }
 
 impl Tree {
@@ -177,11 +191,69 @@ impl Tree {
         if self.depth(parent) + 1 >= MAX_DEPTH {
             return Err(TreeError::TooDeep);
         }
+        if self.element(parent)?.label.is_some() {
+            return Err(TreeError::InsideLabel);
+        }
         let element = Element::new(Some(parent), style);
         let id = self.elements.insert(element).ok_or(TreeError::Full)?;
         self.element_mut(parent)?.children.insert(index, id);
         self.mark_layout(parent);
         Ok(id)
+    }
+
+    /// Adds an element that shows a text, after the other children of `parent`.
+    ///
+    /// Its box can be styled like any other with [`Tree::set_style`].
+    pub fn add_label(
+        &mut self,
+        parent: ElementId,
+        text: &str,
+        style: TextStyle,
+    ) -> Result<ElementId, TreeError> {
+        style.check()?;
+        let id = self.add(parent, BoxStyle::default())?;
+        let element = self.element_mut(id)?;
+        element.label = Some(Box::new(Label::new(text, style)));
+        element.role = Role::Label;
+        Ok(id)
+    }
+
+    /// The text of a label.
+    pub fn text(&self, label: ElementId) -> Result<&str, TreeError> {
+        Ok(&self.label(label)?.text)
+    }
+
+    /// Replaces the text of a label.
+    pub fn set_text(&mut self, label: ElementId, text: &str) -> Result<(), TreeError> {
+        let current = self.label_mut(label)?;
+        if *current.text != *text {
+            current.text = text.into();
+            current.forget();
+            self.mark_layout(label);
+        }
+        Ok(())
+    }
+
+    /// The style of the text of a label.
+    pub fn text_style(&self, label: ElementId) -> Result<&TextStyle, TreeError> {
+        Ok(&self.label(label)?.style)
+    }
+
+    /// Replaces the style of the text of a label. A new colour shapes nothing again.
+    pub fn set_text_style(&mut self, label: ElementId, style: TextStyle) -> Result<(), TreeError> {
+        style.check()?;
+        let current = self.label_mut(label)?;
+        if current.style == style {
+            return Ok(());
+        }
+        let glyphs = current.style.glyphs_differ(&style);
+        current.style = style;
+        if glyphs {
+            current.forget();
+            self.mark_layout(label);
+        }
+        self.changed = true;
+        Ok(())
     }
 
     /// Moves an element with everything inside of it. Handles stay valid.
@@ -204,6 +276,9 @@ impl Tree {
         }
         if self.ancestors(parent).any(|above| above == element) {
             return Err(TreeError::InsideItself);
+        }
+        if self.element(parent)?.label.is_some() {
+            return Err(TreeError::InsideLabel);
         }
         if self.depth(parent) + self.height(element) >= MAX_DEPTH {
             return Err(TreeError::TooDeep);
@@ -283,21 +358,35 @@ impl Tree {
         Ok(())
     }
 
-    /// Starts again if another view used this tree before.
-    pub(crate) fn show_in(&mut self, view: &Arc<()>) {
-        let known = self.shown_by.as_ref();
-        if !known.is_some_and(|known| Arc::ptr_eq(known, view)) {
+    /// Starts again if another view used this tree before, or if there are new fonts.
+    pub(crate) fn show_in(&mut self, view: &Arc<()>, fonts: &Fonts) {
+        let fonts = &fonts.version;
+        let same = |(by, with): &_| Arc::ptr_eq(by, view) && Arc::ptr_eq(with, fonts);
+        if !self.shown_by.as_ref().is_some_and(same) {
             self.forget_layout();
-            self.shown_by = Some(Arc::clone(view));
+            self.shown_by = Some((Arc::clone(view), Arc::clone(fonts)));
         }
     }
 
-    /// Forgets every result of layout, because each one depends on the scale.
+    /// Forgets every result of layout and shaping, because each one depends on the scale.
     pub(crate) fn forget_layout(&mut self) {
         for element in self.elements.iter_mut() {
             element.cache.clear();
+            if let Some(label) = &mut element.label {
+                label.forget();
+            }
         }
         self.changed = true;
+    }
+
+    fn label(&self, id: ElementId) -> Result<&Label, TreeError> {
+        let label = self.element(id)?.label.as_deref();
+        label.ok_or(TreeError::NotALabel)
+    }
+
+    fn label_mut(&mut self, id: ElementId) -> Result<&mut Label, TreeError> {
+        let label = self.element_mut(id)?.label.as_deref_mut();
+        label.ok_or(TreeError::NotALabel)
     }
 
     fn element(&self, id: ElementId) -> Result<&Element, TreeError> {
@@ -414,6 +503,30 @@ mod tests {
         assert_eq!(tree.move_to(pair, above, 0), Err(TreeError::TooDeep));
         let single = tree.children(pair).unwrap()[0];
         assert_eq!(tree.move_to(single, above, 0), Ok(()));
+    }
+
+    #[test]
+    fn labels_hold_text_and_nothing_else() {
+        let mut tree = Tree::new();
+        let root = tree.root();
+        let label = tree.add_label(root, "one", TextStyle::default()).unwrap();
+        assert_eq!(tree.role(label), Ok(Role::Label));
+        tree.set_text(label, "two").unwrap();
+        assert_eq!(tree.text(label), Ok("two"));
+        let inside = Err(TreeError::InsideLabel);
+        assert_eq!(tree.add(label, BoxStyle::default()), inside);
+        let other = add(&mut tree, root);
+        assert_eq!(tree.move_to(other, label, 0), Err(TreeError::InsideLabel));
+        assert_eq!(tree.text(other), Err(TreeError::NotALabel));
+        assert_eq!(tree.set_text(other, "no"), Err(TreeError::NotALabel));
+        let style = TextStyle {
+            size: -1.0,
+            ..TextStyle::default()
+        };
+        let refused = TreeError::InvalidStyle { property: "size" };
+        assert_eq!(tree.add_label(root, "no", style.clone()), Err(refused));
+        assert_eq!(tree.set_text_style(label, style), Err(refused));
+        assert_eq!(tree.len(), 3);
     }
 
     #[test]

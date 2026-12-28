@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::arena::{Arena, ElementId};
-use crate::command::{BoxShape, Command, PixelRect};
+use crate::command::{BoxShape, Command, PixelRect, TextShape};
+use crate::fonts::Fonts;
 use crate::layout;
 use crate::pixels::{self, Span, Viewport};
 use crate::tree::{Element, Tree};
@@ -16,6 +17,9 @@ pub struct Counters {
     pub layouts: u64,
     /// How many frames had to be drawn.
     pub frames: u64,
+    /// How often a text was turned into glyphs. A label that ends with an ellipsis needs it
+    /// twice, and once more for the width of the ellipsis if its style is new.
+    pub shaped: u64,
 }
 
 /// A picture to draw.
@@ -91,16 +95,18 @@ impl View {
     /// Returns what to draw now, or `None` if the last frame still looks the same.
     ///
     /// `now` is the time since any fixed moment. The view never reads a clock itself.
-    pub fn frame(&mut self, now: Duration) -> Option<Frame<'_>> {
-        self.tree.show_in(&self.identity);
+    pub fn frame(&mut self, now: Duration, fonts: &mut Fonts) -> Option<Frame<'_>> {
+        self.tree.show_in(&self.identity, fonts);
         if !std::mem::take(&mut self.tree.changed) {
             return None;
         }
         let size = self.viewport.physical_size();
         let scale = self.viewport.scale();
-        if layout::run(&mut self.tree, size, scale) {
+        let shaped = fonts.shaped;
+        if layout::run(&mut self.tree, fonts, size, scale) {
             self.counters.layouts += 1;
         }
+        self.counters.shaped += fonts.shaped - shaped;
         std::mem::swap(&mut self.commands, &mut self.last_commands);
         self.commands.clear();
         let mut collector = Collector {
@@ -155,6 +161,20 @@ impl Collector<'_> {
         if shape.is_visible(self.size) {
             self.commands.push(Command::Box(shape));
         }
+        if let Some(label) = &element.label
+            && let Some((glyphs, shift)) = label.glyphs()
+        {
+            let padding = |side| pixels::scaled(side, self.scale);
+            let text = TextShape {
+                left: x.inside(border).text(padding(style.padding.left) + shift),
+                top: y.inside(border).text(padding(style.padding.top)),
+                color: label.style.color,
+                glyphs: Arc::clone(glyphs),
+            };
+            if text.is_visible(self.size) {
+                self.commands.push(Command::Text(text));
+            }
+        }
         let (inner_x, inner_y) = (x.inside(border), y.inside(border));
         let (mut before_x, mut before_y) = (None, None);
         for child in &element.children {
@@ -179,8 +199,12 @@ mod tests {
     }
 
     fn rects(view: &mut View) -> Vec<(i32, i32, i32, i32)> {
-        let commands = view.frame(Duration::ZERO).unwrap().commands;
-        let rects = commands.iter().map(|Command::Box(shape)| shape.rect);
+        let mut fonts = Fonts::without_system();
+        let commands = view.frame(Duration::ZERO, &mut fonts).unwrap().commands;
+        let rects = commands.iter().filter_map(|command| match command {
+            Command::Box(shape) => Some(shape.rect),
+            Command::Text(_) => None,
+        });
         rects.map(|r| (r.left, r.top, r.right, r.bottom)).collect()
     }
 
@@ -249,6 +273,7 @@ mod tests {
 
     #[test]
     fn only_visible_changes_make_a_frame() {
+        let mut fonts = Fonts::without_system();
         let mut view = view(100, 100, 1.0);
         let tree = view.tree_mut();
         let root = tree.root();
@@ -265,29 +290,30 @@ mod tests {
         let shown = tree.add(root, tall).unwrap();
         tree.add(shown, fixed(10.0, 200.0)).unwrap();
         let outside = tree.add(root, fixed(10.0, 10.0)).unwrap();
-        assert!(view.frame(Duration::ZERO).is_some());
+        assert!(view.frame(Duration::ZERO, &mut fonts).is_some());
         let before = view.counters();
         assert_eq!(
             before,
             Counters {
                 layouts: 1,
-                frames: 1
+                frames: 1,
+                shaped: 0,
             }
         );
 
         // Nothing at all, the same value again, and a name.
-        assert_eq!(view.frame(Duration::from_secs(1)), None);
+        assert_eq!(view.frame(Duration::from_secs(1), &mut fonts), None);
         let tree = view.tree_mut();
         tree.set_style(shown, tall).unwrap();
         tree.set_name(shown, Some("Shown")).unwrap();
-        assert_eq!(view.frame(Duration::from_secs(2)), None);
+        assert_eq!(view.frame(Duration::from_secs(2), &mut fonts), None);
         // An element that cannot be seen.
         let green = BoxStyle {
             background: Color::rgb(0, 255, 0),
             ..fixed(10.0, 10.0)
         };
         view.tree_mut().set_style(outside, green).unwrap();
-        assert_eq!(view.frame(Duration::from_secs(3)), None);
+        assert_eq!(view.frame(Duration::from_secs(3), &mut fonts), None);
         assert_eq!(view.counters(), before);
 
         // A colour that can be seen needs a frame, but no layout.
@@ -296,31 +322,34 @@ mod tests {
             ..tall
         };
         view.tree_mut().set_style(shown, green).unwrap();
-        let frame = view.frame(Duration::from_secs(4)).unwrap();
+        let frame = view.frame(Duration::from_secs(4), &mut fonts).unwrap();
         assert_eq!(frame.time, Duration::from_secs(4));
         assert_eq!(
             view.counters(),
             Counters {
                 layouts: 1,
-                frames: 2
+                frames: 2,
+                shaped: 0,
             }
         );
     }
 
     #[test]
     fn a_new_size_or_scale_makes_a_frame() {
+        let mut fonts = Fonts::without_system();
         let mut view = view(100, 100, 1.0);
-        assert!(view.frame(Duration::ZERO).is_some());
+        assert!(view.frame(Duration::ZERO, &mut fonts).is_some());
         for (width, scale) in [(120, 1.0), (120, 1.25)] {
             view.set_viewport(Viewport::new(width, 100, scale).unwrap());
-            assert!(view.frame(Duration::ZERO).is_some());
-            assert!(view.frame(Duration::ZERO).is_none());
+            assert!(view.frame(Duration::ZERO, &mut fonts).is_some());
+            assert!(view.frame(Duration::ZERO, &mut fonts).is_none());
         }
         assert_eq!(
             view.counters(),
             Counters {
                 layouts: 3,
-                frames: 3
+                frames: 3,
+                shaped: 0,
             }
         );
     }
@@ -345,6 +374,7 @@ mod tests {
 
     #[test]
     fn the_largest_lengths_do_no_harm() {
+        let mut fonts = Fonts::without_system();
         let mut view = view(100, 100, 160.0);
         let tree = view.tree_mut();
         let huge = BoxStyle {
@@ -361,6 +391,6 @@ mod tests {
             parent = tree.add(parent, huge).unwrap();
             tree.add(parent, huge).unwrap();
         }
-        assert!(view.frame(Duration::ZERO).is_some());
+        assert!(view.frame(Duration::ZERO, &mut fonts).is_some());
     }
 }

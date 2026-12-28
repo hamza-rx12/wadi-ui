@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use wadi_ui_core::{Tree, View, Viewport};
+use wadi_ui_core::{Fonts, Tree, View, Viewport};
 use wadi_ui_render::{PaintError, Painter};
 
 /// Draws an interface into memory. Meant for tests, also those of applications.
@@ -10,6 +10,7 @@ use wadi_ui_render::{PaintError, Painter};
 /// Its clock stands still until [`Headless::advance`] moves it.
 #[derive(Debug)]
 pub struct Headless {
+    fonts: Fonts,
     view: View,
     painter: Painter,
     now: Duration,
@@ -56,6 +57,7 @@ impl Headless {
     /// An interface with nothing but the root, at time zero.
     pub fn new(viewport: Viewport) -> Self {
         Self {
+            fonts: Fonts::with_system(),
             view: View::new(viewport),
             painter: Painter::new(),
             now: Duration::ZERO,
@@ -97,7 +99,7 @@ impl Headless {
 
     /// Draws if something visible changed. Returns whether it did.
     pub fn draw(&mut self) -> Result<bool, PaintError> {
-        let Some(frame) = self.view.frame(self.now) else {
+        let Some(frame) = self.view.frame(self.now, &mut self.fonts) else {
             return Ok(false);
         };
         let bytes = frame.width as usize * frame.height as usize * 4;

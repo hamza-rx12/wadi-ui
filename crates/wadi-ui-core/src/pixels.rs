@@ -97,6 +97,13 @@ fn round(value: f64) -> i32 {
     (value + 0.5).floor() as i32
 }
 
+/// The pixels that are at least partly covered between two places, counted from `origin`.
+pub(crate) fn around(origin: i32, start: f32, end: f32) -> (i32, i32) {
+    let start = f64::from(start).floor() as i32;
+    let end = f64::from(end).ceil() as i32;
+    (origin.saturating_add(start), origin.saturating_add(end))
+}
+
 /// The two edges of an element along one axis.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Span {
@@ -162,6 +169,12 @@ impl Span {
 
     pub(crate) fn pixels(self) -> (i32, i32) {
         (self.start.pixel, self.end.pixel)
+    }
+
+    /// The pixel at which text starts, `offset` after the start. Counted from the pixel at which
+    /// the element is drawn, so text has the same place in equal boxes.
+    pub(crate) fn text(self, offset: f32) -> i32 {
+        self.start.pixel.saturating_add(round(offset.into()))
     }
 }
 
