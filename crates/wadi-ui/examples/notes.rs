@@ -5,16 +5,21 @@
 //! cargo run --example notes -- notes.png 1.6     # a picture of it
 //! ```
 //!
-//! For the picture it also adds a note, as a button will do later, and prints what that updates
-//! and how much of the picture it draws again.
+//! Everything works with the pointer and with the keyboard: Tab goes from one thing to the next,
+//! Enter and the space bar use it, and Delete removes the note that has the focus. Ctrl+N adds
+//! one from everywhere.
+//!
+//! For the picture it also presses the button for a new note, and prints what that updates and
+//! how much of the picture it draws again.
 
 use std::error::Error;
 use std::fs::File;
 use std::io::BufWriter;
 
 use wadi_ui::{
-    Align, App, BoxStyle, Color, Derived, Direction, ElementId, Headless, Insets, Length, Property,
-    Role, Signal, TextStyle, Tree, TreeError, Viewport, WindowOptions,
+    Align, App, BoxStyle, Button, Color, Cursor, Derived, Direction, ElementId, Event, FocusRing,
+    Headless, Input, Insets, Key, KeyCode, Length, Look, Modifiers, Property, Reply, Role,
+    Shortcut, Signal, TextStyle, Tree, TreeError, Viewport, WindowOptions,
 };
 
 const SIZE: (u32, u32) = (560, 360);
@@ -25,6 +30,7 @@ const LINE: Color = Color::rgb(214, 209, 198);
 const TEXT: Color = Color::rgb(92, 90, 84);
 const FAINT: Color = Color::rgb(186, 182, 172);
 const ACCENT: Color = Color::rgb(196, 98, 45);
+const HOVER: Color = Color::rgb(245, 243, 238);
 
 const NOTES: [(&str, &str); 3] = [
     ("قائمة التسوق", "خبز، حليب، تفاح وقهوة"),
@@ -49,6 +55,10 @@ struct Notes {
     all: Signal<Vec<Note>>,
     /// The id of the note that is open.
     open: Signal<usize>,
+    /// The id of the next note.
+    next: Signal<usize>,
+    size: Signal<f64>,
+    bold: Signal<bool>,
 }
 
 impl Notes {
@@ -56,6 +66,9 @@ impl Notes {
         let notes = Self {
             all: app.signal(Vec::new()),
             open: app.signal(1),
+            next: app.signal(0),
+            size: app.signal(14.0),
+            bold: app.signal(false),
         };
         for (title, content) in NOTES {
             notes.add(title, content);
@@ -64,10 +77,20 @@ impl Notes {
     }
 
     fn add(&self, title: &str, content: &str) -> usize {
-        let id = self.all.with(Vec::len);
+        let id = self.next.get();
+        self.next.set(id + 1);
         let (title, content) = (title.into(), content.into());
         self.all.update(|all| all.push(Note { id, title, content }));
         id
+    }
+
+    /// What the button does. Writing comes later.
+    fn add_and_open(&self) {
+        self.open.set(self.add("Ideas", "Paint the door"));
+    }
+
+    fn remove(&self, id: usize) {
+        self.all.update(|all| all.retain(|note| note.id != id));
     }
 }
 
@@ -102,6 +125,13 @@ fn build(app: &App, tree: &mut Tree, notes: &Notes) -> Result<(), TreeError> {
         ..BoxStyle::default()
     };
     tree.set_style(root, window)?;
+    tree.set_focus_ring(Some(FocusRing {
+        color: ACCENT,
+        ..FocusRing::default()
+    }));
+    let add = notes.clone();
+    let new_note = Shortcut::new(Modifiers::CTRL, 'n');
+    tree.on_shortcut(new_note, move || add.add_and_open());
     sidebar(tree, root, notes)?;
     let separator = BoxStyle {
         width: Length::Px(1.0),
@@ -118,10 +148,20 @@ fn picture(app: &App, notes: &Notes, path: &str, scale: f64) -> Result<(), Box<d
     build(app, ui.tree_mut(), notes)?;
     ui.draw()?;
 
-    // What the button will do as soon as there is a pointer.
+    // The first one is the button for a new note.
+    ui.input(Input::Active(true));
+    let (code, latin) = (KeyCode::Tab, None);
+    ui.input(Input::KeyDown(Key { code, latin }));
+    ui.draw()?;
+    let button = ui.tree().focused().ok_or("nothing has the focus")?;
+    let bounds = ui.bounds(button)?;
+    let [x, y] = [bounds.x, bounds.y].map(|start| f64::from(start) + 5.0);
+    ui.input(Input::PointerMove { x, y });
+    ui.draw()?;
     println!("a new note updates:");
     ui.tree_mut().set_trace(|run| println!("  {run}"));
-    notes.open.set(notes.add("Ideas", "Paint the door"));
+    ui.input(Input::ButtonDown(Button::Primary));
+    ui.input(Input::ButtonUp(Button::Primary));
     let before = ui.counters().painted_pixels;
     ui.draw()?;
     let drawn = ui.counters().painted_pixels - before;
@@ -153,22 +193,9 @@ fn sidebar(tree: &mut Tree, parent: ElementId, notes: &Notes) -> Result<(), Tree
         ..BoxStyle::default()
     };
     let side = tree.add(parent, side)?;
-    let new_note = BoxStyle {
-        height: Length::Px(30.0),
-        align: Align::Center,
-        padding: Insets::symmetric(12.0, 0.0),
-        radius: 8.0,
-        background: ACCENT,
-        ..BoxStyle::default()
-    };
-    let new_note = tree.add(side, new_note)?;
-    tree.set_role(new_note, Role::Button)?;
-    tree.set_name(new_note, Some("New note"))?;
-    let bold = TextStyle {
-        weight: 600,
-        ..text(13.0, WINDOW)
-    };
-    tree.add_label(new_note, "New note", bold)?;
+    let new_note = look().button(tree, side, "New note")?;
+    let add = notes.clone();
+    tree.on_click(new_note, move || add.add_and_open())?;
 
     // It takes the rest of the window and hides the notes that do not fit.
     let list = BoxStyle {
@@ -180,13 +207,23 @@ fn sidebar(tree: &mut Tree, parent: ElementId, notes: &Notes) -> Result<(), Tree
     };
     let list = tree.add(side, list)?;
     tree.set_role(list, Role::List)?;
-    let open = notes.open.clone();
+    let all = notes.all.map(Vec::clone);
+    let notes = notes.clone();
     tree.bind_list(
         list,
-        notes.all.map(Vec::clone),
+        all,
         |note| note.id,
-        move |tree, row, note| entry(tree, row, note, &open),
+        move |tree, row, note| entry(tree, row, note, &notes),
     )
+}
+
+fn look() -> Look {
+    Look {
+        accent: ACCENT,
+        on_accent: WINDOW,
+        track: FAINT,
+        ..Look::default()
+    }
 }
 
 /// One note in the sidebar.
@@ -194,7 +231,7 @@ fn entry(
     tree: &mut Tree,
     row: ElementId,
     note: &Derived<Note>,
-    open: &Signal<usize>,
+    notes: &Notes,
 ) -> Result<(), TreeError> {
     let style = BoxStyle {
         direction: Direction::Column,
@@ -207,9 +244,25 @@ fn entry(
     };
     tree.set_style(row, style)?;
     tree.set_role(row, Role::ListItem)?;
-    let (open, id) = (open.clone(), note.map(|note| note.id));
+    tree.set_focusable(row, true)?;
+    tree.set_cursor(row, Some(Cursor::Pointer))?;
+    let id = note.with(|note| note.id);
+    let open = notes.open.clone();
     tree.bind(row, Property::BorderColor, move || {
-        if open.get() == id() { ACCENT } else { LINE }
+        if open.get() == id { ACCENT } else { LINE }
+    })?;
+    let states = tree.states(row)?;
+    let background = states.map(|states| if states.hovered { HOVER } else { WINDOW });
+    tree.bind(row, Property::Background, background)?;
+    let open = notes.open.clone();
+    tree.on_click(row, move || open.set(id))?;
+    let notes = notes.clone();
+    tree.on_event(row, move |event| match event {
+        Event::KeyDown(press) if press.key.code == KeyCode::Delete => {
+            notes.remove(id);
+            Reply::Stop
+        }
+        _ => Reply::Pass,
     })?;
     let one_line = |style| TextStyle {
         max_lines: Some(1),
@@ -252,7 +305,29 @@ fn page(app: &App, tree: &mut Tree, parent: ElementId, notes: &Notes) -> Result<
     let title = tree.add_label(page, "", heading)?;
     tree.bind(title, Property::Text, part(|note| &note.title))?;
     let content = tree.add_label(page, "", text(14.0, TEXT))?;
-    tree.bind(content, Property::Text, part(|note| &note.content))
+    tree.bind(content, Property::Text, part(|note| &note.content))?;
+    let size = notes.size.map(|size| *size as f32);
+    tree.bind(content, Property::FontSize, size)?;
+    let weight = notes.bold.map(|bold| if *bold { 700 } else { 400 });
+    tree.bind(content, Property::FontWeight, weight)?;
+
+    // The rest of the page, so that the settings are at the bottom.
+    let space = BoxStyle {
+        grow: 1.0,
+        ..BoxStyle::default()
+    };
+    tree.add(page, space)?;
+    let settings = BoxStyle {
+        align: Align::Center,
+        gap: 10.0,
+        ..BoxStyle::default()
+    };
+    let settings = tree.add(page, settings)?;
+    tree.add_label(settings, "Size", text(12.0, TEXT))?;
+    look().slider(tree, settings, "Size", &notes.size, 10.0..=24.0)?;
+    tree.add_label(settings, "Bold", text(12.0, TEXT))?;
+    look().switch(tree, settings, "Bold", &notes.bold)?;
+    Ok(())
 }
 
 fn text(size: f32, color: Color) -> TextStyle {
