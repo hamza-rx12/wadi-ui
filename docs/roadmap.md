@@ -11,8 +11,9 @@ kept outside of this repository.
 | U04 | Draw only what changed | Ready for review |
 | U05 | A real window, and the extension point for panels | Ready for review |
 | U06 | Pointer, keyboard and focus | Ready for review |
+| U07 | Popups, menus, tooltips and monitors | Ready for review |
 
-U07 to U15 follow: popups, images, animation, lists, text fields, the GPU, desktop
+U08 to U15 follow: images, animation, lists, text fields, the GPU, desktop
 windows, accessibility and the first release.
 
 ## What works now
@@ -30,6 +31,10 @@ windows, accessibility and the first release.
 - Pointer, touchpad and keyboard, with every layout of the system, key repeat, shortcuts for each
   window, and shapes of the pointer. Focus moves with Tab and shows a ring only for the keyboard.
 - A button, a switch and a slider. They use only what applications can use too.
+- Popups that stay on the screen and follow their element. On top of them menus with submenus, for
+  the pointer and the keyboard, and tooltips.
+- Shadows, windows that draw their own frame, and a wish for blur behind them.
+- A list of the monitors that follows what is plugged in, and fullscreen on one of them.
 - Adding, moving and removing at any time. An old handle never points to a newer element.
 - A role and a name on every element. They are stored and nothing reads them yet.
 - Pictures in memory at any size and scale, with a clock that only the test moves.
@@ -296,11 +301,47 @@ need space there, or be cut off by the next one. In a clipped list there is ofte
 row. There the ring moves inwards, so that it always has four sides. An application can change its look, or turn
 it off and use `States::ring`.
 
+## Decisions in U07
+
+**A popup is a window.** `Window::open_popup` returns the same `Window` as `App::open`, with the same tree,
+bindings and input. It never fails: if the window below is closed, the popup is closed too, which
+an application has to expect at any time anyway. Compositors close popups before their first
+picture, while they are drawn, and together with a monitor.
+
+**The compositor places it.** Only the compositor knows where the window is on the screen. So a popup
+says beside which element it wants to be, on which side, and that it may flip, move and get
+smaller. The space between both is a part of the element for the compositor. As a distance it would
+be lost when the popup flips, because compositors do not turn it around.
+
+**Its size comes from its content,** and not from the application. The layout runs once with as much
+room as there is, and the result is asked for. When the content changes, the popup follows.
+
+**Each press opens menus once, and only on its own window.** With the press a menu takes the keyboard, and the
+compositor closes it after a click on another application. The protocol lets a compositor close a menu at
+once that comes with an old press. One of three compositors in the tests does that. So a menu without a
+press of its own opens without this right. It gets its keys through its window, and closes when
+that loses the keyboard.
+
+**The press that closes a menu does nothing else.** Otherwise a press on the button that opened the menu would
+close it and open it again.
+
+**A menu has one highlighted entry,** and not one for the pointer and one for the focus. A signal holds it.
+The elements of a menu cannot have the focus, because the window below still shows its own.
+
+**A submenu waits for 200 ms** until the pointer rests, for opening as well as for closing. The way to a
+submenu often leads over the next entry, and the menu should not close on this way.
+
+**What a closed window owns is dropped at once.** Functions in a popup usually own the popup itself. That is a
+circle, and would keep it for ever. So closing removes all elements with their functions.
+
+**The shadow is in the margin of the picture.** A window with a shadow is larger for the painter, and the
+compositor is told where it really ends. Sizes, positions and the pointer count from there.
+
 ## Dependencies
 
 All are maintained and under permissive licences, like everything they bring along. The
 library uses 105 crates of others. In U01 it was 27, and 82 before there were windows. The
-stripped notes example has 5.0 MiB, instead of 1.4 and 4.2. Most of both comes from `parley`, with
+stripped notes example has 5.2 MiB, instead of 1.4 and 4.2. Most of both comes from `parley`, with
 the tables of Unicode.
 
 | Crate | Licence | For | Instead of |
@@ -335,7 +376,15 @@ the tables of Unicode.
   drawn too. That is never too little, but it can be more than needed.
 - An area that touches a text draws all glyphs of that text, also those outside of the area. A
   long text with a small change around it costs as much as the whole text.
-- There is no scrolling and there are no shadows yet. Both must report how far they reach.
+- There is no scrolling yet. It must report how far it reaches. A menu that is higher than the screen
+  is cut off until then.
+- Shadows are outside of a box, and each box has one. There is no shadow for a text.
+- Menus show no pictures, shortcuts or marks for what is turned on. A letter does not jump to an entry, and
+  a menu does not open while the button that opens it is held.
+- A tooltip shows up only for the pointer, and not for the focus.
+- A submenu is always on the right side first, also in Arabic.
+- Some compositors do not move an open popup along when its window moves.
+- Few compositors blur what is behind a window. The request is tested only against our own.
 - Emoji that are stored as pictures are decoded whenever they are drawn, about 33 us each. A cache
   can come with images (U08).
 - A changed text always runs layout, also if the label keeps its size.

@@ -205,6 +205,22 @@ log, but not the way of the event to the process.
 - Finding the element under the pointer happens at most once for each picture. It takes about 50 ns
   for each element of the window: 10 us with 200 of them, and 0.22 ms with 4000.
 
+## Popups
+
+The menu of the notes example in the same kind of session, but on mains power, with the profile
+"power-saver". 40 events each.
+
+| U07 | Median | Worst |
+| --- | --- | --- |
+| Release of the button until the first picture of the menu | 1.44 ms | 2.34 ms |
+| An arrow key, two entries look different | 0.32 ms | 0.58 ms |
+
+- Opening includes a question to the compositor, which says where the menu goes before it is drawn.
+- Opening and closing 200 menus takes 230 ms of the processor, so 1.2 ms each.
+- The window takes 9.9 MiB PSS before, with an open menu, and after 200 of them. It has 0 context
+  switches in 6 seconds in each of these states.
+- 1000 popups of one label, every second one without a picture, take 80 to 100 ms on three compositors.
+
 ## Counters
 
 These decide pass or fail in the tests.
@@ -237,6 +253,11 @@ These decide pass or fail in the tests.
 | 1000 movements over something that does not react | 0 | 0 | 0 | 0 |
 | 1000 movements over a box that changes its colour | 1 | 1 | 0 | the box |
 | The ring appears | 1 | not tested | 0 | the box with its ring |
+
+| Popups | Left behind |
+| --- | --- |
+| 1000 popups, closed in four ways, also before their first picture | no element, function, timer or wakeup |
+| 300 menus with a submenu, closed in three ways | the same |
 
 | Change | Bindings run | Elements marked | Shaped |
 | --- | --- | --- | --- |

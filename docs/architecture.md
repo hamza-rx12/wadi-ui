@@ -77,11 +77,11 @@ Backends differ, so optional abilities such as blur are asked for and may be ref
 pub trait SurfaceRole {
     fn attach(&mut self, connection: &Connection, surface: &WlSurface) -> Result<(), Box<dyn Error>>;
     fn dispatch(&mut self) -> Result<Vec<RoleEvent>, Box<dyn Error>>; // new size, or closed
-    fn adopt_popup(&mut self, popup: &XdgPopup) -> bool;              // menus, comes with U07
+    fn adopt_popup(&mut self, popup: &XdgPopup) -> Result<(), Box<dyn Error>>; // for menus
 }
 ```
 
-These are the only types of another library in the public API. An application opens such a surface with `App::open_with_role` and gets a `Window`.
+These are the only types of another library in the public API. `XdgPopup` is from `wayland-protocols`, and a role needs it to tell the compositor whose menu it is. A role that has no popups leaves this function out, and menus then do not open. An application opens such a surface with `App::open_with_role` and gets a `Window`.
 
 `wadi-layer-shell` implements it for panels. A lock screen could use the same route, but that is untested.
 

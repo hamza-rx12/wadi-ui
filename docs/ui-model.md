@@ -117,6 +117,31 @@ tree.bind(button, Property::Background, states.map(|now| if now.hovered { LIGHT 
 - If the element with the focus is removed or disabled, the focus goes to the next one, or to the
   one before.
 
+## Popups
+
+Since U07 a window can open others that belong to it:
+
+```rust
+let popup = window.open_popup(PopupOptions::beside(button));
+popup.tree(|tree| tree.add_label(tree.root(), "Saved", TextStyle::default()))?;
+
+let menu = Menu::new().item("Rename", rename).separator().item("Remove", remove);
+look.open_menu(&window, PopupOptions::beside(button), menu)?;
+look.tooltip(tree, &window, button, "Ctrl+N")?;
+```
+
+- A popup is a `Window` with elements of its own. It is as large as they like to be, and stays beside its
+  element when either of them changes.
+- It appears after its window has shown a picture. If there is no room on one side, it is on the
+  other one.
+- It closes with its element, with its window, and whenever the compositor wants. `Window::on_closed`
+  runs in every case, and everything in it is dropped.
+- One that takes input also closes by Escape or a press beside of it. That press does nothing else. Only one
+  chain of these can be open.
+- One that takes no input lets the pointer through. It suits hints.
+- `App::monitors` is a derived value. A binding that reads it follows what is plugged in. The handle of a
+  monitor that is gone does no harm.
+
 ## From a change to pixels
 
 ```

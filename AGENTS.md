@@ -47,7 +47,7 @@ Read [docs/architecture.md](docs/architecture.md) for what belongs here,
   change `make.py` there and run it as it says.
 - `tests/support/compositor.rs` is a compositor inside of a test. It says what a window did wrong.
   After changing windows or the loop, also run `scripts/test-sessions.sh`. It opens windows in hidden
-  sessions of Sway and Wadi, never on the desktop, and takes half a minute.
+  sessions of three compositors, never on the desktop, and takes half a minute.
 - After an intended change of pixels, run `WADI_UI_UPDATE=1 cargo test --test pictures`,
   look at every new picture, and commit them with the change.
 
