@@ -8,10 +8,10 @@ kept outside of this repository.
 | U01 | Workspace, element tree, layout and a picture without a display | Done |
 | U02 | Text in every script | Done |
 | U03 | State that updates only what uses it | Done |
-| U04 | Draw only what changed | Ready for review |
-| U05 | A real window, and the extension point for panels | Ready for review |
-| U06 | Pointer, keyboard and focus | Ready for review |
-| U07 | Popups, menus, tooltips and monitors | Ready for review |
+| U04 | Draw only what changed | Done |
+| U05 | A real window, and the extension point for panels | Done |
+| U06 | Pointer, keyboard and focus | Done |
+| U07 | Popups, menus, tooltips and monitors | Done |
 
 U08 to U15 follow: images, animation, lists, text fields, the GPU, desktop
 windows, accessibility and the first release.
