@@ -179,8 +179,15 @@ impl App {
     /// A window lost the keyboard. If the compositor does not know about its menus, they close.
     pub(crate) fn lost_keyboard(&self, window: &Rc<Shown>) {
         while let Some(top) = self.top_popup() {
-            let has_grab = self.with_backend(|wayland| wayland.has_grab(top.id));
-            if has_grab == Some(true) || !top.belongs_to(window) {
+            // The last ones may still wait for a picture of the one before.
+            let mut chain = std::iter::successors(Some(&top), |window| {
+                window.popup.as_ref().map(|popup| &popup.parent)
+            });
+            let has_grab = |window: &Rc<Shown>| {
+                let has_grab = self.with_backend(|wayland| wayland.has_grab(window.id));
+                has_grab == Some(true)
+            };
+            if chain.any(has_grab) || !top.belongs_to(window) {
                 return;
             }
             self.close(&top);

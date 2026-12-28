@@ -3,7 +3,7 @@
 # shows its screen in a window of a second Sway. Each runs hidden, in a session of its own with its
 # own settings, and never touches the desktop of the user.
 #
-# Needs sway, river, wadi, grim, jq, python3, wtype and xkbcli.
+# Needs sway, river, wadi, grim, jq, python3 and xkbcli.
 # Usage: test-sessions.sh [sway] [river] [wadi]
 set -euo pipefail
 cd "$(dirname "$0")/.."

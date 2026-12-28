@@ -830,7 +830,18 @@ fn windows_on_a_real_compositor() {
     if is_sway {
         sway("[title=third] kill");
     } else {
-        run("wtype", &["-M", "logo", "-k", "q", "-m", "logo"]);
+        let mut devices = Devices::new();
+        for command in [
+            "key 125 1",
+            "modifiers 64 0",
+            "key 16 1",
+            "key 16 0",
+            "key 125 0",
+            "modifiers 0 0",
+        ] {
+            devices.send(command);
+        }
+        until(&app, "closed", || !third.is_open());
     }
     until(&app, "closed", || !third.is_open());
     assert!(first.is_open());

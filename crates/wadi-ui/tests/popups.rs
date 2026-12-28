@@ -758,3 +758,56 @@ fn closing_a_window_does_not_make_another_one_wait() {
     assert_eq!(are_open(&windows), [false, false, true, true]);
     session.settle();
 }
+
+/// Such as a menu that a timer opens. Some compositors would close it at once.
+#[test]
+fn a_press_on_another_window_does_not_help_a_menu() {
+    let mut session = Session::new(EVERYTHING);
+    let (first, button) = with_button(&mut session, 50.0, 40.0);
+    let (_second, _) = with_button(&mut session, 50.0, 40.0);
+    session.compositor.desk.type_into(1, &[]);
+    for press in 0..2 {
+        match press {
+            0 => click(&mut session, 1, 5.0, 5.0),
+            _ => press_key(&mut session, ENTER),
+        }
+        let menu = first.open_popup(PopupOptions::beside(button));
+        menu.tree(content);
+        session.settle();
+        let index = session.compositor.desk.popups()[0];
+        assert!(menu.is_open() && !session.compositor.desk.surfaces[index].has_grab);
+        menu.close();
+    }
+    // A press in a menu is one on its window, also after the menu is closed.
+    click(&mut session, 0, 60.0, 50.0);
+    let menu = first.open_popup(PopupOptions::beside(button));
+    menu.tree(content);
+    session.settle();
+    let index = session.compositor.desk.popups()[0];
+    click(&mut session, index, 30.0, 25.0);
+    menu.close();
+    let next = first.open_popup(PopupOptions::beside(button));
+    session.settle();
+    let index = session.compositor.desk.popups()[0];
+    assert!(next.is_open() && session.compositor.desk.surfaces[index].has_grab);
+}
+
+/// The first one takes the keyboard while the others still wait for their turn.
+#[test]
+fn a_chain_of_menus_can_open_at_once() {
+    let mut session = Session::new(EVERYTHING);
+    let (window, button) = with_button(&mut session, 50.0, 40.0);
+    session.compositor.desk.type_into(0, &[]);
+    click(&mut session, 0, 60.0, 50.0);
+    let mut menus = vec![window.open_popup(PopupOptions::beside(button))];
+    for _ in 0..2 {
+        let below = menus.last().unwrap();
+        let root = below.tree(|tree| tree.root());
+        menus.push(below.open_popup(PopupOptions::beside(root)));
+    }
+    session.settle();
+    assert_eq!(are_open(&menus), [true; 3]);
+    assert_eq!(session.compositor.desk.popups(), [3, 2, 1]);
+    press_key(&mut session, ESCAPE);
+    assert_eq!(are_open(&menus), [true, true, false]);
+}

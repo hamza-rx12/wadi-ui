@@ -23,7 +23,7 @@ use wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface;
 
 use crate::buffer::Buffer;
 use crate::connection::State;
-use crate::{SurfaceRole, WaylandError};
+use crate::{SurfaceId, SurfaceRole, WaylandError};
 
 /// A compositor normally reads one picture, and can have the next one waiting. If it holds more,
 /// drawing waits for it.
@@ -67,6 +67,8 @@ pub(crate) struct Surface {
     pub(crate) has_own_frame: bool,
     /// Without this, the pointer goes through.
     pub(crate) takes_input: bool,
+    /// The window that a popup belongs to, also over other popups.
+    pub(crate) window: Option<SurfaceId>,
     /// The popup has the keyboard until it closes.
     pub(crate) has_grab: bool,
     pub(crate) blur: Option<ExtBackgroundEffectSurfaceV1>,
@@ -133,6 +135,7 @@ impl Surface {
             is_forced: false,
             has_own_frame: false,
             takes_input: true,
+            window: None,
             has_grab: false,
             blur: None,
             outline: Outline::default(),

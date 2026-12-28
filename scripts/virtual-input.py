@@ -8,7 +8,7 @@ Reads one command from each line, and prints "ok" as soon as the compositor has 
     wheel STEPS             towards the end of a page
     fingers PIXELS          on a touchpad, and then lifted
     key CODE 1 | 0          a key goes down or up, as linux/input-event-codes.h counts them
-    modifiers MASK LAYOUT   1 is Shift and 4 is Ctrl, 0 is a Latin layout and 1 an Arabic one
+    modifiers MASK LAYOUT   1 is Shift, 4 is Ctrl and 64 is Super, 0 is a Latin layout and 1 an Arabic one
 
 Speaks the protocols itself, because no tool for the pointer is installed everywhere.
 """

@@ -43,7 +43,7 @@ use wayland_protocols::wp::viewporter::client::wp_viewporter::{self, WpViewporte
 
 use crate::error::lost;
 use crate::role::sendable;
-use crate::seat::Seats;
+use crate::seat::{Press, Seats};
 use crate::surface::{Role, Scaled, Scaling, Surface};
 use crate::{Monitor, MonitorId, PopupPlace, RoleEvent, SurfaceRole, WaylandError, WindowOptions};
 
@@ -204,8 +204,8 @@ impl Wayland {
     /// for that one, and close it before that one is closed.
     ///
     /// With `takes_input`, it gets the keyboard, and the compositor closes it when somebody
-    /// presses a button in another application. For this, somebody must have pressed a button
-    /// or a key before. Without it, the pointer goes through to what is below.
+    /// presses a button in another application. For this, the last button or key must have been
+    /// pressed on the same window. Without `takes_input`, the pointer goes through to what is below.
     pub fn open_popup(
         &mut self,
         id: SurfaceId,
@@ -234,9 +234,11 @@ impl Wayland {
                 .adopt_popup(popup.xdg_popup())
                 .map_err(|why| WaylandError::Role(why.to_string()))?,
         }
+        let window = above.window.unwrap_or(parent);
         let press = self.state.seats.last_press.as_ref();
-        let press = press.filter(|_| can_grab);
-        if let Some((seat, serial)) = press {
+        // A press on another window gives no right, and some compositors would close the popup.
+        let press = press.filter(|press| can_grab && press.window == window);
+        if let Some(Press { seat, serial, .. }) = press {
             popup.xdg_popup().grab(seat, *serial);
         }
         let has_grab = press.is_some();
@@ -244,6 +246,7 @@ impl Wayland {
         let exact = above.exact_scale.load(Ordering::Relaxed);
         let whole = above.whole_scale;
         self.add(id, Role::Popup(popup), place.size, |surface| {
+            surface.window = Some(window);
             surface.has_grab = has_grab;
             surface.has_own_frame = true;
             surface.takes_input = takes_input;
@@ -589,6 +592,11 @@ impl State {
         let mut all = self.surfaces.iter();
         all.find(|(_, surface)| surface.wl() == wl)
             .map(|(id, _)| *id)
+    }
+
+    /// The window that a popup belongs to in the end. Another surface belongs to itself.
+    pub(crate) fn window_of(&self, id: SurfaceId) -> Option<SurfaceId> {
+        self.surfaces.get(&id)?.window.or(Some(id))
     }
 
     pub(crate) fn find(

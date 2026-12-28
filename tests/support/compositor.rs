@@ -127,7 +127,9 @@ pub struct Desk {
     entered: u32,
     /// The surface that has the keyboard, and the number of the last press.
     typed: Option<WlSurface>,
-    pressed: u32,
+    pressed: Option<(u32, WlSurface)>,
+    /// The surface below the pointer.
+    pointed: Option<WlSurface>,
     /// The part of the desktop in which popups have to stay.
     pub screen: Rect,
     /// The surface that gets the popups without a parent. A real compositor learns this from
@@ -259,7 +261,8 @@ impl Compositor {
             cursors: Vec::new(),
             entered: 0,
             typed: None,
-            pressed: 0,
+            pressed: None,
+            pointed: None,
             screen: [0, 0, 1000, 800],
             adopts: None,
             monitors: Vec::new(),
@@ -422,6 +425,14 @@ impl Desk {
         }
     }
 
+    /// The window that a popup belongs to in the end.
+    fn window_below(&mut self, mut wl: WlSurface) -> WlSurface {
+        while let Some(parent) = self.sheet(&wl).parent.clone() {
+            wl = parent;
+        }
+        wl
+    }
+
     /// Whether another popup that is open belongs to this surface.
     fn has_popups(&self, wl: &WlSurface) -> bool {
         let mut all = self.surfaces.iter();
@@ -490,8 +501,9 @@ impl Desk {
     /// Moves the pointer onto a surface.
     pub fn point_at(&mut self, index: usize, x: f64, y: f64) {
         self.entered = self.serial();
-        let wl = &self.surfaces[index].wl;
-        self.pointer().enter(self.entered, wl, x, y);
+        let wl = self.surfaces[index].wl.clone();
+        self.pointer().enter(self.entered, &wl, x, y);
+        self.pointed = Some(wl);
         self.pointer().frame();
     }
 
@@ -517,7 +529,10 @@ impl Desk {
             false => ButtonState::Released,
         };
         if is_down {
-            self.pressed = serial;
+            self.pressed = self
+                .pointed
+                .clone()
+                .map(|wl| (serial, self.window_below(wl)));
         }
         self.pointer().button(serial, 0, number, state);
         self.pointer().frame();
@@ -546,7 +561,7 @@ impl Desk {
             false => KeyState::Released,
         };
         if is_down {
-            self.pressed = serial;
+            self.pressed = self.typed.clone().map(|wl| (serial, self.window_below(wl)));
         }
         self.keyboard().key(serial, 0, key, state);
     }
@@ -1034,7 +1049,9 @@ serve! {
             if top.is_some() && top != parent {
                 desk.mistakes.push("a grab beside of another menu".to_owned());
             }
-            if serial != desk.pressed {
+            // Some compositors are as strict as this.
+            let window = desk.window_below(wl.clone());
+            if desk.pressed != Some((serial, window)) {
                 own.popup_done();
                 return;
             }
