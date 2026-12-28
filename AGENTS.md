@@ -37,6 +37,8 @@ Read [docs/architecture.md](docs/architecture.md) for what belongs here,
   runs more layouts than usual.
 - `scripts/test-boundaries.sh` shows that the boundary check fails when it should. Run it
   after changing that check.
+- Tests use the small fonts in `tests/fonts`, never those of the system. To add characters,
+  change `make.py` there and run it as it says.
 - After an intended change of pixels, run `WADI_UI_UPDATE=1 cargo test --test pictures`,
   look at every new picture, and commit them with the change.
 
