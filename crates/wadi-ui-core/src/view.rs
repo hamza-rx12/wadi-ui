@@ -75,14 +75,12 @@ impl Frame<'_> {
 pub struct View {
     pub(crate) tree: Tree,
     /// Tells this view from others. See [`Tree::shown_by`].
-    identity: Arc<()>,
+    pub(crate) identity: Arc<()>,
     pub(crate) viewport: Viewport,
     commands: Vec<Command>,
     /// The commands of the last frame, and its size. The memory is used in turns.
     last_commands: Vec<Command>,
     last_size: Option<(u32, u32)>,
-    /// Whether something else can be under the pointer now.
-    pub(crate) has_moved: bool,
     changed: Areas,
     show_changes: bool,
     /// The coloured areas, and when each one ends.
@@ -101,7 +99,6 @@ impl View {
             commands: Vec::new(),
             last_commands: Vec::new(),
             last_size: None,
-            has_moved: false,
             changed: Areas::new(),
             show_changes: false,
             flashes: Vec::new(),
@@ -169,14 +166,13 @@ impl View {
     /// Something that moves away when the pointer is over it never settles. Give up at some time.
     pub fn arrange(&mut self, fonts: &mut Fonts) -> bool {
         self.lay_out(fonts);
-        std::mem::take(&mut self.has_moved) && self.hover()
+        std::mem::take(&mut self.tree.has_moved) && self.hover()
     }
 
     fn lay_out(&mut self, fonts: &mut Fonts) {
+        self.meet_tree();
         self.tree.settle_focus(&[]);
         self.tree.show_in(&self.identity, fonts);
-        // The clip, the opacity and the shape of an element also count for the pointer.
-        self.has_moved |= self.tree.changed;
         let shaped = fonts.shaped;
         let size = self.viewport.physical_size();
         let work = layout::run(&mut self.tree, fonts, size, self.viewport.scale());

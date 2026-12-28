@@ -183,6 +183,7 @@ impl Tree {
     ) -> Result<(), TreeError> {
         let outline = (!corners.is_empty()).then(|| corners.into());
         self.extras_mut(element)?.outline = outline;
+        self.has_moved = true;
         Ok(())
     }
 

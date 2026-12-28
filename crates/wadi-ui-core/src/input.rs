@@ -1,5 +1,7 @@
 //! What people do with a pointer and a keyboard, in words that no window system has a part in.
 
+use std::sync::Arc;
+
 use crate::ElementId;
 
 /// Something that happened to a view, in the order in which it happened.
@@ -296,6 +298,8 @@ pub struct Bounds {
 /// Which elements the pointer and the keyboard are used on. It belongs to a tree.
 #[derive(Debug, Default)]
 pub(crate) struct Attention {
+    /// The view that all of this is about.
+    pub(crate) view: Option<Arc<()>>,
     /// The element under the pointer and those around it, from the inside out.
     pub(crate) hovered: Vec<ElementId>,
     /// While a button is held: the element on which it went down, and those around it.

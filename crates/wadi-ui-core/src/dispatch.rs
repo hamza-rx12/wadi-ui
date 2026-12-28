@@ -1,10 +1,13 @@
 //! From input to the functions of the application.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use crate::focus::Handler;
 use crate::hit;
-use crate::input::{Bounds, Button, Cursor, Event, Input, KeyCode, KeyPress, Pointer, Reply};
+use crate::input::{
+    Attention, Bounds, Button, Cursor, Event, Input, KeyCode, KeyPress, Pointer, Reply,
+};
 use crate::input::{Modifiers, Scroll};
 use crate::{ElementId, TreeError, View};
 
@@ -23,6 +26,10 @@ pub(crate) struct Dispatch {
     /// does not if it is disabled, or was in between.
     is_followed: bool,
     modifiers: Modifiers,
+    /// Whether the view has the keyboard, and whether that was used last. The tree knows it too,
+    /// but it can be replaced.
+    is_active: bool,
+    by_keyboard: bool,
 }
 
 /// One event on its way from the inside out.
@@ -112,6 +119,7 @@ impl View {
     ///
     /// Elements are where the last frame showed them, because that is what somebody clicks on.
     pub fn next_call(&mut self, with_moves: bool) -> Option<Call> {
+        self.meet_tree();
         loop {
             if let Some(call) = self.continue_step() {
                 return Some(call);
@@ -144,6 +152,36 @@ impl View {
         if answer.number == self.dispatch.calls && answer.reply == Reply::Stop {
             self.dispatch.current = None;
         }
+    }
+
+    /// Starts afresh with a tree that was in another view until now. An application can swap them.
+    pub(crate) fn meet_tree(&mut self) {
+        let known = &self.tree.attention.view;
+        if known
+            .as_ref()
+            .is_some_and(|view| Arc::ptr_eq(view, &self.identity))
+        {
+            return;
+        }
+        // These are for elements of the last tree.
+        self.dispatch.steps.clear();
+        self.dispatch.current = None;
+        self.dispatch.is_followed = false;
+        let view = Arc::clone(&self.identity);
+        let Dispatch {
+            is_active,
+            by_keyboard,
+            ..
+        } = self.dispatch;
+        self.tree.attend(|attention| {
+            *attention = Attention {
+                view: Some(view),
+                focused: attention.focused,
+                is_active,
+                by_keyboard,
+                ..Attention::default()
+            };
+        });
     }
 
     /// The shape of the pointer where it is now.
@@ -281,6 +319,7 @@ impl View {
             Input::Modifiers(modifiers) => self.dispatch.modifiers = modifiers,
             Input::Active(is_active) => {
                 self.dispatch.modifiers = Modifiers::NONE;
+                self.dispatch.is_active = is_active;
                 self.tree
                     .attend(|attention| attention.is_active = is_active);
             }
@@ -310,6 +349,7 @@ impl View {
             let can_focus = |id: &&ElementId| element(id).is_some_and(|e| e.focusable);
             // Beside of everything, the focus stays where it is.
             let focused = path.iter().find(can_focus).copied();
+            self.dispatch.by_keyboard = false;
             self.tree.attend(|attention| {
                 attention.by_keyboard = false;
                 attention.pressed = pressed;
@@ -349,6 +389,7 @@ impl View {
         let modifiers = self.dispatch.modifiers;
         let is_plain = !modifiers.ctrl && !modifiers.alt && !modifiers.logo;
         if is_plain && key.code != KeyCode::Other {
+            self.dispatch.by_keyboard = true;
             self.tree.attend(|attention| attention.by_keyboard = true);
         }
         let press = KeyPress {
@@ -650,5 +691,50 @@ mod tests {
             who(&log, |e| matches!(e, Event::Move(at) if at.x == 7.0)),
             [2, 1, 0]
         );
+    }
+
+    #[test]
+    fn a_tree_can_move_to_another_view() {
+        let (first, elements, log) = nested();
+        let (second, _, other) = nested();
+        for element in elements {
+            let mut view = first.borrow_mut();
+            view.tree_mut().set_focusable(element, true).unwrap();
+        }
+        first
+            .borrow_mut()
+            .tree_mut()
+            .focus(Some(elements[0]))
+            .unwrap();
+        second.borrow_mut().input(Input::Active(true));
+        press(&second);
+        // Something for the tree that is there now is still on its way.
+        second.borrow_mut().input(Input::ButtonDown(Button::Middle));
+        drop(second.borrow_mut().next_call(true));
+        other.take();
+        std::mem::swap(
+            first.borrow_mut().tree_mut(),
+            second.borrow_mut().tree_mut(),
+        );
+        handle(&second);
+        assert_eq!((log.take(), other.take()), (Vec::new(), Vec::new()));
+        let states = second.borrow_mut().tree_mut().states(elements[0]).unwrap();
+        assert!(states.get().focused);
+        let frame = |view: &Shared| {
+            view.borrow_mut().arrange(&mut Fonts::without_system());
+            handle(view);
+        };
+        frame(&first);
+        frame(&second);
+        // This window does not have the keyboard, and the pointer is over the other one.
+        let tree = first.borrow();
+        assert!(!tree.tree.attention.is_active && tree.tree.attention.hovered.is_empty());
+        // The button is still held, but this tree knows nothing of it.
+        second.borrow_mut().input(Input::ButtonUp(Button::Primary));
+        second.borrow_mut().input(Input::ButtonUp(Button::Middle));
+        handle(&second);
+        assert_eq!(who(&log, |e| !matches!(e, Event::Enter)), [0_usize; 0]);
+        press(&second);
+        assert_eq!(who(&log, |e| matches!(e, Event::Press(..))), [2, 1, 0]);
     }
 }

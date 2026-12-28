@@ -871,3 +871,18 @@ fn the_focus_leaves_what_becomes_invisible() {
     ui.draw().unwrap();
     assert_eq!(ui.tree().focused(), Some(inner));
 }
+
+#[test]
+fn a_new_outline_counts_for_a_pointer_that_stands_still() {
+    let (_, mut ui) = window(1.0);
+    let [_, _, second] = boxes(&mut ui);
+    let log = Log::default();
+    listen(&mut ui, &log, second, "second", Reply::Pass);
+    ui.input(to(101.0, 1.0));
+    assert_eq!(ui.draw(), Ok(false));
+    log.take();
+    let slanted = [(0.5, 0.0), (1.0, 0.0), (0.5, 1.0), (0.0, 1.0)];
+    ui.tree_mut().set_outline(second, &slanted).unwrap();
+    assert_eq!(ui.draw(), Ok(false));
+    assert_eq!(log.take(), ["second leave"]);
+}

@@ -184,6 +184,9 @@ pub struct Tree {
     pub(crate) attention: Attention,
     pub(crate) shortcuts: Vec<(Shortcut, Handler)>,
     pub(crate) focus_ring: Option<FocusRing>,
+    /// Whether something else can be under the pointer now. The clip, the opacity and the shape of
+    /// an element count too.
+    pub(crate) has_moved: bool,
     /// The view that used this tree last, and the state of its fonts. An application can swap
     /// the trees of two views, and then neither the layout nor `changed` belongs to the view
     /// that shows it now.
@@ -206,6 +209,7 @@ impl Tree {
             attention: Attention::default(),
             shortcuts: Vec::new(),
             focus_ring: Some(FocusRing::default()),
+            has_moved: false,
             shown_by: None,
         }
     }
@@ -408,18 +412,6 @@ impl Tree {
         let fonts = &fonts.version;
         let same = |(by, with): &_| Arc::ptr_eq(by, view) && Arc::ptr_eq(with, fonts);
         if !self.shown_by.as_ref().is_some_and(same) {
-            if self
-                .shown_by
-                .as_ref()
-                .is_some_and(|(by, _)| !Arc::ptr_eq(by, view))
-            {
-                // The pointer was over the other view.
-                self.attend(|attention| {
-                    attention.hovered.clear();
-                    attention.held.clear();
-                    attention.pressed = None;
-                });
-            }
             self.forget_layout();
             self.shown_by = Some((Arc::clone(view), Arc::clone(fonts)));
         }
@@ -440,6 +432,7 @@ impl Tree {
     pub(crate) fn place_all(&mut self) {
         self.place(self.root);
         self.changed = true;
+        self.has_moved = true;
     }
 
     /// Lays out the content of an element the next time.
@@ -486,6 +479,7 @@ impl Tree {
     /// Notes that something about an element changed, and forgets the results that it affects.
     pub(crate) fn mark(&mut self, id: ElementId, affects: Affects) {
         self.changed = true;
+        self.has_moved = true;
         self.marked += 1;
         if affects == Affects::Text
             && let Ok(label) = self.label_mut(id)
