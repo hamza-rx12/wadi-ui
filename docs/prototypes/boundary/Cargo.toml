@@ -1,0 +1,6 @@
+[workspace]
+members=["wui","layer","notes","shell"]
+resolver="3"
+[profile.release]
+strip=true
+panic="abort"

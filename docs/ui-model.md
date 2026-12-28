@@ -1,0 +1,181 @@
+# How wadi-ui updates and draws
+
+28 December 2026. Agreed scope: Linux and Wayland, general-purpose. This document is the
+proposal for the programming model and the drawing policy. Numbers marked **measured** come
+from the programs in [prototypes](prototypes/README.md), on the machine described in
+[stack-research.md](stack-research.md).
+
+## In short
+
+1. The interface is a **retained tree**. Elements live until they are removed.
+2. **Signals** connect state to single properties. A change runs only the bindings that
+   read it. Nothing is rebuilt and compared.
+3. Every property declares **what it affects**, so a new colour never runs layout.
+4. **Only changed areas are drawn**, and the compositor is told which.
+5. The **CPU draws by default**. The GPU is used only while something large keeps moving.
+6. **No change, no work.** There is no frame loop to stop, because none runs.
+
+## Programming model
+
+Four ways to change one label (**measured**, time to update the tree, without drawing):
+
+| | 100 labels | 2000 labels | Memory per label |
+|---|---|---|---|
+| Direct handles | 0.10 us | 0.07 us | none |
+| Signals, own small runtime | 0.16 us | 0.11 us | about 170 bytes |
+| Signals, `floem_reactive` | 0.56 us | 0.40 us | 750 to 810 bytes |
+| Rebuild one component of 20 labels, compare | 1.3 us | 1.2 us | not measured |
+| Rebuild everything, compare | 6.4 us | 92 us | not measured |
+
+And when the description is written in Lua, as wadi-shell will do:
+
+| | 100 labels | 2000 labels |
+|---|---|---|
+| One bound function | 0.28 us | 0.29 us |
+| Rebuild everything, compare | 29 us | 592 us |
+
+**What this says.** In Rust, every model is cheap next to drawing, which takes 26
+microseconds or more. Speed alone would not rule out rebuilding. Signals win because their
+cost does not grow with the size of the interface, because Lua is about 100 to 2000 times
+cheaper that way, and because they say exactly what changed, which partial drawing needs.
+
+**What it costs.** Signals are harder to debug than rebuilding: one must know which binding
+ran and why. The runtime therefore needs a trace from the start. Lists need keys. Large
+structural changes are clearer as "remove and build again", and that stays possible.
+
+App code could look like this. The exact form is decided in milestone U03.
+
+```rust
+let clicks = cx.signal(0);
+column([
+    label().text({ let clicks = clicks.clone(); move || format!("{} clicks", clicks.get()) }),
+    button("Add").on_click(move |_| clicks.update(|n| *n += 1)),
+])
+```
+
+wadi-shell offers the same idea in Lua without any support from this library. Its proxies
+read signals, so a function becomes a binding:
+
+```lua
+bar.label { text = function() return clock.time end }
+```
+
+Rules that keep it predictable:
+
+- Changes made during one event form one batch. Bindings run once, afterwards.
+- An element owns its bindings. Removing the element ends them.
+- A binding that keeps triggering itself ends with an error.
+- The runtime belongs to the `App`. There is no global state.
+
+## From a change to pixels
+
+```
+event -> signals -> bindings -> marks on elements -> text -> layout -> areas -> draw -> commit
+```
+
+Each step runs only for elements that carry its mark.
+
+| A change of | Text | Layout | Area to draw |
+|---|---|---|---|
+| Colour, opacity | - | - | the element |
+| Position, scale, scrolling | - | - | old and new place |
+| Size, padding, gap | - | from the nearest fixed-size parent | everything that moved |
+| Text, font | this label | only if its size changed | the label, and what moved |
+| Same value again | - | - | nothing |
+
+## Partial drawing
+
+One label changes (**measured**, microseconds, one thread). The partial result had the same
+pixels as a full redraw in all 120 steps of each case.
+
+| | Shape | Layout | Draw all | Draw the change |
+|---|---|---|---|---|
+| Bar 2880x51, 12 elements | 4 | 5 | 240 | 27 |
+| Window 1440x900, 75 elements | 6 | 9 | 1588 | 35 |
+| Window 2880x1800, 200 elements | 31 | 45 | 5449 | 57 |
+
+This matters far more than the programming model. `vello_cpu` draws a small scene straight
+into its place in the large buffer, so nothing is copied.
+
+Two limits. On transparent windows the area must be cleared first, because `vello_cpu` can
+only draw over old pixels. And Wadi accepts only the two pixel formats that Wayland
+guarantees, while `vello_cpu` writes a third, so the changed area must be converted there.
+
+The compositor pays too. With a small change 60 times per second in a 2880x1800 window
+(**measured**, power of the whole processor package over idle):
+
+| | Power | Client CPU | Compositor CPU |
+|---|---|---|---|
+| Draw everything | +3.01 W | 694 ms/s | 85 ms/s |
+| Draw the change, but report everything as changed | +0.21 W | 47 ms/s | 242 ms/s |
+| Draw and report only the change | no difference from idle | 23 ms/s | 47 ms/s |
+
+## CPU or GPU
+
+The same scene drawn by `vello_cpu` and `vello_gpu`, everything moving at 60 fps
+(**measured**, median of 4 interleaved rounds, power over idle):
+
+| Scene | Size | CPU | GPU |
+|---|---|---|---|
+| Panel with text | 420x120 | none | none |
+| | 900x600 | none | none |
+| | 2880x800 | +1.52 W | +1.50 W |
+| | 2880x1800 | +3.36 W | +3.38 W |
+| 15 scaled, slanted pictures | 900x600 | +1.28 W | +0.27 W |
+| | 1440x900 | +1.98 W | +0.56 W |
+| | 2880x800 | +2.68 W | +0.88 W |
+| Panel moving 0.3 s out of every 2 s | 900x600 | none | none, +0.20 W if reopened each time |
+
+"None" means below 0.2 W, which the sensor cannot separate from idle. Every variant kept
+about 60 fps.
+
+**The size of the surface is the wrong question. What matters is whether pictures move.**
+For text and shapes, `vello_gpu` still prepares every shape on the CPU, so the GPU saves
+nothing. For scaled pictures it needs a third to a fifth of the power. This replaces the
+earlier idea to use the GPU for anything large.
+
+An open GPU painter also costs memory: 16 MiB PSS more than the CPU painter for a 900x600
+panel, plus 42 MiB of GPU memory. With the default settings of `wgpu` the latter was
+222 MiB. The setting `MemoryHints::MemoryUsage` made the difference.
+
+### Policy
+
+A window starts on the CPU. The automatic choice moves it to the GPU when all of these
+hold, and back when they stop:
+
+1. Pictures are scaled, rotated or moved on every frame.
+2. They cover a large area. At 900x600 pixels the GPU already wins clearly. The lowest
+   useful size is not known yet.
+3. The motion lasts. Short transitions stay on the CPU.
+4. A GPU exists and has not failed in this session.
+
+Opening takes 40 to 60 ms, so an app may announce that motion is coming. The GPU is released
+some seconds after its last use. Small changes in a large window always stay on the CPU,
+because `wgpu` cannot tell the compositor which area changed.
+
+An app can override the choice per window: automatic, CPU or GPU.
+
+**Worth testing in U12:** draw a moving group of text once into a picture, then move only
+the picture. That would turn the expensive text case into the cheap picture case.
+
+## Sleeping
+
+- The process waits for events, one timer for the next known deadline, or a message. It has
+  no periodic work.
+- A frame is requested only when something changed, and only drawn when the compositor asks.
+- A hidden window gets no frames, so its animations end.
+- Clocks wait for the next moment at which the shown text changes, not one second.
+- A blinking text cursor stops after a few quiet seconds.
+- Large windows may release their second buffer when quiet. At 2880x1800 it takes 20 MiB.
+  To be tested in U05.
+
+The prototypes had 0 wakeups when nothing changed. This is a pass or fail test in every
+milestone, because it does not vary between runs, unlike power.
+
+## Not known
+
+- One laptop with AMD graphics, on battery, at 60 Hz, in a hidden session. No other GPU, no
+  screen power and no 120 Hz.
+- Another GPU renderer could be better at text than `vello_gpu`. None was compared.
+- The reactive benchmark covers labels. Real components do more per change.
+- The memory of rebuilding was not measured.

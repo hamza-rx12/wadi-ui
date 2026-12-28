@@ -1,0 +1,131 @@
+# Boundaries between wadi-ui and wadi-shell
+
+28 December 2026. Agreed, for Linux and Wayland only. How the library updates and draws is in [ui-model.md](ui-model.md). Numbers and sources are in [stack-research.md](stack-research.md).
+
+- **wadi-ui** is a general-purpose UI library in Rust. A notes app and a desktop shell are equal users of it.
+- **wadi-shell** is one application built on it, with no special access.
+
+## How to decide where something belongs
+
+1. Would a notes app or a settings window plausibly need it? Then it can go in wadi-ui.
+2. Does it name a bar, launcher, workspace, compositor or Lua? Then it goes in wadi-shell.
+3. Is it generic, but only some apps need it? Then it is optional in wadi-ui, and apps that skip it pay nothing.
+4. wadi-ui provides mechanisms. The application sets policy.
+
+## Who owns what
+
+| Area | wadi-ui | wadi-shell |
+|---|---|---|
+| Drawing | CPU and GPU painters, clipping, shadows, transforms | Which surfaces should prefer the GPU |
+| Layout | Flexbox, grid, scrolling, long lists | Where bars and widgets sit on screen |
+| Text | Shaping, font fallback, editing, input methods | Search ranking in the launcher |
+| Elements | Box, text, image, button, text field, slider, list, menu | Clock, tray, workspace list, wallpaper picker |
+| Animation | Timing, springs, interruption | Which things animate, and how |
+| Images | Decoding at a target size, memory cache with a limit | Wallpaper folders, thumbnails on disk, icon themes |
+| Style | Style values and a neutral default look | Themes, and reading them from Lua |
+| Windows | Windows, dialogs, popups, clipboard, drag and drop, title bars | Panels, lock screen, desktop surfaces |
+| Events | Input, focus, timers, messages from other threads | D-Bus, battery, network, audio, notifications |
+| Accessibility | Roles and names on every element, link to the system | Meaningful names for its components |
+| Scripting | Nothing | The Lua runtime, API and config reload |
+| Compositors | Nothing | Workspaces, window lists, Wadi / Hyprland / Sway specifics |
+
+## Crates
+
+```
+wadi-ui repository
+  wadi-ui           what applications use: App, windows, elements
+  wadi-ui-core      tree, layout, text, input, focus, animation, damage. No window system
+  wadi-ui-render    CPU painter; GPU painter behind the `gpu` feature
+  wadi-ui-wayland   the Wayland backend
+
+wadi-shell repository
+  wadi-layer-shell  panels as an add-on. Depends on wadi-ui-wayland, not on the shell
+  wadi-shell        Lua, components, themes, D-Bus, compositor adapters
+```
+
+Dependencies point one way, from the shell repository to the library.
+
+| Dependency | Belongs to |
+|---|---|
+| `taffy`, `parley` | `wadi-ui-core` |
+| `vello_cpu`; `vello_gpu` and `wgpu` when `gpu` is on | `wadi-ui-render` |
+| `wayland-client`, `smithay-client-toolkit`, `calloop`, `xkbcommon` | `wadi-ui-wayland` |
+| `accesskit` (optional system link) | `wadi-ui-core` and the backend |
+| `wayland-protocols-wlr` | `wadi-layer-shell` |
+| `mlua`, `zbus` | `wadi-shell` |
+
+Vello, `smithay-client-toolkit` and `calloop` stay out of the public API, so replacing one does not break applications.
+
+`smithay-client-toolkit` always compiles the panel protocols, even for apps that never use them. That is acceptable as a hidden detail. Our own API must not expose them.
+
+## Backends
+
+The core never talks to a window system. It receives input, size, scale and the current time. It returns what to draw, which areas changed, and when it next needs to wake up.
+
+- **Wayland** is the first real backend.
+- **Headless** exists from the first day. It draws into memory, runs the tests, and proves the core does not depend on Wayland.
+- **Others** are not planned.
+
+Backends differ, so optional abilities such as blur are asked for and may be refused.
+
+## How panels work without wadi-ui knowing about them
+
+`wadi-ui-wayland` has one extension point: other code may give a surface its role. The library still handles its size, scale, input, drawing and popups.
+
+```rust
+pub trait SurfaceRole {
+    fn attach(&mut self, connection: &Connection, surface: &WlSurface);
+    fn dispatch(&mut self) -> Vec<RoleEvent>;            // new size, or closed
+    fn adopt_popup(&mut self, popup: &XdgPopup) -> bool; // menus opened from it
+}
+```
+
+`wadi-layer-shell` implements it for panels. A lock screen could use the same route, but that is untested.
+
+**Tested** with a small prototype in headless Sway:
+
+| | Plain app | Shell-like app |
+|---|---|---|
+| Showed | Window with a popup | Panel, popup from the panel, and a normal window |
+| Panel crate among its dependencies | No | Yes |
+| Panel protocol names in the binary | 0 | 4 |
+| Wakeups in 4 idle seconds | 0 | 0 |
+| Threads | 1 | 1 |
+
+The prototype talks to `wayland-client` directly and draws flat colours. It does not cover keyboard and pointer input, GPU drawing on a panel, or a monitor being unplugged.
+
+## Sharing resources without breaking the boundary
+
+An application creates one `App`. It owns the fonts, glyphs, image cache, GPU device, Wayland connection and event loop, and every window opened from it shares them. wadi-shell gets its sharing by being an app with many windows, not through a special mode.
+
+There are no global variables, so tests can run several `App`s side by side.
+
+Where an application and the shell want different behaviour, it is a setting:
+
+- **GPU:** never, when needed (released after a delay), or always. The shell uses "when needed".
+- **Image cache:** a memory limit chosen by the application.
+- **Painter:** automatic, or forced per window.
+
+## Lua
+
+wadi-ui does not know that Lua exists. It only needs to be friendly to runtime-built interfaces, which visual editors and plugins need too: elements can be created, changed and removed at any time through handles.
+
+wadi-shell maps Lua names to those handles and Lua functions to Rust callbacks. Animations are declared once and run in Rust. A Lua error disables its component, not the shell.
+
+## Outside events
+
+An application can send messages to the UI thread from any thread, set timers, and on Unix watch a file descriptor. That is enough for D-Bus, and wadi-ui imposes no async runtime.
+
+## What being general-purpose adds
+
+- **Title bars.** GNOME [does not draw them for apps](https://discourse.gnome.org/t/proper-way-to-render-window-decorations-on-wayland-for-non-gtk-apps/6734), so wadi-ui must.
+- **Text editing, input methods, clipboard, drag and drop.** `parley` already has a plain text editor with input-method composition.
+- **Accessibility.** Every element needs a role from the start, because adding this later means changing every widget. The system link uses D-Bus and stays optional.
+- **Ordinary windows on GNOME work.** Only the shell is ruled out there, because GNOME lacks the panel protocol.
+
+## Keeping the boundary real
+
+1. An example desktop app lives in the wadi-ui repository and must keep working.
+2. Automatic checks: the core builds without Wayland, and no wadi-ui crate depends on `mlua`, the shell, or `wadi-layer-shell`.
+3. wadi-shell uses only the public API. If something is missing, it is added as a general feature or stays in the shell.
+4. Nothing enters wadi-ui until the example app or the shell really needs it. "General-purpose" does not mean building for imaginary users.

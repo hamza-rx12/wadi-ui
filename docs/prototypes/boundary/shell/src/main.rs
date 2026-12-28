@@ -1,0 +1,1 @@
+fn main(){let mut a=wui::App::new();let b=a.window_with_role(Box::new(layer::Panel::top(40)),(0,40),0xffef476f);while !a.ready(b){a.step()}a.popup(b,(400,39),(420,260),0xffffd166);a.window("Settings",(900,600),0xff118ab2);loop{a.step()}}
