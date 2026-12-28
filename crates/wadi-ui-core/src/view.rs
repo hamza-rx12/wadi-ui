@@ -53,6 +53,21 @@ pub struct Frame<'a> {
     pub changed: &'a Areas,
 }
 
+impl Frame<'_> {
+    /// Whether nothing behind the picture can shine through. It is only true if one opaque box
+    /// covers everything, which is what the root of most windows is.
+    pub fn is_opaque(&self) -> bool {
+        // Everything else is drawn over the first command.
+        let Some(Shape::Box(first)) = self.commands.first().map(|command| &command.shape) else {
+            return false;
+        };
+        let picture = PixelRect::sized(self.width, self.height);
+        let is_covered = first.rect.union(picture) == first.rect && first.radius == 0.0;
+        let has_opaque_border = first.border == 0 || first.border_color.a == 255;
+        is_covered && has_opaque_border && first.background.a == 255
+    }
+}
+
 /// A tree of elements, shown at one size and scale.
 #[derive(Debug)]
 pub struct View {
@@ -522,6 +537,55 @@ mod tests {
         // A border of 1 pixel, 8 of padding, 32 for a child and 16 between them.
         let expected = [(0, 0, 160, 80), (9, 9, 41, 71), (57, 9, 89, 71)];
         assert_eq!(rects(&mut view), expected);
+    }
+
+    #[test]
+    fn a_frame_knows_whether_something_shines_through() {
+        let opaque = BoxStyle {
+            background: RED,
+            border: 2.0,
+            border_color: RED,
+            ..BoxStyle::default()
+        };
+        let see_through = Color::rgba(255, 0, 0, 254);
+        let is_opaque = |style| {
+            let mut view = view(20, 10, 1.6);
+            let tree = view.tree_mut();
+            tree.set_style(tree.root(), style).unwrap();
+            // What is above does not matter.
+            tree.add(
+                tree.root(),
+                BoxStyle {
+                    background: see_through,
+                    ..fixed(5.0, 5.0)
+                },
+            )
+            .unwrap();
+            let mut fonts = Fonts::without_system();
+            view.frame(Duration::ZERO, &mut fonts).unwrap().is_opaque()
+        };
+        assert!(is_opaque(opaque));
+        for style in [
+            BoxStyle {
+                background: see_through,
+                ..opaque
+            },
+            BoxStyle {
+                border_color: see_through,
+                ..opaque
+            },
+            BoxStyle {
+                radius: 3.0,
+                ..opaque
+            },
+            BoxStyle {
+                opacity: 0.9,
+                ..opaque
+            },
+            BoxStyle::default(),
+        ] {
+            assert!(!is_opaque(style), "{style:?}");
+        }
     }
 
     #[test]

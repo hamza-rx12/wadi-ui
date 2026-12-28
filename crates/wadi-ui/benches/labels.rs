@@ -19,7 +19,7 @@ use wadi_ui_core::{
     Areas, BoxStyle, Color, Direction, ElementId, Fonts, Insets, Length, Runtime, TextStyle, View,
     Viewport,
 };
-use wadi_ui_render::Painter;
+use wadi_ui_render::{Painter, PixelOrder};
 
 const RUNS: usize = 300;
 /// So many fit next to each other. One more, and the text of a whole row wraps.
@@ -136,11 +136,15 @@ fn measure(count: usize) {
         change.push(start.elapsed());
         let asked = allocations();
         let start = Instant::now();
-        painter.paint(&frame, &whole, &mut buffer).unwrap();
+        painter
+            .paint(&frame, &whole, PixelOrder::Rgba, &mut buffer)
+            .unwrap();
         paint.push(start.elapsed());
         paint_allocations = allocations() - asked;
         let start = Instant::now();
-        painter.paint(&frame, frame.changed, &mut buffer).unwrap();
+        painter
+            .paint(&frame, frame.changed, PixelOrder::Rgba, &mut buffer)
+            .unwrap();
         paint_change.push(start.elapsed());
     }
     let first = paint[0].as_secs_f64() * 1e6;

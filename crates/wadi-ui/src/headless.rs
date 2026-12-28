@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use wadi_ui_core::{Tree, View, Viewport};
-use wadi_ui_render::PaintError;
+use wadi_ui_render::{PaintError, PixelOrder};
 
 use crate::App;
 
@@ -134,7 +134,7 @@ impl Headless {
         let before = shared.painter.painted_pixels();
         shared
             .painter
-            .paint(&frame, frame.changed, &mut self.pixels)?;
+            .paint(&frame, frame.changed, PixelOrder::Rgba, &mut self.pixels)?;
         self.painted_pixels += shared.painter.painted_pixels() - before;
         (self.width, self.height) = (frame.width, frame.height);
         Ok(true)

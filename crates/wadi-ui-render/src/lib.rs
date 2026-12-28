@@ -71,6 +71,15 @@ fn cover_colors(frame: &Frame<'_>, mut area: PixelRect) -> PixelRect {
     area
 }
 
+/// The bytes of a pixel as they lie in memory. Alpha is multiplied into the colours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PixelOrder {
+    /// Red, green, blue, alpha.
+    Rgba,
+    /// Blue, green, red, alpha. Wayland calls it `argb8888`, and every compositor takes it.
+    Bgra,
+}
+
 /// Why a frame could not be painted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaintError {
@@ -164,8 +173,7 @@ impl Painter {
 
     /// Replaces the content of some areas of a buffer by the frame.
     ///
-    /// The buffer holds rows without padding, from top to bottom. Each pixel is red, green,
-    /// blue and alpha, with alpha multiplied into the others.
+    /// The buffer holds rows without padding, from top to bottom.
     ///
     /// The areas are everything that changed since this buffer was drawn last, see [`Areas`].
     /// The result is the same as if all of it was drawn. Areas outside of the frame are ignored.
@@ -174,6 +182,7 @@ impl Painter {
         &mut self,
         frame: &Frame<'_>,
         areas: &Areas,
+        order: PixelOrder,
         buffer: &mut [u8],
     ) -> Result<(), PaintError> {
         let sides = 1..=MAX_PIXELS;
@@ -197,6 +206,10 @@ impl Painter {
             if !area.is_empty() {
                 let area = cover_colors(frame, area);
                 self.paint_area(frame, area, buffer);
+                if order == PixelOrder::Bgra {
+                    // Nothing old is left in the area, so all of it is in the other order.
+                    swap_red_and_blue(buffer, frame.width, area);
+                }
                 self.painted_pixels += area.pixels();
             }
         }
@@ -464,6 +477,21 @@ impl Painter {
     }
 }
 
+/// Turns the pixels of an area from one [`PixelOrder`] into the other.
+fn swap_red_and_blue(buffer: &mut [u8], width: u32, area: PixelRect) {
+    let row = width as usize * 4;
+    let [left, right] = [area.left, area.right].map(|side| side as usize * 4);
+    for line in buffer
+        .chunks_exact_mut(row)
+        .take(area.bottom as usize)
+        .skip(area.top as usize)
+    {
+        for pixel in line[left..right].as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+    }
+}
+
 fn new_resources() -> Resources {
     Resources::with_hint_cache_config(HintCacheConfig {
         max_instances: MAX_HINTED,
@@ -515,11 +543,16 @@ mod tests {
             given: 20,
         };
         assert_eq!(
-            painter.paint(&frame(3, 2), &Areas::whole(3, 2), &mut [0; 20]),
+            painter.paint(
+                &frame(3, 2),
+                &Areas::whole(3, 2),
+                PixelOrder::Rgba,
+                &mut [0; 20]
+            ),
             Err(wrong)
         );
         for (width, height) in [(0, 1), (1, 0), (MAX_PIXELS + 1, 1), (1, u32::MAX)] {
-            let refused = painter.paint(&frame(width, height), &NOTHING, &mut []);
+            let refused = painter.paint(&frame(width, height), &NOTHING, PixelOrder::Rgba, &mut []);
             assert_eq!(refused, Err(PaintError::FrameSize));
         }
         assert_eq!(painter.painted_pixels(), 0);
@@ -545,7 +578,7 @@ mod tests {
         };
         let mut buffer = vec![0; 40 * 40 * 4];
         Painter::new()
-            .paint(&frame, &whole(&frame), &mut buffer)
+            .paint(&frame, &whole(&frame), PixelOrder::Rgba, &mut buffer)
             .unwrap();
         buffer
     }
@@ -588,7 +621,12 @@ mod tests {
         let mut painter = Painter::new();
         let mut buffer = [200; 24];
         assert_eq!(
-            painter.paint(&frame(3, 2), &Areas::whole(3, 2), &mut buffer),
+            painter.paint(
+                &frame(3, 2),
+                &Areas::whole(3, 2),
+                PixelOrder::Rgba,
+                &mut buffer
+            ),
             Ok(())
         );
         assert_eq!(buffer, [0; 24]);

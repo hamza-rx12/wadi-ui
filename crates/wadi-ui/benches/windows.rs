@@ -12,7 +12,7 @@ use wadi_ui_core::{
     Areas, BoxStyle, Color, Direction, ElementId, Fonts, Insets, Length, Runtime, TextStyle, View,
     Viewport,
 };
-use wadi_ui_render::Painter;
+use wadi_ui_render::{Painter, PixelOrder};
 
 const RUNS: usize = 400;
 
@@ -87,12 +87,16 @@ fn measure(width: u32, height: u32, elements: usize, fonts: &mut Fonts) {
     // The processor needs a moment to reach its full speed.
     let start = Instant::now();
     while start.elapsed() < Duration::from_millis(500) {
-        painter.paint(&frame, &whole, &mut buffer).unwrap();
+        painter
+            .paint(&frame, &whole, PixelOrder::Rgba, &mut buffer)
+            .unwrap();
     }
     let mut all = Vec::new();
     for _ in 0..RUNS / 4 {
         let start = Instant::now();
-        painter.paint(&frame, &whole, &mut buffer).unwrap();
+        painter
+            .paint(&frame, &whole, PixelOrder::Rgba, &mut buffer)
+            .unwrap();
         all.push(start.elapsed());
     }
     show("paint everything", all);
@@ -107,7 +111,9 @@ fn measure(width: u32, height: u32, elements: usize, fonts: &mut Fonts) {
             change(&mut view, run + 1);
             let frame = view.frame(Duration::ZERO, fonts).unwrap();
             commands.push(start.elapsed());
-            painter.paint(&frame, frame.changed, &mut buffer).unwrap();
+            painter
+                .paint(&frame, frame.changed, PixelOrder::Rgba, &mut buffer)
+                .unwrap();
             total.push(start.elapsed());
         }
         let pixels = (painter.painted_pixels() - before) / RUNS as u64;

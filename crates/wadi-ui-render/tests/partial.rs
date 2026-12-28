@@ -19,7 +19,7 @@ use wadi_ui_core::{
     Areas, BoxShape, BoxStyle, ClipShape, Color, Command, ElementId, Fonts, Frame, MAX_DEPTH,
     PixelRect, Runtime, Shape, TextStyle, Tree, TreeError, View, Viewport,
 };
-use wadi_ui_render::Painter;
+use wadi_ui_render::{Painter, PixelOrder};
 
 const SCALES: [f64; 3] = [1.0, 1.25, 1.6];
 const STEPS: usize = 150;
@@ -73,7 +73,8 @@ fn a_partial_picture_equals_a_full_one() {
     let results = each_seed(|seed| {
         // Every combination of scale, number of buffers and background.
         let [scale, buffers] = [seed, seed / 3].map(|part| part as usize % 3);
-        compare(seed, SCALES[scale], 1 + buffers, seed / 9 % 2 == 0)
+        let order = [PixelOrder::Rgba, PixelOrder::Bgra][seed as usize / 18 % 2];
+        compare(seed, SCALES[scale], 1 + buffers, seed / 9 % 2 == 0, order)
     });
     // Some seeds hide everything early, so only all of them together say something.
     let sum = |part: fn(&(usize, u64, u64)) -> u64| results.iter().map(part).sum::<u64>();
@@ -85,8 +86,15 @@ fn a_partial_picture_equals_a_full_one() {
 }
 
 /// Returns the number of frames, and the pixels drawn for the partial and the full pictures.
-fn compare(seed: u64, scale: f64, buffers: usize, is_opaque: bool) -> (usize, u64, u64) {
-    let context = format!("seed {seed}: scale {scale}, {buffers} buffers, opaque {is_opaque}");
+fn compare(
+    seed: u64,
+    scale: f64,
+    buffers: usize,
+    is_opaque: bool,
+    order: PixelOrder,
+) -> (usize, u64, u64) {
+    let context =
+        format!("seed {seed}: scale {scale}, {buffers} buffers, opaque {is_opaque}, {order:?}");
     let mut random = Random(seed);
     let mut fonts = test_fonts();
     let mut view = View::new(Viewport::new(180, 130, scale).unwrap(), &Runtime::new());
@@ -138,11 +146,20 @@ fn compare(seed: u64, scale: f64, buffers: usize, is_opaque: bool) -> (usize, u6
         }
         let buffer = &mut kept[frames % buffers];
         painter
-            .paint(&frame, &buffer.lacks, &mut buffer.pixels)
+            .paint(&frame, &buffer.lacks, order, &mut buffer.pixels)
             .unwrap();
         buffer.lacks.clear();
-        reference.paint(&frame, &whole, &mut full).unwrap();
-        if let Some(difference) = difference(&buffer.pixels, &full, size.0) {
+        reference
+            .paint(&frame, &whole, PixelOrder::Rgba, &mut full)
+            .unwrap();
+        let expected = match order {
+            PixelOrder::Rgba => full.clone(),
+            PixelOrder::Bgra => {
+                let swap = |pixel: &[u8]| [pixel[2], pixel[1], pixel[0], pixel[3]];
+                full.chunks(4).flat_map(swap).collect()
+            }
+        };
+        if let Some(difference) = difference(&buffer.pixels, &expected, size.0) {
             panic!("{context}, step {step}: {difference}");
         }
     }
@@ -169,7 +186,9 @@ fn any_area_can_be_drawn_alone() {
         let mut painter = Painter::new();
         let mut full = vec![0; width * height * 4];
         let whole = Areas::whole(frame.width, frame.height);
-        painter.paint(&frame, &whole, &mut full).unwrap();
+        painter
+            .paint(&frame, &whole, PixelOrder::Rgba, &mut full)
+            .unwrap();
         for _ in 0..200 {
             let (left, top) = (random.below(width), random.below(height));
             let right = left + 1 + random.below((width - left).min(40));
@@ -186,7 +205,9 @@ fn any_area_can_be_drawn_alone() {
             };
             let mut areas = Areas::new();
             areas.add(area);
-            painter.paint(&frame, &areas, &mut pixels).unwrap();
+            painter
+                .paint(&frame, &areas, PixelOrder::Rgba, &mut pixels)
+                .unwrap();
             if let Some(difference) = difference(&pixels, &full, frame.width) {
                 panic!("seed {seed}, scale {scale}, {area:?}: {difference}");
             }
@@ -213,7 +234,9 @@ fn a_glyph_with_colours_can_be_drawn_from_its_middle() {
         let frame = view.frame(Duration::ZERO, &mut fonts).unwrap();
         let whole = Areas::whole(frame.width, frame.height);
         let mut full = vec![0; frame.width as usize * frame.height as usize * 4];
-        painter.paint(&frame, &whole, &mut full).unwrap();
+        painter
+            .paint(&frame, &whole, PixelOrder::Rgba, &mut full)
+            .unwrap();
         assert!(full.iter().any(|byte| *byte > 0));
         for left in 0..frame.width as i32 {
             let mut areas = Areas::new();
@@ -224,7 +247,9 @@ fn a_glyph_with_colours_can_be_drawn_from_its_middle() {
                 bottom: frame.height as i32,
             });
             let mut pixels = full.clone();
-            painter.paint(&frame, &areas, &mut pixels).unwrap();
+            painter
+                .paint(&frame, &areas, PixelOrder::Rgba, &mut pixels)
+                .unwrap();
             if let Some(difference) = difference(&pixels, &full, frame.width) {
                 panic!("scale {scale}, size {size}, from {left}: {difference}");
             }
@@ -268,7 +293,9 @@ fn clips_can_reach_over_the_picture() {
         changed: &changed,
     };
     let mut pixels = vec![0; 22 * 30 * 4];
-    Painter::new().paint(&frame, &changed, &mut pixels).unwrap();
+    Painter::new()
+        .paint(&frame, &changed, PixelOrder::Rgba, &mut pixels)
+        .unwrap();
     let at = |x: usize, y: usize| pixels[(y * 22 + x) * 4..][..4].to_vec();
     assert_eq!(at(20, 25), [255, 0, 0, 255]);
     assert_eq!([at(17, 25), at(20, 23), at(20, 26)], [[0; 4]; 3]);
@@ -299,7 +326,9 @@ fn damaged_fonts_draw_nothing_outside_of_the_bounds() {
             };
             let mut pixels = vec![0; frame.width as usize * frame.height as usize * 4];
             let whole = Areas::whole(frame.width, frame.height);
-            Painter::new().paint(&frame, &whole, &mut pixels).unwrap();
+            Painter::new()
+                .paint(&frame, &whole, PixelOrder::Rgba, &mut pixels)
+                .unwrap();
             for (at, pixel) in pixels.chunks_exact(4).enumerate() {
                 let (x, y) = (at as u32 % frame.width, at as u32 / frame.width);
                 let (x, y) = (x as i32, y as i32);
