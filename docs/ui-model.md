@@ -43,14 +43,28 @@ cheaper that way, and because they say exactly what changed, which partial drawi
 ran and why. The runtime therefore needs a trace from the start. Lists need keys. Large
 structural changes are clearer as "remove and build again", and that stays possible.
 
-App code could look like this. The exact form is decided in milestone U03.
+App code looks like this since milestone U03:
 
 ```rust
-let clicks = cx.signal(0);
-column([
-    label().text({ let clicks = clicks.clone(); move || format!("{} clicks", clicks.get()) }),
-    button("Add").on_click(move |_| clicks.update(|n| *n += 1)),
-])
+let clicks = app.signal(0);
+let label = tree.add_label(parent, "", TextStyle::default())?;
+tree.bind(label, Property::Text, clicks.map(|n| format!("{n} clicks")))?;
+
+// A closure that uses several values takes a clone of each. It is the same signal.
+let (count, limit) = (clicks.clone(), limit.clone());
+let color = move || if count.get() > limit.get() { RED } else { GREEN };
+tree.bind(label, Property::TextColor, color)?;
+
+clicks.update(|n| *n += 1); // Both run once, before the next frame.
+```
+
+Rows of a list follow the items of a signal. `build` runs once for each new key:
+
+```rust
+tree.bind_list(list, notes.map(Vec::clone), |note| note.id, |tree, row, note| {
+    let title = tree.add_label(row, "", TextStyle::default())?;
+    tree.bind(title, Property::Text, note.map(|note| note.title.clone()))
+})?;
 ```
 
 wadi-shell offers the same idea in Lua without any support from this library. Its proxies
@@ -62,9 +76,14 @@ bar.label { text = function() return clock.time end }
 
 Rules that keep it predictable:
 
-- Changes made during one event form one batch. Bindings run once, afterwards.
+- All changes between two frames form one batch. Bindings run once, before the next frame, or
+  when the application calls `Tree::update`. There is no function to start a batch.
+- Bindings run in the order in which they were made. A list is older than its rows, so it
+  removes a row before a binding of that row could ask for something that is gone.
 - An element owns its bindings. Removing the element ends them.
-- A binding that keeps triggering itself ends with an error.
+- A binding that keeps triggering itself ends with an error, after 100 runs.
+- A binding that fails keeps the old value and runs again after the next change. The others go
+  on. `Tree::take_errors` returns what failed, and where it was bound.
 - The runtime belongs to the `App`. There is no global state.
 
 ## From a change to pixels

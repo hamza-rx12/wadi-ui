@@ -19,11 +19,13 @@ windows, accessibility and the first release.
 - Boxes with a size, padding, gap, background, border and round corners, placed by flexbox.
 - Labels in Latin, Arabic, Chinese and emoji, also mixed. They wrap, or end with an ellipsis
   after a number of lines. Family, size, weight, colour and alignment can be set.
-- An `App` that owns the fonts and glyphs of all its windows.
+- State in signals and derived values. Bindings connect it to single properties, and lists follow
+  the items of a signal. A trace says what ran and why.
+- An `App` that owns the fonts, glyphs and state of all its windows.
 - Adding, moving and removing at any time. An old handle never points to a newer element.
 - A role and a name on every element. They are stored and nothing reads them yet.
 - Pictures in memory at any size and scale, with a clock that only the test moves.
-- Counters for layouts, frames, shaped texts and painted pixels. Tests count allocations themselves.
+- Counters for layouts, frames, shaped texts, bindings, marks and painted pixels. Tests count allocations themselves.
 
 Try it with `cargo run --example notes -- notes.png 1.6`.
 
@@ -116,6 +118,52 @@ sharper at scale 1.
 **An element can refuse to shrink.** Without that, long text beside a sidebar made the sidebar
 narrower.
 
+## Decisions in U03
+
+**Our own runtime instead of `floem_reactive`.** Both were given the same nine small programs:
+
+| | `floem_reactive` 0.2 | Ours |
+| --- | --- | --- |
+| Setting an equal value | Runs again | Runs nothing |
+| A diamond, two ways from one value to a binding | Runs twice, once with old and new mixed | Runs once |
+| A derived value that nobody reads | Computed with every change | Not computed |
+| A value read only under a condition | Correct | Correct |
+| Nested batches | Correct | Correct, there is nothing to nest |
+| After a panic in a binding | Bindings of others stop | Others go on, and it runs after the next change |
+| A binding of a row that is being removed | Runs without its item | Does not run |
+| Reading a value whose owner is gone | Panics | Cannot happen, a handle keeps its value |
+| A binding that changes what it reads | Ends the process | An error after 100 runs |
+
+It also keeps its state in a thread-local. The price of our own is a file with 700 lines, and that a
+closure which uses several signals needs a clone of each.
+
+**A change marks, and an update runs.** Setting a signal runs nothing. It marks what depends on
+it, and bindings wait in a queue of their tree until the next frame. So everything between two
+frames is one batch without a function for it. Between a signal and a binding there can be
+derived values. They are asked first, and if none of them changed, the binding does not run.
+
+**Closures own state, and state owns nothing.** The graph of who read what holds only numbers.
+Signals live as long as their handles, and bindings as long as their elements, so the two cannot
+keep each other alive. An application can still make a circle, if it stores a derived value in a
+signal that this value reads.
+
+**One table says what a property affects.** It is in `property.rs` and also makes the
+`Property` values, whose types fit: a colour for a width does not compile. No property only
+moves an element yet, so the table has paint, layout, and text. Position comes with the first
+one that does.
+
+**The first error of a new binding goes to the caller, later ones to `Tree::take_errors`.** An
+application can handle the first with `?`. Later there is no caller, and one mistake must not
+stop the rest. At most 100 errors wait.
+
+**The library makes the row of a list, and the application fills it.** So a row that cannot be
+built can be removed again, whatever was done to it until then. It costs one element for each
+row, also if the row only holds a label.
+
+**Name and bindings are in a part that most elements do not have.** As ordinary fields the
+bindings made every element 24 bytes larger and the first layout of 2000 boxes about 7% slower.
+Now an element has 603 bytes instead of 611.
+
 ## Dependencies
 
 All are maintained and under permissive licences, like everything they bring along. The
@@ -161,14 +209,27 @@ tables of Unicode.
 - Round corners differ from the exact shape by up to 49 of 255 in single pixels, because
   `vello_cpu` allows curves to be 0.25 pixels off. A see-through background can still show a
   little outside of an opaque round border.
-- A handle used with a different tree than its own is not noticed.
-- Memory for elements is kept at its largest size until the view is dropped.
+- A handle used with a different tree than its own is not noticed. The same is true for a signal
+  in a binding of another `App`: the binding runs once and never again.
+- Memory for elements is kept at its largest size until the view is dropped, and that for
+  signals and bindings until the `App` is.
+- A change of a list copies its items and compares all of them, also if one changed. With 2000
+  numbers and one move this takes 0.24 ms at 2 GHz. Long lists come in U10.
+- If each row reads which one is selected, a new selection runs the binding of every row. Only the
+  two rows that look different are marked.
+- `Signal::update` copies the value, to notice if nothing changed.
+- Derived values that depend on each other over thousands of steps can use up the stack. A debug
+  build reaches about 2200 on a thread with 2 MiB, a release build 15,600.
+- A panic in a derived value goes through the update, even if the binding that reads it would
+  catch it.
 - CI is written but has never run, because the repository has no remote.
 
-## For U03
+## For U04
 
-- Setting the same text or style again costs nothing, so bindings need no comparison.
-- A new colour allocates nothing and shapes nothing. A new text shapes one label.
-- `Tree::set_text` is the first setter that takes borrowed data. A binding can reuse one
-  string for many updates.
-- `App` belongs to one thread and is a cheap handle. Signals can live beside its fonts.
+- `Tree::mark` is the one place through which every change goes, with the element and what the
+  change affects. That is where an area to draw can start.
+- `Counters::marked` counts these marks, and `Counters::bindings` what ran.
+- A binding only calls the ordinary setters, so partial drawing needs to know nothing about
+  state.
+- A backend must learn that a signal changed, or no frame follows. `Headless` does not need that,
+  because the test calls `draw`. The queue of a tree is the place to ask in U05.

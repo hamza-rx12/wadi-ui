@@ -3,14 +3,18 @@
 use std::cell::{RefCell, RefMut};
 use std::rc::Rc;
 
-use wadi_ui_core::{FontError, Fonts};
+use wadi_ui_core::{Derived, FontError, Fonts, Runtime, Signal};
 use wadi_ui_render::Painter;
 
-/// An application. Everything that is opened with it shares its fonts and glyphs.
+/// An application. Everything that is opened with it shares its fonts, glyphs and state.
 ///
 /// A clone is the same application. It belongs to one thread.
 #[derive(Clone, Debug)]
-pub struct App(Rc<RefCell<Shared>>);
+pub struct App {
+    shared: Rc<RefCell<Shared>>,
+    /// Not in `shared`, because closures of the application use it at any time.
+    runtime: Runtime,
+}
 
 #[derive(Debug)]
 pub(crate) struct Shared {
@@ -38,7 +42,39 @@ impl App {
 
     fn with(fonts: Fonts) -> Self {
         let painter = Painter::new();
-        Self(Rc::new(RefCell::new(Shared { fonts, painter })))
+        Self {
+            shared: Rc::new(RefCell::new(Shared { fonts, painter })),
+            runtime: Runtime::new(),
+        }
+    }
+
+    /// State that can be changed. What reads it in a [`Tree::bind`](crate::Tree::bind) is
+    /// updated before the next picture, once for all changes until then.
+    ///
+    /// ```
+    /// use wadi_ui::{App, Headless, Property, TextStyle, Viewport};
+    ///
+    /// let app = App::new();
+    /// let mut ui = Headless::new(&app, Viewport::new(200, 40, 1.0)?);
+    /// let clicks = app.signal(0);
+    ///
+    /// let tree = ui.tree_mut();
+    /// let label = tree.add_label(tree.root(), "", TextStyle::default())?;
+    /// tree.bind(label, Property::Text, clicks.map(|n| format!("{n} clicks")))?;
+    ///
+    /// clicks.update(|n| *n += 1);
+    /// clicks.update(|n| *n += 1);
+    /// ui.draw()?;
+    /// assert_eq!(ui.tree().text(label), Ok("2 clicks"));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn signal<T: 'static>(&self, value: T) -> Signal<T> {
+        self.runtime.signal(value)
+    }
+
+    /// A value that is computed from signals and other derived values. See [`Derived`].
+    pub fn derived<T: PartialEq + 'static>(&self, compute: impl Fn() -> T + 'static) -> Derived<T> {
+        self.runtime.derived(compute)
     }
 
     /// Adds the fonts of a file and returns their names.
@@ -58,6 +94,10 @@ impl App {
 
     /// Never held while code of the application runs, so it cannot be borrowed twice.
     pub(crate) fn shared(&self) -> RefMut<'_, Shared> {
-        self.0.borrow_mut()
+        self.shared.borrow_mut()
+    }
+
+    pub(crate) fn runtime(&self) -> &Runtime {
+        &self.runtime
     }
 }

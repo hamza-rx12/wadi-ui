@@ -3,14 +3,16 @@
 //! ```sh
 //! cargo run --example notes -- notes.png 1.6
 //! ```
+//!
+//! It also adds a note, as a button will do later, and prints what that updates.
 
 use std::error::Error;
 use std::fs::File;
 use std::io::BufWriter;
 
 use wadi_ui::{
-    Align, App, BoxStyle, Color, Direction, Headless, Insets, Length, Role, TextStyle, Tree,
-    TreeError, Viewport,
+    Align, App, BoxStyle, Color, Derived, Direction, ElementId, Headless, Insets, Length, Property,
+    Role, Signal, TextStyle, Tree, TreeError, Viewport,
 };
 
 const WINDOW: Color = Color::rgb(250, 249, 246);
@@ -20,7 +22,7 @@ const TEXT: Color = Color::rgb(92, 90, 84);
 const FAINT: Color = Color::rgb(186, 182, 172);
 const ACCENT: Color = Color::rgb(196, 98, 45);
 
-const NOTES: [(&str, &str); 4] = [
+const NOTES: [(&str, &str); 3] = [
     ("قائمة التسوق", "خبز، حليب، تفاح وقهوة"),
     (
         "Weekend trip",
@@ -28,8 +30,42 @@ const NOTES: [(&str, &str); 4] = [
          and the good coffee ☕.\n\nThe hut has no electricity, so charge everything first 🔋.",
     ),
     ("今天的笔记", "学习十个新的汉字，然后去公园散步。"),
-    ("Ideas", "Paint the door"),
 ];
+
+#[derive(Clone, PartialEq)]
+struct Note {
+    id: usize,
+    title: String,
+    content: String,
+}
+
+/// The state of the app. A clone is the same state.
+#[derive(Clone)]
+struct Notes {
+    all: Signal<Vec<Note>>,
+    /// The id of the note that is open.
+    open: Signal<usize>,
+}
+
+impl Notes {
+    fn new(app: &App) -> Self {
+        let notes = Self {
+            all: app.signal(Vec::new()),
+            open: app.signal(1),
+        };
+        for (title, content) in NOTES {
+            notes.add(title, content);
+        }
+        notes
+    }
+
+    fn add(&self, title: &str, content: &str) -> usize {
+        let id = self.all.with(Vec::len);
+        let (title, content) = (title.into(), content.into());
+        self.all.update(|all| all.push(Note { id, title, content }));
+        id
+    }
+}
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = std::env::args().skip(1);
@@ -37,9 +73,33 @@ fn main() -> Result<(), Box<dyn Error>> {
     let scale = arguments.next().map_or(Ok(1.0), |scale| scale.parse())?;
 
     let app = App::new();
+    let notes = Notes::new(&app);
     let mut ui = Headless::new(&app, Viewport::new(560, 360, scale)?);
-    build(ui.tree_mut())?;
+    let tree = ui.tree_mut();
+    let root = tree.root();
+    let window = BoxStyle {
+        background: WINDOW,
+        ..BoxStyle::default()
+    };
+    tree.set_style(root, window)?;
+    sidebar(tree, root, &notes)?;
+    let separator = BoxStyle {
+        width: Length::Px(1.0),
+        background: LINE,
+        ..BoxStyle::default()
+    };
+    tree.add(root, separator)?;
+    page(&app, tree, root, &notes)?;
     ui.draw()?;
+
+    // What the button will do as soon as there is a pointer.
+    println!("a new note updates:");
+    ui.tree_mut().set_trace(|run| println!("  {run}"));
+    notes.open.set(notes.add("Ideas", "Paint the door"));
+    ui.draw()?;
+    for error in ui.tree_mut().take_errors() {
+        eprintln!("{error}");
+    }
 
     let picture = ui.picture();
     let file = BufWriter::new(File::create(&path)?);
@@ -52,14 +112,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-fn build(tree: &mut Tree) -> Result<(), TreeError> {
-    let root = tree.root();
-    let window = BoxStyle {
-        background: WINDOW,
-        ..BoxStyle::default()
-    };
-    tree.set_style(root, window)?;
-
+fn sidebar(tree: &mut Tree, parent: ElementId, notes: &Notes) -> Result<(), TreeError> {
     let side = BoxStyle {
         width: Length::Px(180.0),
         shrink: 0.0,
@@ -69,7 +122,7 @@ fn build(tree: &mut Tree) -> Result<(), TreeError> {
         background: SIDE,
         ..BoxStyle::default()
     };
-    let side = tree.add(root, side)?;
+    let side = tree.add(parent, side)?;
     let new_note = BoxStyle {
         height: Length::Px(30.0),
         align: Align::Center,
@@ -94,35 +147,53 @@ fn build(tree: &mut Tree) -> Result<(), TreeError> {
     };
     let list = tree.add(side, list)?;
     tree.set_role(list, Role::List)?;
-    for (index, (title, content)) in NOTES.into_iter().enumerate() {
-        let selected = index == 1;
-        let note = BoxStyle {
-            direction: Direction::Column,
-            padding: Insets::symmetric(12.0, 7.0),
-            gap: 2.0,
-            border: 1.0,
-            border_color: if selected { ACCENT } else { LINE },
-            radius: 8.0,
-            background: WINDOW,
-            ..BoxStyle::default()
-        };
-        let note = tree.add(list, note)?;
-        tree.set_role(note, Role::ListItem)?;
-        let one_line = |style| TextStyle {
-            max_lines: Some(1),
-            ..style
-        };
-        tree.add_label(note, title, one_line(text(13.0, TEXT)))?;
-        tree.add_label(note, content, one_line(text(11.0, FAINT)))?;
-    }
+    let open = notes.open.clone();
+    tree.bind_list(
+        list,
+        notes.all.map(Vec::clone),
+        |note| note.id,
+        move |tree, row, note| entry(tree, row, note, &open),
+    )
+}
 
-    let separator = BoxStyle {
-        width: Length::Px(1.0),
-        background: LINE,
+/// One note in the sidebar.
+fn entry(
+    tree: &mut Tree,
+    row: ElementId,
+    note: &Derived<Note>,
+    open: &Signal<usize>,
+) -> Result<(), TreeError> {
+    let style = BoxStyle {
+        direction: Direction::Column,
+        padding: Insets::symmetric(12.0, 7.0),
+        gap: 2.0,
+        border: 1.0,
+        radius: 8.0,
+        background: WINDOW,
         ..BoxStyle::default()
     };
-    tree.add(root, separator)?;
+    tree.set_style(row, style)?;
+    tree.set_role(row, Role::ListItem)?;
+    let (open, id) = (open.clone(), note.map(|note| note.id));
+    tree.bind(row, Property::BorderColor, move || {
+        if open.get() == id() { ACCENT } else { LINE }
+    })?;
+    let one_line = |style| TextStyle {
+        max_lines: Some(1),
+        ..style
+    };
+    let title = tree.add_label(row, "", one_line(text(13.0, TEXT)))?;
+    tree.bind(title, Property::Text, note.map(|note| note.title.clone()))?;
+    let content = tree.add_label(row, "", one_line(text(11.0, FAINT)))?;
+    tree.bind(
+        content,
+        Property::Text,
+        note.map(|note| note.content.clone()),
+    )
+}
 
+/// The note that is open.
+fn page(app: &App, tree: &mut Tree, parent: ElementId, notes: &Notes) -> Result<(), TreeError> {
     let page = BoxStyle {
         grow: 1.0,
         direction: Direction::Column,
@@ -130,17 +201,25 @@ fn build(tree: &mut Tree) -> Result<(), TreeError> {
         gap: 12.0,
         ..BoxStyle::default()
     };
-    let page = tree.add(root, page)?;
+    let page = tree.add(parent, page)?;
     tree.set_role(page, Role::Group)?;
     tree.set_name(page, Some("Note"))?;
-    let (title, content) = NOTES[1];
+    let (all, open) = (notes.all.clone(), notes.open.clone());
+    let note = app.derived(move || {
+        let id = open.get();
+        all.with(|all| all.iter().find(|note| note.id == id).cloned())
+    });
+    let part = |part: fn(&Note) -> &String| {
+        note.map(move |note| note.as_ref().map(part).cloned().unwrap_or_default())
+    };
     let heading = TextStyle {
         weight: 700,
         ..text(22.0, ACCENT)
     };
-    tree.add_label(page, title, heading)?;
-    tree.add_label(page, content, text(14.0, TEXT))?;
-    Ok(())
+    let title = tree.add_label(page, "", heading)?;
+    tree.bind(title, Property::Text, part(|note| &note.title))?;
+    let content = tree.add_label(page, "", text(14.0, TEXT))?;
+    tree.bind(content, Property::Text, part(|note| &note.content))
 }
 
 fn text(size: f32, color: Color) -> TextStyle {

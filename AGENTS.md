@@ -27,6 +27,8 @@ Read [docs/architecture.md](docs/architecture.md) for what belongs here,
 - All rounding to whole pixels happens in `crates/wadi-ui-core/src/pixels.rs`.
 - The table in `crates/wadi-ui-core/src/property.rs` says what each property affects. Nothing
   else decides it.
+- Nothing of ours is borrowed while a closure of the application runs, and a panic in one
+  leaves everything usable.
 - Justify each new dependency by maintenance, licence, size and alternatives.
 
 ## Tests
@@ -35,7 +37,7 @@ Read [docs/architecture.md](docs/architecture.md) for what belongs here,
 - Counters decide pass or fail, because they do not vary. Times belong in
   [docs/performance.md](docs/performance.md), measured before and after on one machine.
 - Random tests print their seed. `WADI_UI_SEEDS=40000 cargo test --release --test tiling`
-  runs more layouts than usual.
+  runs more layouts than usual, and `--test random_state` takes it too.
 - `scripts/test-boundaries.sh` shows that the boundary check fails when it should. Run it
   after changing that check.
 - Tests use the small fonts in `tests/fonts`, never those of the system. To add characters,

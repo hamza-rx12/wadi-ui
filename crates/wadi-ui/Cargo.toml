@@ -20,5 +20,9 @@ harness = false
 name = "labels"
 harness = false
 
+[[bench]]
+name = "state"
+harness = false
+
 [lints]
 workspace = true

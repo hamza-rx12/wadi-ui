@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use wadi_ui_core::{Runtime, Tree, View, Viewport};
+use wadi_ui_core::{Tree, View, Viewport};
 use wadi_ui_render::PaintError;
 
 use crate::App;
@@ -33,6 +33,8 @@ pub struct Counters {
     /// How often a text was turned into glyphs. A label that ends with an ellipsis needs it
     /// twice, and once more for the width of the ellipsis if its style is new.
     pub shaped: u64,
+    /// How often a binding ran, including the first time.
+    pub bindings: u64,
     /// How often an element was marked because something about it changed.
     pub marked: u64,
 }
@@ -65,7 +67,7 @@ impl Headless {
     pub fn new(app: &App, viewport: Viewport) -> Self {
         Self {
             app: app.clone(),
-            view: View::new(viewport, &Runtime::new()),
+            view: View::new(viewport, app.runtime()),
             painted_pixels: 0,
             now: Duration::ZERO,
             width: 0,
@@ -104,8 +106,11 @@ impl Headless {
         self.now = self.now.saturating_add(by);
     }
 
-    /// Draws if something visible changed. Returns whether it did.
+    /// Updates what depends on state, and draws if something visible changed. Returns whether
+    /// it did. A binding that fails does not stop it, see [`Tree::take_errors`].
     pub fn draw(&mut self) -> Result<bool, PaintError> {
+        // Before the application is borrowed, because closures can use it too.
+        self.view.tree_mut().update();
         let mut shared = self.app.shared();
         let Some(frame) = self.view.frame(self.now, &mut shared.fonts) else {
             return Ok(false);
@@ -135,6 +140,7 @@ impl Headless {
             frames: view.frames,
             painted_pixels: self.painted_pixels,
             shaped: view.shaped,
+            bindings: view.bindings,
             marked: view.marked,
         }
     }

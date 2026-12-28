@@ -80,6 +80,44 @@ The review of U02 changed these frames. The tables above stayed the same.
 | 32 labels in 17 sizes | 0.49 ms | 0.30 ms |
 | 25 labels with 2 emoji each, half see-through | 1.7 ms, but not faded | 2.4 ms |
 
+## State
+
+`taskset -c 0 cargo bench --bench state`, median of 3 rounds in U03. The processor was limited to
+2 GHz on that day. Everything took about twice as long as in the tables above, also the code of
+U02, so do not compare across them. Nothing here shapes or paints.
+
+| Update the tree after one change | 100 labels | 2000 labels |
+| --- | --- | --- |
+| Direct handle, a text | 0.07 us | 0.07 us |
+| Direct handle, a colour | 0.04 us | 0.04 us |
+| Signal, a text | 0.20 us | 0.22 us |
+| Signal, a colour | 0.17 us | 0.19 us |
+| Signal through 2 derived values, a colour | 0.33 us | 0.32 us |
+| Signal that all labels use | 15 us | 340 us |
+| Move one row of a list | 12 us | 240 us |
+| Nothing | 0.007 us | 0.007 us |
+
+| Memory | With 2000 of each |
+| --- | --- |
+| A signal with a small value | 186 bytes |
+| A binding, for an element that has no other | 187 bytes |
+| An element without a binding or name | 603 bytes, 611 in U02 |
+
+- The research had 0.11 to 0.16 us and about 170 bytes for a signal with its binding. Its
+  prototype had no owners, errors or trace and could not remove anything. `floem_reactive` needed
+  0.40 to 0.56 us and 750 to 810 bytes for the same.
+- A change allocates once, for the new value.
+
+Measured in turns with U02 on the same day, medians of 3 rounds:
+
+| | U02 | U03 |
+| --- | --- | --- |
+| One colour among 100 and 2000 boxes, commands | 6.2 and 113 us | 4.8 and 85 us |
+| One size among 100 and 2000 boxes, with layout | 14.2 and 146 us | 13.3 and 121 us |
+| First layout of 2000 boxes | 1.55 ms | 1.61 ms, within the noise |
+| One text among 100 labels, commands | 47 us | 45 us |
+| Paint 100 labels | 4.7 ms | 4.7 ms |
+
 ## Counters
 
 These decide pass or fail in the tests.
@@ -92,5 +130,11 @@ These decide pass or fail in the tests.
 | Text or font size of one label among 100 | 1 | 1 | 1 | not measured |
 | Size of the window, if no line changes | 1 | 1 | 0 | not measured |
 | Scale of a window with 100 labels | 1 | 1 | 100 | not measured |
+
+| Change | Bindings run | Elements marked | Shaped |
+| --- | --- | --- | --- |
+| A signal that one label of 2000 uses | 1 | 1 | 1 |
+| A signal that is set to the same value | 0 | 0 | 0 |
+| A list of 4 notes: one new, one removed, one new text, two moved | 3 | not tested | not tested |
 
 `vello_cpu` allocates 4 times for each frame, with 100 boxes as well as with 2000.
