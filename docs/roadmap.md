@@ -50,6 +50,9 @@ Without the rule for parents, 796 of 40,000 random layouts had a gap or an overl
 the rule for the element before, 58 of 2.8 million edges between centred or end-aligned boxes
 did. With both there was none in 400,000 layouts of each kind.
 
+**A tree knows which view used it last.** An application can swap the trees of two views. The
+new view then forgets the old layout and draws everything.
+
 **A frame is compared with the last one.** If the commands are the same, there is no frame.
 This also covers changes outside of the window or in invisible elements.
 

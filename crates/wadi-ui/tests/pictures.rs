@@ -197,6 +197,30 @@ fn changing_the_scale_gives_the_same_picture_as_starting_with_it() {
 }
 
 #[test]
+fn trees_that_change_places_are_drawn_right() {
+    // The physical size is the same, so old results of layout would seem to fit.
+    let [mut a, mut b] = [(200, 100, 1.0), (100, 50, 2.0)].map(|(width, height, scale)| {
+        let mut ui = Headless::new(Viewport::new(width, height, scale).unwrap());
+        let tree = ui.tree_mut();
+        tree.add(tree.root(), px(20.0, 20.0, RED)).unwrap();
+        ui.draw().unwrap();
+        ui
+    });
+    let blue = b.tree().children(b.tree().root()).unwrap()[0];
+    b.tree_mut().set_style(blue, px(20.0, 20.0, BLUE)).unwrap();
+    b.draw().unwrap();
+
+    std::mem::swap(a.tree_mut(), b.tree_mut());
+    assert_eq!((a.draw(), b.draw()), (Ok(true), Ok(true)));
+    let (red, blue) = (Some([214, 74, 58, 255]), Some([58, 110, 214, 255]));
+    let nothing = Some([0; 4]);
+    let edge = |ui: &Headless, x| (ui.picture().pixel(x - 1, 0), ui.picture().pixel(x, 0));
+    assert_eq!(edge(&a, 20), (blue, nothing));
+    assert_eq!(edge(&b, 40), (red, nothing));
+    assert_eq!((a.draw(), b.draw()), (Ok(false), Ok(false)));
+}
+
+#[test]
 fn nothing_is_drawn_until_something_visible_changes() {
     let mut ui = Headless::new(Viewport::new(100, 50, 1.6).unwrap());
     let tree = ui.tree_mut();

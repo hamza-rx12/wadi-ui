@@ -1,6 +1,7 @@
 //! The elements of a view and how they are connected.
 
 use std::fmt;
+use std::sync::Arc;
 
 use taffy::ClearState;
 
@@ -120,6 +121,9 @@ pub struct Tree {
     root: ElementId,
     /// Whether anything changed that may be visible.
     pub(crate) changed: bool,
+    /// The view that used this tree last. An application can swap the trees of two views, and
+    /// then neither the layout nor `changed` belongs to the view that shows it now.
+    shown_by: Option<Arc<()>>,
 }
 
 impl Tree {
@@ -132,6 +136,7 @@ impl Tree {
             elements,
             root,
             changed: true,
+            shown_by: None,
         }
     }
 
@@ -276,6 +281,15 @@ impl Tree {
     pub fn set_name(&mut self, element: ElementId, name: Option<&str>) -> Result<(), TreeError> {
         self.element_mut(element)?.name = name.map(Into::into);
         Ok(())
+    }
+
+    /// Starts again if another view used this tree before.
+    pub(crate) fn show_in(&mut self, view: &Arc<()>) {
+        let known = self.shown_by.as_ref();
+        if !known.is_some_and(|known| Arc::ptr_eq(known, view)) {
+            self.forget_layout();
+            self.shown_by = Some(Arc::clone(view));
+        }
     }
 
     /// Forgets every result of layout, because each one depends on the scale.

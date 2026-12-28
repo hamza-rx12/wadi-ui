@@ -1,5 +1,6 @@
 //! From a tree to a list of commands.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::arena::{Arena, ElementId};
@@ -34,6 +35,8 @@ pub struct Frame<'a> {
 #[derive(Debug)]
 pub struct View {
     tree: Tree,
+    /// Tells this view from others. See [`Tree::shown_by`].
+    identity: Arc<()>,
     viewport: Viewport,
     commands: Vec<Command>,
     /// The commands of the last frame, and its size. The memory is used in turns.
@@ -47,6 +50,7 @@ impl View {
     pub fn new(viewport: Viewport) -> Self {
         Self {
             tree: Tree::new(),
+            identity: Arc::new(()),
             viewport,
             commands: Vec::new(),
             last_commands: Vec::new(),
@@ -88,6 +92,7 @@ impl View {
     ///
     /// `now` is the time since any fixed moment. The view never reads a clock itself.
     pub fn frame(&mut self, now: Duration) -> Option<Frame<'_>> {
+        self.tree.show_in(&self.identity);
         if !std::mem::take(&mut self.tree.changed) {
             return None;
         }
