@@ -2,7 +2,7 @@
 # Opens windows on real compositors: Sway, and River with Wadi. Each runs hidden, in a session of
 # its own with its own settings, and never touches the desktop of the user.
 #
-# Needs sway, river, wadi, grim, jq, python3 and wtype. Usage: test-sessions.sh [sway] [wadi]
+# Needs sway, river, wadi, grim, jq, python3, wtype and xkbcli. Usage: test-sessions.sh [sway] [wadi]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

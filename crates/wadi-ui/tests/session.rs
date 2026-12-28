@@ -5,12 +5,15 @@
 #[path = "../../../tests/support/fonts.rs"]
 mod fonts;
 
-use std::process::Command;
+use std::cell::Cell;
+use std::io::{BufRead, BufReader, Write};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use wadi_ui::{
-    Align, App, BoxStyle, Color, Direction, Headless, Insets, Justify, Property, Signal, TextStyle,
-    Tree, Viewport, WaylandError, Window, WindowError, WindowOptions,
+    Align, App, BoxStyle, Color, Direction, ElementId, Event, Headless, Input, Insets, Justify,
+    KeyCode, Look, Modifiers, Property, Reply, Shortcut, Signal, TextStyle, Tree, Viewport,
+    WaylandError, Window, WindowError, WindowOptions,
 };
 
 fn run(program: &str, arguments: &[&str]) -> Vec<u8> {
@@ -57,8 +60,8 @@ impl Screen {
         Self { width, pixels }
     }
 
-    /// Whether a picture is somewhere on the screen, with every pixel.
-    fn shows(&self, ui: &Headless) -> bool {
+    /// Where a picture is on the screen, with every pixel.
+    fn find(&self, ui: &Headless) -> Option<(usize, usize)> {
         let picture = ui.picture();
         let wanted: Vec<_> = picture.pixels.chunks_exact(4).map(|p| &p[..3]).collect();
         let wanted: Vec<_> = wanted
@@ -67,13 +70,229 @@ impl Screen {
             .collect();
         let rows: Vec<_> = self.pixels.chunks_exact(self.width * 3).collect();
         let length = wanted[0].len();
-        rows.windows(wanted.len()).any(|rows| {
-            (0..=rows[0].len() - length).step_by(3).any(|x| {
+        let mut places = rows.windows(wanted.len()).enumerate();
+        places.find_map(|(y, rows)| {
+            let mut columns = (0..=rows[0].len() - length).step_by(3);
+            let x = columns.find(|x| {
                 let mut both = rows.iter().zip(&wanted);
-                both.all(|(row, wanted)| row[x..x + length] == wanted[..])
-            })
+                both.all(|(row, wanted)| row[*x..x + length] == wanted[..])
+            })?;
+            Some((x / 3, y))
         })
     }
+}
+
+/// A pointer and a keyboard. They go away with this.
+struct Devices {
+    process: Child,
+    answers: BufReader<ChildStdout>,
+}
+
+impl Devices {
+    fn new() -> Self {
+        let script = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../scripts/virtual-input.py"
+        );
+        let mut command = Command::new(script);
+        command.stdin(Stdio::piped()).stdout(Stdio::piped());
+        let mut process = command.spawn().unwrap();
+        let answers = BufReader::new(process.stdout.take().unwrap());
+        let mut devices = Self { process, answers };
+        devices.answer();
+        devices
+    }
+
+    fn answer(&mut self) {
+        let mut line = String::new();
+        self.answers.read_line(&mut line).unwrap();
+        assert_eq!(line, "ok\n");
+    }
+
+    /// Returns when the compositor has handled it, which is before the window does.
+    fn send(&mut self, command: &str) {
+        let input = self.process.stdin.as_mut().unwrap();
+        writeln!(input, "{command}").unwrap();
+        self.answer();
+    }
+}
+
+impl Drop for Devices {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+/// What the page with the controls changes.
+struct Controls {
+    presses: Signal<u32>,
+    shortcuts: Signal<u32>,
+    arrows: Signal<u32>,
+    is_on: Signal<bool>,
+    volume: Signal<f64>,
+    scrolled: Signal<f32>,
+    /// The button, the switch and the slider.
+    elements: Cell<Option<[ElementId; 3]>>,
+}
+
+impl Controls {
+    fn new(app: &App) -> Self {
+        Self {
+            presses: app.signal(0),
+            shortcuts: app.signal(0),
+            arrows: app.signal(0),
+            is_on: app.signal(false),
+            volume: app.signal(0.5),
+            scrolled: app.signal(0.0),
+            elements: Cell::new(None),
+        }
+    }
+
+    fn build(&self, tree: &mut Tree) {
+        let root = tree.root();
+        let style = BoxStyle {
+            direction: Direction::Column,
+            align: Align::Start,
+            padding: Insets::all(20.0),
+            gap: 20.0,
+            background: Color::rgb(244, 241, 234),
+            ..BoxStyle::default()
+        };
+        tree.set_style(root, style).unwrap();
+        let look = Look::default();
+        let button = look.button(tree, root, "Press").unwrap();
+        let presses = self.presses.clone();
+        tree.on_click(button, move || presses.update(|n| *n += 1))
+            .unwrap();
+        let switch = look.switch(tree, root, "Switch", &self.is_on).unwrap();
+        let slider = look
+            .slider(tree, root, "Volume", &self.volume, 0.0..=1.0)
+            .unwrap();
+        let shortcuts = self.shortcuts.clone();
+        let shortcut = Shortcut::new(Modifiers::CTRL, 'n');
+        tree.on_shortcut(shortcut, move || shortcuts.update(|n| *n += 1));
+        let (scrolled, arrows) = (self.scrolled.clone(), self.arrows.clone());
+        tree.on_event(root, move |event| {
+            match event {
+                Event::Scroll(scroll, _) => scrolled.update(|y| *y += scroll.y),
+                Event::KeyDown(press) if press.key.code == KeyCode::Down => {
+                    arrows.update(|n| *n += 1);
+                }
+                _ => {}
+            }
+            Reply::Pass
+        })
+        .unwrap();
+        self.elements.set(Some([button, switch, slider]));
+    }
+}
+
+/// Uses everything with a virtual pointer and a virtual keyboard.
+fn use_controls(app: &App, open: impl Fn(&dyn Fn(&mut Tree)) -> Window) {
+    let controls = Controls::new(app);
+    let window = open(&|tree| controls.build(tree));
+    // The same page without a screen, which gets the same input.
+    let shadow = Controls::new(app);
+    let mut ui = Headless::new(app, window.viewport());
+    shadow.build(ui.tree_mut());
+    ui.draw().unwrap();
+    let elements = shadow.elements.get().unwrap();
+    let bounds = elements.map(|element| ui.bounds(element).unwrap());
+    let mut place = None;
+    until(app, "the window on the screen", || {
+        ui.set_viewport(window.viewport());
+        ui.draw().unwrap();
+        place = Screen::new().find(&ui);
+        place.is_some()
+    });
+    let (left, top) = place.unwrap();
+    let mut devices = Devices::new();
+    let to = |devices: &mut Devices, ui: &mut Headless, (x, y): (f32, f32)| {
+        let (x, y) = (x.round(), y.round());
+        ui.input(Input::PointerMove {
+            x: x.into(),
+            y: y.into(),
+        });
+        let (x, y) = (left + x as usize, top + y as usize);
+        devices.send(&format!("move {x} {y} 1280 720"));
+    };
+    let middle = |index: usize| {
+        let place = bounds[index];
+        (place.x + place.width / 2.0, place.y + place.height / 2.0)
+    };
+
+    to(&mut devices, &mut ui, middle(0));
+    ui.draw().unwrap();
+    until(app, "the look under the pointer", || {
+        Screen::new().find(&ui).is_some()
+    });
+    devices.send("button 1");
+    devices.send("button 0");
+    until(app, "a click", || controls.presses.get() == 1);
+    to(&mut devices, &mut ui, middle(1));
+    devices.send("button 1");
+    devices.send("button 0");
+    until(app, "the switch", || controls.is_on.get());
+    let (x, y) = middle(2);
+    to(&mut devices, &mut ui, (x, y));
+    devices.send("button 1");
+    // Far outside of the slider, and then back to a quarter of its way.
+    to(&mut devices, &mut ui, (x, y + 60.0));
+    to(&mut devices, &mut ui, (x - 36.0, y + 60.0));
+    until(app, "dragging", || {
+        (controls.volume.get() - 0.25).abs() < 0.01
+    });
+    devices.send("button 0");
+    to(&mut devices, &mut ui, (x, y + 60.0));
+    work(app, Duration::from_millis(100));
+    assert!((controls.volume.get() - 0.25).abs() < 0.01);
+    devices.send("wheel 2");
+    until(app, "the wheel", || controls.scrolled.get() == 30.0);
+    devices.send("fingers -12.5");
+    until(app, "the touchpad", || controls.scrolled.get() == 17.5);
+
+    println!("  the keyboard");
+    let mut key = |code: u32| {
+        devices.send(&format!("key {code} 1"));
+        devices.send(&format!("key {code} 0"));
+    };
+    let (tab, enter, space) = (15, 28, 57);
+    // The slider had the focus, so this goes back to the first element.
+    key(tab);
+    key(enter);
+    until(app, "Enter", || controls.presses.get() == 2);
+    key(tab);
+    key(space);
+    until(app, "the space bar", || !controls.is_on.get());
+    let focused = window.tree(|tree| tree.focused());
+    assert_eq!(focused, Some(controls.elements.get().unwrap()[1]));
+    for layout in 0..2 {
+        devices.send(&format!("modifiers 4 {layout}"));
+        devices.send("key 49 1");
+        devices.send("key 49 0");
+        devices.send(&format!("modifiers 0 {layout}"));
+        until(app, "Ctrl+N", || controls.shortcuts.get() == layout + 1);
+    }
+
+    println!("  a key that is held");
+    let held = |app: &App, time| {
+        let before = controls.arrows.get();
+        work(app, Duration::from_millis(time));
+        controls.arrows.get() - before
+    };
+    devices.send("key 108 1");
+    until(app, "repetitions", || controls.arrows.get() > 5);
+    devices.send("key 108 0");
+    work(app, Duration::from_millis(100));
+    assert_eq!(held(app, 700), 0);
+    // The keyboard goes away with the key held down.
+    devices.send("key 108 1");
+    until(app, "repetitions", || held(app, 100) > 1);
+    drop(devices);
+    work(app, Duration::from_millis(100));
+    assert_eq!(held(app, 700), 0);
+    window.close();
 }
 
 fn page(tree: &mut Tree, number: &Signal<u32>, color: Color) {
@@ -109,7 +328,7 @@ fn compare(app: &App, window: &Window, number: &Signal<u32>, color: Color) {
         let mut ui = Headless::new(app, window.viewport());
         page(ui.tree_mut(), number, color);
         ui.draw().unwrap();
-        if Screen::new().shows(&ui) {
+        if Screen::new().find(&ui).is_some() {
             println!("  the same pixels at {:?}", window.viewport());
             return;
         }
@@ -143,7 +362,7 @@ fn windows_on_a_real_compositor() {
     }
     let number = app.signal(7);
     let [paper, blue] = [Color::rgb(244, 241, 234), Color::rgb(200, 220, 250)];
-    let open = |title: &str, color| {
+    let show = |title: &str, build: &dyn Fn(&mut Tree)| {
         let window = app
             .open(&WindowOptions {
                 title: title.to_owned(),
@@ -153,10 +372,11 @@ fn windows_on_a_real_compositor() {
                 ..WindowOptions::default()
             })
             .unwrap();
-        window.tree(|tree| page(tree, &number, color));
+        window.tree(build);
         until(&app, "the first picture", || window.counters().frames > 0);
         window
     };
+    let open = |title: &str, color| show(title, &|tree| page(tree, &number, color));
 
     println!("open");
     let first = open("first", paper);
@@ -223,6 +443,9 @@ fn windows_on_a_real_compositor() {
         sway("workspace 1");
         compare(&app, &first, &number, paper);
     }
+
+    println!("a pointer and a keyboard");
+    use_controls(&app, |build| show("controls", build));
 
     println!("ten quiet seconds");
     // Long enough for the memory of the last changes to go back.
