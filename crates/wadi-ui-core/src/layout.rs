@@ -89,6 +89,54 @@ pub(crate) fn run(
     }
 }
 
+/// The size that everything together would like to have, in physical pixels. If it is wider than
+/// `width`, texts wrap there.
+pub(crate) fn natural(
+    tree: &mut Tree,
+    fonts: &mut Fonts,
+    scale: f64,
+    width: Option<f32>,
+) -> (Size<f32>, Work) {
+    let root = node(tree.root());
+    let mut pass = Pass {
+        elements: &mut tree.elements,
+        fonts,
+        scale,
+        placed: 0,
+        labels: Vec::new(),
+    };
+    let mut measure = |width: Option<f32>| {
+        let inputs = LayoutInput {
+            known_dimensions: Size {
+                width,
+                height: None,
+            },
+            known_dimensions_are_definite: Size {
+                width: width.is_some(),
+                height: false,
+            },
+            parent_size: Size::NONE,
+            available_space: Size {
+                width: AvailableSpace::MaxContent,
+                height: AvailableSpace::MaxContent,
+            },
+            sizing_mode: SizingMode::InherentSize,
+            axis: RequestedAxis::Both,
+            run_mode: RunMode::ComputeSize,
+            vertical_margins_are_collapsible: Line::FALSE,
+        };
+        pass.compute_child_layout(root, inputs).size
+    };
+    let free = measure(None);
+    let size = match width.filter(|width| width + pixels::HAIR < free.width) {
+        Some(width) => measure(Some(width)),
+        None => free,
+    };
+    let placed = pass.placed;
+    let any = placed > 0;
+    (size, Work { any, placed })
+}
+
 /// The nearest element whose size does not depend on what is inside of it: the element itself or
 /// one around it.
 fn fixed(tree: &Tree, id: ElementId) -> ElementId {

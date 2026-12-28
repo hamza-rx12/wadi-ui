@@ -7,14 +7,16 @@
 #[path = "../../../tests/support/fonts.rs"]
 mod fonts;
 
+use std::cell::Cell;
 use std::fs::File;
 use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use wadi_ui::{
-    Align, App, BoxStyle, Color, Counters, Direction, Headless, Insets, Justify, Length, Picture,
-    TextAlign, TextStyle, Tree, TreeError, Viewport,
+    Align, App, BoxStyle, Button, Color, Counters, Direction, Headless, Input, Insets, Justify,
+    Length, Picture, Property, Shadow, TextAlign, TextStyle, Tree, TreeError, Viewport,
 };
 
 const PAPER: Color = Color::rgb(244, 241, 234);
@@ -519,4 +521,115 @@ fn nothing_is_drawn_until_something_visible_changes() {
     assert_eq!(ui.counters(), twice);
     assert_eq!(ui.picture().pixel(15, 15), Some([58, 110, 214, 255]));
     assert_eq!(ui.picture().pixel(16, 15), Some([0, 0, 0, 0]));
+}
+
+#[test]
+fn shadows() {
+    let build = |tree: &mut Tree| -> Result<(), TreeError> {
+        let root = tree.root();
+        let page = BoxStyle {
+            padding: Insets::all(20.0),
+            gap: 28.0,
+            background: PAPER,
+            ..BoxStyle::default()
+        };
+        tree.set_style(root, page)?;
+        let soft = Shadow {
+            y: 4.0,
+            blur: 16.0,
+            color: Color::rgba(0, 0, 0, 90),
+            ..Shadow::default()
+        };
+        let sharp = Shadow {
+            x: 5.0,
+            y: 5.0,
+            blur: 0.0,
+            color: BLUE,
+        };
+        let glass = Color::rgba(255, 255, 255, 60);
+        for (background, radius, border, shadow) in [
+            (Color::rgb(255, 255, 255), 10.0, 0.0, soft),
+            (Color::rgb(255, 255, 255), 0.0, 2.0, soft),
+            // Nothing gets darker behind it.
+            (glass, 10.0, 1.0, soft),
+            (YELLOW, 10.0, 0.0, sharp),
+        ] {
+            let card = BoxStyle {
+                radius,
+                border,
+                border_color: INK,
+                shadow,
+                ..px(48.0, 48.0, background)
+            };
+            tree.add(root, card)?;
+        }
+        Ok(())
+    };
+    for (name, scale) in [("shadows-1.00", 1.0), ("shadows-1.60", 1.6)] {
+        let mut ui = window(316, 88, scale);
+        build(ui.tree_mut()).unwrap();
+        ui.draw().unwrap();
+        assert_matches(name, ui.picture());
+    }
+}
+
+/// A popup is larger than its window, and nothing else changes by this.
+#[test]
+fn the_shadow_of_a_window_has_room_around_it() {
+    let mut ui = window(40, 20, 1.25);
+    let tree = ui.tree_mut();
+    let style = BoxStyle {
+        background: PAPER,
+        radius: 4.0,
+        shadow: Shadow {
+            x: 1.0,
+            y: 3.0,
+            blur: 8.0,
+            color: Color::rgba(0, 0, 0, 100),
+        },
+        ..BoxStyle::default()
+    };
+    tree.set_style(tree.root(), style).unwrap();
+    ui.draw().unwrap();
+    let size = |ui: &Headless| (ui.picture().width, ui.picture().height);
+    assert_eq!(size(&ui), (50, 25));
+    let clicks = Rc::new(Cell::new(0));
+    let count = Rc::clone(&clicks);
+    let root = ui.tree().root();
+    let click = move || count.set(count.get() + 1);
+    ui.tree_mut().on_click(root, click).unwrap();
+
+    ui.show_shadow(true);
+    ui.draw().unwrap();
+    // 10 pixels of blur on each side, moved by 1 and 3: 9, 11, 7 and 13 logical pixels.
+    assert_eq!(size(&ui), (75, 50));
+    assert_eq!(ui.viewport().logical_size(), (40, 20));
+    let alpha = |ui: &Headless, x, y| ui.picture().pixel(x, y).unwrap()[3];
+    let (left, top) = (11, 9);
+    assert_eq!(alpha(&ui, left + 25, top + 12), 255);
+    assert!((1..100).contains(&alpha(&ui, left + 25, top - 1)));
+    assert!((1..100).contains(&alpha(&ui, left + 25, top + 26)));
+    assert_eq!([alpha(&ui, 0, 0), alpha(&ui, 74, 49)], [0, 0]);
+    // The shadow is not a part of the window for the pointer.
+    for (x, y, expected) in [
+        (9.0, 17.0, 1),
+        (8.0, 17.0, 1),
+        (48.0, 17.0, 2),
+        (49.5, 17.0, 2),
+    ] {
+        ui.input(Input::PointerMove { x, y });
+        ui.input(Input::ButtonDown(Button::Primary));
+        ui.input(Input::ButtonUp(Button::Primary));
+        assert_eq!(clicks.get(), expected, "at {x}, {y}");
+    }
+    // Without a shadow there is no room either.
+    let tree = ui.tree_mut();
+    tree.set(root, Property::Shadow, Shadow::default()).unwrap();
+    ui.draw().unwrap();
+    assert_eq!(size(&ui), (50, 25));
+}
+
+fn window(width: u32, height: u32, scale: f64) -> Headless {
+    let app = App::without_system_fonts();
+    Headless::new(&app, Viewport::new(width, height, scale).unwrap())
 }

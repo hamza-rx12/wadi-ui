@@ -3,17 +3,17 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::Color;
 use crate::areas::Areas;
 use crate::arena::{Arena, ElementId};
-use crate::command::{BoxShape, ClipShape, Command, PixelRect, Shape, TextShape};
+use crate::command::{BoxShape, ClipShape, Command, PixelRect, ShadowShape, Shape, TextShape};
 use crate::dispatch::Dispatch;
 use crate::focus::FocusRing;
 use crate::fonts::Fonts;
 use crate::layout;
-use crate::pixels::{self, ChildSpans, Span, Viewport};
+use crate::pixels::{self, ChildSpans, MAX_PIXELS, Margin, Span, Viewport};
 use crate::state::Runtime;
 use crate::tree::{Element, Tree};
+use crate::{Color, Shadow};
 
 /// How long [`View::show_changes`] colours an area, and with what.
 const FLASH: (Duration, Color) = (Duration::from_millis(300), Color::rgba(255, 0, 160, 70));
@@ -45,6 +45,8 @@ pub struct Frame<'a> {
     pub width: u32,
     /// Height in physical pixels.
     pub height: u32,
+    /// The part of the picture that is around the window, see [`View::set_room`].
+    pub margin: Margin,
     /// The time that was given to [`View::frame`].
     pub time: Duration,
     /// The whole picture, from back to front, over transparent pixels.
@@ -77,6 +79,9 @@ pub struct View {
     /// Tells this view from others. See [`Tree::shown_by`].
     pub(crate) identity: Arc<()>,
     pub(crate) viewport: Viewport,
+    /// Whether the shadow of the root is in the picture, and the room that it has there.
+    has_room: bool,
+    pub(crate) margin: Margin,
     commands: Vec<Command>,
     /// The commands of the last frame, and its size. The memory is used in turns.
     last_commands: Vec<Command>,
@@ -96,6 +101,8 @@ impl View {
             tree: Tree::new(runtime),
             identity: Arc::new(()),
             viewport,
+            has_room: false,
+            margin: Margin::default(),
             commands: Vec::new(),
             last_commands: Vec::new(),
             last_size: None,
@@ -131,6 +138,28 @@ impl View {
             self.tree.place_all();
         }
         self.viewport = viewport;
+    }
+
+    /// Whether pictures have room for the shadow of the root around the window. They are larger
+    /// than the window then, and [`Input`](crate::Input) counts from their corner.
+    pub fn set_room(&mut self, has_room: bool) {
+        // Everything has another place then, also if there is no shadow yet.
+        self.tree.changed |= has_room != self.has_room;
+        self.has_room = has_room;
+    }
+
+    /// The size in logical pixels that the content would like to have. If it is wider than
+    /// `max_width`, texts wrap there. The root keeps a width and a height of its own.
+    pub fn natural_size(&mut self, fonts: &mut Fonts, max_width: Option<u32>) -> (u32, u32) {
+        self.tree.show_in(&self.identity, fonts);
+        let scale = self.viewport.scale();
+        let shaped = fonts.shaped;
+        let max_width = max_width.map(|width| pixels::whole(width, scale) as f32);
+        let (size, work) = layout::natural(&mut self.tree, fonts, scale, max_width);
+        self.counters.placed += work.placed;
+        self.counters.shaped += fonts.shaped - shaped;
+        let enough = |length| pixels::enough(length, scale).min(MAX_PIXELS);
+        (enough(size.width), enough(size.height))
     }
 
     /// Colours every area for a moment when it is drawn again. This shows what costs energy.
@@ -179,6 +208,18 @@ impl View {
         self.counters.layouts += u64::from(work.any);
         self.counters.placed += work.placed;
         self.counters.shaped += fonts.shaped - shaped;
+        let style = &self.tree.elements.at(self.tree.root().index()).style;
+        let margin = match self.has_room && style.opacity > 0.0 {
+            true => Margin::of(&style.shadow),
+            false => Margin::default(),
+        };
+        // If there is no memory for such a large picture, the shadow is cut off.
+        let is_possible = self.viewport.with(margin).is_some();
+        self.margin = if is_possible {
+            margin
+        } else {
+            Margin::default()
+        };
     }
 
     /// Returns what to draw now, or `None` if the last frame still looks the same.
@@ -190,7 +231,8 @@ impl View {
     pub fn frame(&mut self, now: Duration, fonts: &mut Fonts) -> Option<Frame<'_>> {
         self.tree.update();
         self.lay_out(fonts);
-        let size = self.viewport.physical_size();
+        let picture = self.viewport.with(self.margin).unwrap_or(self.viewport);
+        let size = picture.physical_size();
         self.changed.clear();
         if !self.flashes.is_empty() {
             // Only what comes from the tree is compared.
@@ -211,6 +253,7 @@ impl View {
         Some(Frame {
             width: size.0,
             height: size.1,
+            margin: self.margin,
             time: now,
             commands: &self.commands,
             changed: &self.changed,
@@ -239,7 +282,10 @@ impl View {
                 areas: &mut self.changed,
             },
         };
-        let (x, y) = (Span::root(size.0), Span::root(size.1));
+        let window = self.viewport.physical_size();
+        let start = self.margin.start(self.viewport.scale());
+        let x = Span::root(window.0).moved(start.0);
+        let y = Span::root(window.1).moved(start.1);
         let picture = PixelRect::sized(size.0, size.1);
         collector.visit(root, x, y, picture);
         collector.changes.skip_to(self.last_commands.len());
@@ -362,8 +408,13 @@ impl Collector<'_> {
             border_color: style.border_color,
         };
         let mut covered = PixelRect::EMPTY;
+        if style.shadow.color.a > 0 && !shape.rect.is_empty() {
+            let (shadow, bounds) = self.shadow_of(&shape, &style.shadow);
+            covered = self.push(id, hint, Shape::Shadow(shadow), bounds.intersect(visible));
+        }
         if shape.is_visible() {
-            covered = self.push(id, hint, Shape::Box(shape), shape.rect.intersect(visible));
+            let bounds = shape.rect.intersect(visible);
+            covered = covered.union(self.push(id, hint, Shape::Box(shape), bounds));
         }
         let (inner_x, inner_y) = (x.inside(border), y.inside(border));
         let mut visible = visible;
@@ -388,6 +439,29 @@ impl Collector<'_> {
             self.end(id, fade, Shape::FadeEnd, covered);
         }
         covered
+    }
+
+    /// The shadow of a box, and what it covers.
+    fn shadow_of(&self, shape: &BoxShape, style: &Shadow) -> (ShadowShape, PixelRect) {
+        let (offset, deviation, reach) = pixels::shadow(style, self.scale);
+        // The edges of round corners are blended with what is below. Under an opaque box that
+        // has to be the shadow, or a light line shows between them.
+        let has_opaque_edge = match shape.border {
+            0 => shape.background.a == 255,
+            _ => shape.border_color.a == 255,
+        };
+        let inwards = i32::from(has_opaque_edge && shape.radius > 0.0);
+        let shadow = ShadowShape {
+            rect: shape.rect,
+            radius: shape.radius,
+            offset,
+            deviation,
+            color: style.color,
+            hole: shape.rect.grown(-inwards),
+            hole_radius: (shape.radius - inwards as f32).max(0.0),
+        };
+        let bounds = shape.rect.moved(offset).grown(reach).union(shape.rect);
+        (shadow, bounds)
     }
 
     /// Adds the text and the children of an element.

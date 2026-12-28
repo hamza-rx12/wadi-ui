@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::style::{Align, BoxStyle, Color, Direction, Insets, Justify, Length};
+use crate::style::{Align, BoxStyle, Color, Direction, Insets, Justify, Length, Shadow};
 use crate::text::{FontFamily, TextAlign, TextStyle};
 use crate::{ElementId, Tree, TreeError};
 
@@ -91,6 +91,7 @@ table! {
         BorderColor, border_color: Color, Paint;
         Radius, radius: f32, Paint;
         Background, background: Color, Paint;
+        Shadow, shadow: Shadow, Paint;
         Opacity, opacity: f32, Paint;
         Clip, clip: bool, Size;
     }

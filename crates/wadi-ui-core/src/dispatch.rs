@@ -198,7 +198,8 @@ impl View {
         cursors.next().unwrap_or_default()
     }
 
-    /// Where the last layout put an element.
+    /// Where the last layout put an element. It counts from the corner of the window, without the
+    /// room for a shadow around it.
     pub fn bounds(&self, element: ElementId) -> Result<Bounds, TreeError> {
         self.tree.parent(element)?;
         let scale = self.viewport.scale();
@@ -224,7 +225,9 @@ impl View {
     pub(crate) fn hover(&mut self) -> bool {
         let hit = self.dispatch.position.and_then(|(x, y)| {
             let scale = self.viewport.scale();
-            hit::test(&self.tree, self.viewport, (x * scale, y * scale))
+            let (left, top) = self.margin.start(scale);
+            let point = (x * scale - f64::from(left), y * scale - f64::from(top));
+            hit::test(&self.tree, self.viewport, point)
         });
         let mut path = match hit {
             Some(id) => self.tree.ancestors(id).collect(),
@@ -508,9 +511,10 @@ impl View {
         let pointer = || {
             let bounds = self.bounds(element).unwrap_or_default();
             let (x, y) = self.dispatch.position.unwrap_or_default();
+            let (left, top) = (self.margin.left as f32, self.margin.top as f32);
             Pointer {
-                x: x as f32 - bounds.x,
-                y: y as f32 - bounds.y,
+                x: x as f32 - left - bounds.x,
+                y: y as f32 - top - bounds.y,
                 width: bounds.width,
                 height: bounds.height,
                 modifiers: self.dispatch.modifiers,

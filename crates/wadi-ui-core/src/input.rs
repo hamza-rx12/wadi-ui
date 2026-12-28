@@ -12,9 +12,9 @@ pub enum Input {
     /// The pointer is here now, in logical pixels from the top left corner of the view. While a
     /// button is held, it can also be outside.
     PointerMove {
-        /// From the left.
+        /// From the left side of the picture, with the room for a shadow.
         x: f64,
-        /// From the top.
+        /// From the top of the picture.
         y: f64,
     },
     /// The pointer left the view.

@@ -12,8 +12,8 @@ use std::time::Duration;
 use random::Random;
 use wadi_ui_core::{
     Align, BoxStyle, Color, Counters, Direction, ElementId, FontError, FontFamily, Fonts, Glyph,
-    Insets, Justify, Length, MAX_DEPTH, MAX_FONT_SIZE, Runtime, Shape, TextAlign, TextShape,
-    TextStyle, View, Viewport,
+    Insets, Justify, Length, MAX_DEPTH, MAX_FONT_SIZE, Property, Runtime, Shape, TextAlign,
+    TextShape, TextStyle, View, Viewport,
 };
 
 /// Text in each script, and mixed.
@@ -468,4 +468,64 @@ fn extreme_labels_do_no_harm() {
             }
         }
     }
+}
+
+/// A popup asks for this size before it has one.
+#[test]
+fn the_natural_size_holds_every_text_and_no_more() {
+    let mut fonts = test_fonts();
+    let mut random = Random(7);
+    for scale in [1.0, 1.25, 1.6, 2.0] {
+        for text in TEXTS {
+            let mut view = view(1, 1, scale);
+            let tree = view.tree_mut();
+            let style = BoxStyle {
+                padding: Insets::symmetric(7.0, 3.0),
+                border: 1.0,
+                ..BoxStyle::default()
+            };
+            tree.set_style(tree.root(), style).unwrap();
+            let size = random.pick(&[9.0, 13.0, 21.5]);
+            let style = TextStyle {
+                size,
+                ..TextStyle::default()
+            };
+            let label = tree.add_label(tree.root(), text, style).unwrap();
+            let room = |view: &mut View, fonts: &mut Fonts, max| {
+                let (width, height) = view.natural_size(fonts, max);
+                view.set_viewport(Viewport::new(width, height, scale).unwrap());
+                // This makes sure that there is something to draw.
+                let color = Color::rgb(max.map_or(1, |_| 2), width as u8, 0);
+                view.tree_mut()
+                    .set(label, Property::TextColor, color)
+                    .unwrap();
+                let lines = lines(&texts(view, fonts)[0]);
+                let bounds = view.bounds(label).unwrap();
+                // Everything fits, and there is less than two pixels too much.
+                let rest = height as f32 - bounds.y - bounds.height - 4.0;
+                assert!((-0.7..2.0).contains(&rest), "{text} at {scale}: {rest}");
+                (width, height, lines)
+            };
+            let free = room(&mut view, &mut fonts, None);
+            assert_eq!(free.2, 1, "{text} at {scale}");
+            assert_eq!(room(&mut view, &mut fonts, Some(free.0)), free);
+            // Asked again, it is the same, and costs nothing.
+            let before = view.counters();
+            assert_eq!(view.natural_size(&mut fonts, None), (free.0, free.1));
+            assert_eq!(view.counters(), before);
+            let narrow = room(&mut view, &mut fonts, Some(free.0 / 2));
+            assert_eq!(narrow.0, free.0 / 2);
+            assert!(narrow.2 > 1 && narrow.1 > free.1, "{text} at {scale}");
+        }
+    }
+    // A size of its own counts more than the content, and nothing at all is still something.
+    let mut view = view(1, 1, 1.0);
+    assert_eq!(view.natural_size(&mut fonts, None), (1, 1));
+    let style = BoxStyle {
+        width: Length::Px(80.0),
+        ..BoxStyle::default()
+    };
+    let root = view.tree().root();
+    view.tree_mut().set_style(root, style).unwrap();
+    assert_eq!(view.natural_size(&mut fonts, None), (80, 1));
 }

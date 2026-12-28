@@ -17,7 +17,8 @@ use random::Random;
 use styles::{random_style, random_text};
 use wadi_ui_core::{
     Areas, BoxShape, BoxStyle, ClipShape, Color, Command, ElementId, Fonts, Frame, Input, Key,
-    KeyCode, MAX_DEPTH, PixelRect, Runtime, Shape, TextStyle, Tree, TreeError, View, Viewport,
+    KeyCode, MAX_DEPTH, Margin, PixelRect, Runtime, Shadow, Shape, TextStyle, Tree, TreeError,
+    View, Viewport,
 };
 use wadi_ui_render::{Painter, PixelOrder};
 
@@ -77,22 +78,18 @@ fn a_partial_picture_equals_a_full_one() {
         compare(seed, SCALES[scale], 1 + buffers, seed / 9 % 2 == 0, order)
     });
     // Some seeds hide everything early, so only all of them together say something.
-    let sum = |part: fn(&(usize, u64, u64)) -> u64| results.iter().map(part).sum::<u64>();
-    let frames = sum(|result| result.0 as u64);
+    let sum = |part: usize| results.iter().map(|result| result[part]).sum::<u64>();
+    let [frames, rings, drawn, all] = [0, 1, 2, 3].map(sum);
     let steps = (results.len() * STEPS) as u64;
     assert!(frames > steps / 2, "{frames} frames in {steps} steps");
-    let (drawn, all) = (sum(|result| result.1), sum(|result| result.2));
-    assert!(drawn < all * 3 / 4, "{drawn} of {all} pixels");
+    assert!(rings > steps / 20, "{rings} rings in {steps} steps");
+    // Shadows are often larger than what throws them.
+    assert!(drawn < all * 4 / 5, "{drawn} of {all} pixels");
 }
 
-/// Returns the number of frames, and the pixels drawn for the partial and the full pictures.
-fn compare(
-    seed: u64,
-    scale: f64,
-    buffers: usize,
-    is_opaque: bool,
-    order: PixelOrder,
-) -> (usize, u64, u64) {
+/// Returns the number of frames, how often an element got the focus, and the pixels drawn for the
+/// partial and the full pictures.
+fn compare(seed: u64, scale: f64, buffers: usize, is_opaque: bool, order: PixelOrder) -> [u64; 4] {
     let context =
         format!("seed {seed}: scale {scale}, {buffers} buffers, opaque {is_opaque}, {order:?}");
     let mut random = Random(seed);
@@ -113,6 +110,7 @@ fn compare(
                 background: Color::rgb(random.pick(&[250, 250, 250, 240]), 240, 230),
                 opacity: 1.0,
                 border: 0.0,
+                shadow: Shadow::default(),
                 ..*view.tree().style(root).unwrap()
             };
             view.tree_mut().set_style(root, style).unwrap();
@@ -123,6 +121,7 @@ fn compare(
                 view.set_viewport(Viewport::new(width, 130, scale).unwrap());
             }
             1 => view.show_changes(random.below(3) == 0),
+            13 => view.set_room(random.below(2) == 0),
             2..=12 => {
                 // The ring goes to another element.
                 for element in &alive {
@@ -133,7 +132,7 @@ fn compare(
                 let (code, latin) = (KeyCode::Tab, None);
                 view.input(Input::KeyDown(Key { code, latin }));
                 assert!(view.next_call(true).is_none());
-                rings += usize::from(view.tree().focused().is_some());
+                rings += u64::from(view.tree().focused().is_some());
             }
             _ => {}
         }
@@ -176,9 +175,8 @@ fn compare(
             panic!("{context}, step {step}: {difference}");
         }
     }
-    assert!(rings > 0, "{context}: nothing ever had the focus");
     let (drawn, all) = (painter.painted_pixels(), reference.painted_pixels());
-    (frames, drawn, all)
+    [frames as u64, rings, drawn, all]
 }
 
 /// This finds what depends on the place of an area much sooner than the test above.
@@ -302,6 +300,7 @@ fn clips_can_reach_over_the_picture() {
     let frame = Frame {
         width: 22,
         height: 30,
+        margin: Margin::default(),
         time: Duration::ZERO,
         commands: &commands,
         changed: &changed,

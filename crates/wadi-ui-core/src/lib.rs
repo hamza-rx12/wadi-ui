@@ -30,7 +30,7 @@ mod view;
 pub use areas::Areas;
 pub use arena::ElementId;
 pub use binding::{BindingError, Failure, Run};
-pub use command::{BoxShape, ClipShape, Command, PixelRect, Shape, TextShape};
+pub use command::{BoxShape, ClipShape, Command, PixelRect, ShadowShape, Shape, TextShape};
 pub use dispatch::{Answer, Call};
 pub use focus::FocusRing;
 pub use fonts::{FontError, Fonts};
@@ -38,10 +38,10 @@ pub use input::{
     Bounds, Button, Cursor, Event, Input, Key, KeyCode, KeyPress, Modifiers, Pointer, Reply,
     Scroll, Shortcut, States,
 };
-pub use pixels::{MAX_PIXELS, Viewport, ViewportError};
+pub use pixels::{MAX_PIXELS, Margin, Viewport, ViewportError};
 pub use property::Property;
 pub use state::{Derived, Runtime, Signal};
-pub use style::{Align, BoxStyle, Color, Direction, Insets, Justify, Length, MAX_LENGTH};
+pub use style::{Align, BoxStyle, Color, Direction, Insets, Justify, Length, MAX_LENGTH, Shadow};
 pub use text::{Font, FontFamily, Glyph, GlyphRun, Glyphs, MAX_FONT_SIZE, TextAlign, TextStyle};
 pub use tree::{MAX_DEPTH, Role, Tree, TreeError};
 pub use view::{Counters, Frame, View};

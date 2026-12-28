@@ -108,6 +108,20 @@ pub enum Justify {
     SpaceBetween,
 }
 
+/// A shadow around a box. What is under the box itself stays free of it, so that nothing gets
+/// darker behind a background that is not opaque.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Shadow {
+    /// How far it is moved to the right.
+    pub x: f32,
+    /// How far it is moved down.
+    pub y: f32,
+    /// How far its edge fades out. With 0 the edge is sharp.
+    pub blur: f32,
+    /// Its colour, usually black with a low opacity. A transparent one is no shadow.
+    pub color: Color,
+}
+
 /// The style of a box. All lengths are in logical pixels.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BoxStyle {
@@ -140,6 +154,11 @@ pub struct BoxStyle {
     pub radius: f32,
     /// Colour of the area inside the border.
     pub background: Color,
+    /// The shadow. It lies over the elements before this one, and takes no space.
+    ///
+    /// The shadow of the root lies outside of the window. Popups and windows with a frame of their
+    /// own have room for it there.
+    pub shadow: Shadow,
     /// How much of the element and everything inside of it can be seen, from 0 to 1.
     ///
     /// They fade as one picture, so what is hidden behind a child stays hidden.
@@ -165,6 +184,7 @@ impl Default for BoxStyle {
             border_color: Color::TRANSPARENT,
             radius: 0.0,
             background: Color::TRANSPARENT,
+            shadow: Shadow::default(),
             opacity: 1.0,
             clip: false,
         }
@@ -196,6 +216,11 @@ impl BoxStyle {
             return Err(TreeError::InvalidStyle {
                 property: "opacity",
             });
+        }
+        let Shadow { x, y, blur, .. } = self.shadow;
+        let offsets = -MAX_LENGTH..=MAX_LENGTH;
+        if !(offsets.contains(&x) && offsets.contains(&y) && (0.0..=MAX_LENGTH).contains(&blur)) {
+            return Err(TreeError::InvalidStyle { property: "shadow" });
         }
         match numbers
             .into_iter()
@@ -240,6 +265,19 @@ mod tests {
                 property: "opacity",
             };
             assert_eq!(style.check(), Err(refused));
+        }
+        let shadow = |x, blur| BoxStyle {
+            shadow: Shadow {
+                x,
+                blur,
+                ..Shadow::default()
+            },
+            ..BoxStyle::default()
+        };
+        assert_eq!(shadow(-3.0, 2.0).check(), Ok(()));
+        for (x, blur) in [(f32::NAN, 0.0), (0.0, -1.0), (0.0, f32::NAN)] {
+            let refused = TreeError::InvalidStyle { property: "shadow" };
+            assert_eq!(shadow(x, blur).check(), Err(refused));
         }
         let largest = BoxStyle {
             width: Length::Px(MAX_LENGTH),

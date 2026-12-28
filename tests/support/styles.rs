@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use wadi_ui_core::{
-    Align, BoxStyle, Color, Direction, Insets, Justify, Length, TextAlign, TextStyle,
+    Align, BoxStyle, Color, Direction, Insets, Justify, Length, Shadow, TextAlign, TextStyle,
 };
 
 use crate::random::Random;
@@ -36,6 +36,12 @@ pub fn random_style(random: &mut Random) -> BoxStyle {
         border_color: Color::rgba(random.below(256) as u8, 0, 0, random.pick(&[255, 255, 90])),
         radius: random.pick(&small),
         background: Color::rgba(0, random.below(256) as u8, 0, random.pick(&[0, 128, 255])),
+        shadow: Shadow {
+            x: random.pick(&[0.0, 0.0, 2.5, -4.0]),
+            y: random.pick(&[0.0, 1.0, 4.0]),
+            blur: random.pick(&[0.0, 1.5, 6.0, 20.0]),
+            color: Color::rgba(0, 0, random.below(256) as u8, random.pick(&[0, 0, 90, 255])),
+        },
         opacity: random.pick(&[1.0, 1.0, 1.0, 1.0, 0.4, 0.0]),
         clip: random.below(4) == 0,
     }

@@ -14,7 +14,7 @@ use std::rc::Rc;
 
 use wadi_ui::{
     App, BoxStyle, Button, Color, Cursor, Direction, ElementId, Event, Headless, Input, Key,
-    KeyCode, Length, Look, Modifiers, Property, Reply, Scroll, Shortcut, States, TextStyle,
+    KeyCode, Length, Look, Modifiers, Property, Reply, Scroll, Shadow, Shortcut, States, TextStyle,
     Viewport,
 };
 
@@ -936,6 +936,7 @@ fn what_can_be_seen_is_what_the_pointer_finds() {
             let style = BoxStyle {
                 background: color,
                 border_color: color,
+                shadow: Shadow::default(),
                 opacity: if style.opacity > 0.0 { 1.0 } else { 0.0 },
                 ..style
             };

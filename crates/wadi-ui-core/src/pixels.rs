@@ -7,6 +7,7 @@
 //! 2. The edges of an element, after layout. Widths are never rounded, they follow from the
 //!    edges. Neighbours share an edge, so it lands on the same pixel for both.
 
+use crate::Shadow;
 use crate::command::PixelRect;
 use crate::tree::Place;
 use std::fmt;
@@ -69,14 +70,90 @@ impl Viewport {
 
     /// The size in physical pixels. Halves round up, as `wp_fractional_scale_v1` asks.
     pub fn physical_size(self) -> (u32, u32) {
-        let physical = |side: u32| round(f64::from(side) * self.scale).max(0) as u32;
-        (physical(self.width), physical(self.height))
+        (
+            whole(self.width, self.scale),
+            whole(self.height, self.scale),
+        )
     }
 
     /// Physical pixels for each logical pixel.
     pub fn scale(self) -> f64 {
         self.scale
     }
+
+    /// With room around it. `None` if that is too large.
+    pub(crate) fn with(self, margin: Margin) -> Option<Self> {
+        let add = |side: u32, a: u32, b: u32| side.checked_add(a)?.checked_add(b);
+        let width = add(self.width, margin.left, margin.right)?;
+        let height = add(self.height, margin.top, margin.bottom)?;
+        Self::new(width, height, self.scale).ok()
+    }
+}
+
+/// The room around a window for its shadow, in logical pixels. It is a part of the picture, but
+/// not of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[allow(missing_docs)]
+pub struct Margin {
+    pub left: u32,
+    pub top: u32,
+    pub right: u32,
+    pub bottom: u32,
+}
+
+impl Margin {
+    /// What a shadow needs.
+    pub(crate) fn of(shadow: &Shadow) -> Self {
+        if shadow.color.a == 0 {
+            return Self::default();
+        }
+        // At least 1, because both sides of the window are rounded to physical pixels.
+        let side = |by: f32| (shadow.blur * REACH + by).ceil().max(1.0) as u32;
+        Self {
+            left: side(-shadow.x),
+            top: side(-shadow.y),
+            right: side(shadow.x),
+            bottom: side(shadow.y),
+        }
+    }
+
+    /// Where the window begins in the picture, in physical pixels.
+    pub(crate) fn start(self, scale: f64) -> (i32, i32) {
+        let start = |side: u32| whole(side, scale) as i32;
+        (start(self.left), start(self.top))
+    }
+}
+
+/// A shadow is not visible any more after this many times its blur.
+const REACH: f32 = 1.25;
+
+/// What a shadow looks like in physical pixels: its offset, the standard deviation of its blur,
+/// and how far it reaches over its edge.
+pub(crate) fn shadow(shadow: &Shadow, scale: f64) -> ((i32, i32), f32, i32) {
+    let offset = [shadow.x, shadow.y].map(|by| round(f64::from(by) * scale));
+    // As in CSS, the edge fades over the length of the blur on each side.
+    let deviation = scaled(shadow.blur, scale) / 2.0;
+    let reach = (scaled(shadow.blur, scale) * REACH).ceil() as i32;
+    (offset.into(), deviation, reach.saturating_add(1))
+}
+
+/// Layout adds up rounded numbers, and may be over a whole one by less than this. A label is
+/// content with up to four times as much.
+pub(crate) const HAIR: f32 = 1.0 / 256.0;
+
+/// The least number of logical pixels that have room for a length in physical pixels.
+pub(crate) fn enough(length: f32, scale: f64) -> u32 {
+    let length = f64::from(length - HAIR);
+    let has_room = |logical: &u32| f64::from(whole(*logical, scale)) >= length;
+    let least = (length / scale).floor().max(1.0) as u32;
+    // Rounding can give a pixel or take one, so it is this one or one of the next two.
+    let most = least.saturating_add(2);
+    (least..most).find(has_room).unwrap_or(most)
+}
+
+/// The side of a view in physical pixels.
+pub(crate) fn whole(side: u32, scale: f64) -> u32 {
+    round(f64::from(side) * scale).max(0) as u32
 }
 
 /// A length in physical pixels, not rounded.
@@ -152,6 +229,18 @@ impl Span {
         Self {
             start: edge(0),
             end: edge(length),
+        }
+    }
+
+    /// The same, further to the right or down.
+    pub(crate) fn moved(self, by: i32) -> Self {
+        let moved = |edge: Edge| Edge {
+            exact: edge.exact + f64::from(by),
+            pixel: edge.pixel.saturating_add(by),
+        };
+        Self {
+            start: moved(self.start),
+            end: moved(self.end),
         }
     }
 
@@ -254,6 +343,25 @@ mod tests {
             assert_eq!(refused, Err(ViewportError::InvalidSize));
         }
         assert!(Viewport::new(MAX_PIXELS, 1, 1.0).is_ok());
+    }
+
+    #[test]
+    fn a_length_gets_enough_room_and_no_more() {
+        for scale in [1.0, 1.25, 1.6, 2.0] {
+            for tenth in 1..2000 {
+                let length = tenth as f32 / 10.0;
+                let logical = enough(length, scale);
+                let room = |logical: u32| whole(logical, scale);
+                assert!(room(logical) as f32 >= length - HAIR);
+                let is_least = logical == 1 || (room(logical - 1) as f32) < length - HAIR;
+                assert!(is_least, "{length} at {scale}");
+            }
+        }
+        assert_eq!(enough(0.0, 1.0), 1);
+        assert_eq!(
+            [100.000_1, 100.01].map(|length| enough(length, 1.0)),
+            [100, 101]
+        );
     }
 
     #[test]

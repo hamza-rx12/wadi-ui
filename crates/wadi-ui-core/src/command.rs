@@ -56,6 +56,16 @@ impl PixelRect {
         }
     }
 
+    /// The same, at another place.
+    pub(crate) fn moved(self, (x, y): (i32, i32)) -> Self {
+        Self {
+            left: self.left.saturating_add(x),
+            top: self.top.saturating_add(y),
+            right: self.right.saturating_add(x),
+            bottom: self.bottom.saturating_add(y),
+        }
+    }
+
     /// Whether it has no pixels.
     pub fn is_empty(self) -> bool {
         self.left >= self.right || self.top >= self.bottom
@@ -132,6 +142,8 @@ impl PartialEq for Command {
 /// What a [`Command`] does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
+    /// Draws the shadow of a box.
+    Shadow(ShadowShape),
     /// Draws a box with a background and a border.
     Box(BoxShape),
     /// Draws a text.
@@ -154,6 +166,25 @@ pub struct ClipShape {
     pub rect: PixelRect,
     /// Radius of its corners. It may be larger than the area allows.
     pub radius: f32,
+}
+
+/// The shadow of a box, in physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShadowShape {
+    /// What throws it. The shadow has the same size and round corners.
+    pub rect: PixelRect,
+    /// Radius of the corners of `rect`. It may be larger than the box allows.
+    pub radius: f32,
+    /// How far the shadow is moved to the right and down.
+    pub offset: (i32, i32),
+    /// The standard deviation of the blur.
+    pub deviation: f32,
+    /// Its colour where nothing is blurred.
+    pub color: Color,
+    /// No shadow is drawn in here, because the box covers it. It has round corners too.
+    pub hole: PixelRect,
+    /// Radius of the corners of `hole`.
+    pub hole_radius: f32,
 }
 
 /// A box in physical pixels.

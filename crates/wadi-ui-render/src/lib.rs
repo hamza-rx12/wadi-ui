@@ -16,15 +16,15 @@ use std::sync::Arc;
 use damage::Font;
 use glifo::FontEmbolden;
 use vello_cpu::color::{AlphaColor, Srgb};
-use vello_cpu::kurbo::{BezPath, Diagonal2, Rect, RoundedRect, Shape as _};
+use vello_cpu::kurbo::{BezPath, Diagonal2, Rect, RoundedRect, Shape as _, Vec2};
 use vello_cpu::peniko::{Blob, Fill, FontData};
 use vello_cpu::{
     Glyph, HintCacheConfig, PixmapMut, RasterizerSettings, RenderContext, RenderSettings,
     ResetOptions, Resources, TargetInit,
 };
 use wadi_ui_core::{
-    Areas, BoxShape, ClipShape, Color, Command, Frame, GlyphRun, MAX_PIXELS, PixelRect, Shape,
-    TextShape,
+    Areas, BoxShape, ClipShape, Color, Command, Frame, GlyphRun, MAX_PIXELS, PixelRect,
+    ShadowShape, Shape, TextShape,
 };
 
 /// Curves may be this far from their exact shape, in pixels. `vello_cpu` then draws them with
@@ -49,6 +49,9 @@ const RECENT_FRAMES: u64 = 4;
 /// How much bolder letters become if their font has no bold ones, on each side and as a part
 /// of the font size.
 const EMBOLDEN: f64 = 1.0 / 48.0;
+
+/// Without any blur, the edge of a shadow would have steps at round corners.
+const SHARPEST: f32 = 0.4;
 
 /// `vello_cpu` works on tiles of this many pixels on each side.
 const TILE: i32 = 4;
@@ -312,6 +315,7 @@ impl Painter {
 
     fn draw(&mut self, command: &Command) {
         match &command.shape {
+            Shape::Shadow(shape) => self.draw_shadow(shape, command.bounds),
             Shape::Box(shape) => self.draw_box(shape),
             Shape::Text(shape) => self.draw_text(shape, command.bounds),
             Shape::Fade(opacity) => self.context.push_opacity_layer(*opacity),
@@ -415,6 +419,30 @@ impl Painter {
         }
     }
 
+    fn draw_shadow(&mut self, shape: &ShadowShape, bounds: PixelRect) {
+        let (x, y) = shape.offset;
+        let shadow = rect(shape.rect) + Vec2::new(x.into(), y.into());
+        self.path.truncate(0);
+        // It ends where the bounds do, because more would stay behind when it changes.
+        self.outline(rect(bounds), 0.0);
+        self.context.push_clip_rect(&rect(bounds));
+        if !shape.hole.is_empty() {
+            self.outline(rect(shape.hole), shape.hole_radius.into());
+        }
+        self.context.set_paint(paint(shape.color));
+        self.context.set_fill_rule(Fill::EvenOdd);
+        let deviation = shape.deviation.max(SHARPEST);
+        self.context.fill_blurred_rounded_rect_in(
+            &self.path,
+            &shadow,
+            shape.radius,
+            deviation,
+            false,
+        );
+        self.context.set_fill_rule(Fill::NonZero);
+        self.context.pop_clip();
+    }
+
     fn draw_box(&mut self, shape: &BoxShape) {
         let outer = rect(shape.rect);
         let radius = f64::from(shape.radius);
@@ -515,7 +543,7 @@ fn paint(color: Color) -> AlphaColor<Srgb> {
 mod tests {
     use std::time::Duration;
 
-    use wadi_ui_core::Shape;
+    use wadi_ui_core::{Margin, Shape};
 
     use super::*;
 
@@ -525,6 +553,7 @@ mod tests {
         Frame {
             width,
             height,
+            margin: Margin::default(),
             time: Duration::ZERO,
             commands: &[],
             changed: &NOTHING,

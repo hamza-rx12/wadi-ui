@@ -115,6 +115,12 @@ impl Headless {
         self.view.set_viewport(viewport);
     }
 
+    /// Whether the shadow of the root is in the picture, as it is around a popup. The picture is
+    /// larger than the viewport then, and [`Input`] counts from its corner.
+    pub fn show_shadow(&mut self, show: bool) {
+        self.view.set_room(show);
+    }
+
     /// Colours every area for a moment when it is drawn again. This shows what costs energy.
     pub fn show_changes(&mut self, show: bool) {
         self.view.show_changes(show);
