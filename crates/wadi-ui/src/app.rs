@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use wadi_ui_core::{BindingError, Derived, FontError, Fonts, Runtime, Signal, View};
 use wadi_ui_render::Painter;
-use wadi_ui_wayland::{SurfaceId, SurfaceRole, Wayland, WindowOptions};
+use wadi_ui_wayland::{Monitor, SurfaceId, SurfaceRole, Wayland, WindowOptions};
 
 use crate::events::Events;
 use crate::messages::{Watch, inbox};
@@ -143,6 +143,32 @@ impl App {
     /// The open windows, the oldest one first.
     pub(crate) fn windows(&self) -> Vec<Rc<Shown>> {
         self.events.windows.borrow().clone()
+    }
+
+    /// The monitors that show something now. What reads them in a [`Tree::bind`] follows when one
+    /// is plugged in, removed or changed. If there is no connection to the compositor yet, this
+    /// makes one.
+    ///
+    /// ```no_run
+    /// # use wadi_ui::{App, WindowOptions};
+    /// # let app = App::new();
+    /// let monitors = app.monitors()?;
+    /// let window = app.open(&WindowOptions::default())?;
+    /// if let Some(projector) = monitors.with(|all| all.last().map(|monitor| monitor.id)) {
+    ///     window.set_fullscreen_on(projector);
+    /// }
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// [`Tree::bind`]: crate::Tree::bind
+    pub fn monitors(&self) -> Result<Derived<Vec<Monitor>>, WindowError> {
+        if self.events.monitors.get().is_none() {
+            let now = self.connect()?.monitors();
+            let _ = self.events.monitors.set(self.runtime.signal(now));
+        }
+        let monitors = self.events.monitors.get().cloned();
+        let all = move || monitors.as_ref().map_or_else(Vec::new, Signal::get);
+        Ok(self.runtime.derived(all))
     }
 
     /// Uses a connection to a compositor that is open already, instead of the one of the

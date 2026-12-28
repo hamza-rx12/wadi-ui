@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
-use wadi_ui_core::{BindingError, Input, Viewport};
+use wadi_ui_core::{BindingError, Input, Signal, Viewport};
 use wadi_ui_render::{PaintError, PixelOrder};
-use wadi_ui_wayland::{Event, Wayland, WaylandError};
+use wadi_ui_wayland::{Event, Monitor, Wayland, WaylandError};
 
 use crate::App;
 use crate::app::MAX_ROUNDS;
@@ -76,6 +76,8 @@ pub(crate) struct Events {
     pub(crate) inboxes: RefCell<Vec<Rc<dyn Inbox>>>,
     pub(crate) watches: RefCell<Vec<Rc<dyn Watched>>>,
     waker: OnceCell<Arc<Waker>>,
+    /// Kept up to date once somebody asked for it.
+    pub(crate) monitors: OnceCell<Signal<Vec<Monitor>>>,
     /// What waited for windows that are closed now.
     pub(crate) closed: RefCell<Vec<Box<dyn FnOnce()>>>,
     pub(crate) on_error: RefCell<Option<OnError>>,
@@ -110,6 +112,7 @@ impl Events {
             inboxes: RefCell::new(Vec::new()),
             watches: RefCell::new(Vec::new()),
             waker: OnceCell::new(),
+            monitors: OnceCell::new(),
             closed: RefCell::new(Vec::new()),
             on_error: RefCell::new(None),
             wakeups: Cell::new(0),
@@ -212,6 +215,13 @@ impl Events {
         for event in events {
             let id = match event {
                 Event::CloseRequested(id) | Event::Closed(id) | Event::Input(id, _) => id,
+                Event::MonitorsChanged => {
+                    let now = app.with_backend(|wayland| wayland.monitors());
+                    if let (Some(known), Some(now)) = (self.monitors.get(), now) {
+                        known.set(now);
+                    }
+                    continue;
+                }
             };
             let windows = self.windows.borrow();
             let window = windows.iter().find(|window| window.id == id).cloned();

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use wadi_ui_core::{Input, MAX_PIXELS, Tree, View, Viewport};
-use wadi_ui_wayland::SurfaceId;
+use wadi_ui_wayland::{MonitorId, SurfaceId};
 
 use crate::popup::Popup;
 use crate::timers::Call;
@@ -109,6 +109,13 @@ impl Window {
     pub fn set_fullscreen(&self, fullscreen: bool) {
         self.app
             .with_backend(|wayland| wayland.set_fullscreen(self.shown.id, fullscreen));
+    }
+
+    /// Asks for a window as large as one of the [`App::monitors`]. If that is not there any more,
+    /// the compositor chooses another one.
+    pub fn set_fullscreen_on(&self, monitor: MonitorId) {
+        self.app
+            .with_backend(|wayland| wayland.set_fullscreen_on(self.shown.id, monitor));
     }
 
     /// Whether the window is as large as the screen.

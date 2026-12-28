@@ -52,5 +52,7 @@ pub use wadi_ui_core::{
 pub use wadi_ui_render::PaintError;
 /// For implementing a [`SurfaceRole`].
 pub use wadi_ui_wayland::wayland_client;
-pub use wadi_ui_wayland::{RoleEvent, Side, SurfaceRole, WaylandError, WindowOptions, XdgPopup};
+pub use wadi_ui_wayland::{
+    Monitor, MonitorId, RoleEvent, Side, SurfaceRole, WaylandError, WindowOptions, XdgPopup,
+};
 pub use window::Window;

@@ -1,4 +1,4 @@
-//! Popups, and windows with a shadow, on a compositor that lives in the test.
+//! Popups, windows with a shadow, and monitors, on a compositor that lives in the test.
 
 #![allow(missing_docs)]
 
@@ -13,11 +13,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use compositor::{ACTIVATED, EVERYTHING, FULLSCREEN, Offer};
+use compositor::{ACTIVATED, EVERYTHING, FULLSCREEN, Offer, Screen};
 use session::{Session, options};
 use wadi_ui::{
-    Align, BoxStyle, Color, ElementId, Headless, Insets, KeyCode, Length, PopupOptions, Property,
-    Shadow, Shortcut, Side, TextStyle, Tree, Window, WindowOptions,
+    Align, App, BoxStyle, Color, ElementId, Headless, Insets, KeyCode, Length, PopupOptions,
+    Property, Shadow, Shortcut, Side, TextStyle, Tree, Window, WindowOptions,
 };
 
 const PAPER: Color = Color::rgb(244, 241, 234);
@@ -647,6 +647,80 @@ fn blur_is_a_wish() {
         session.settle();
         assert_eq!((area(&session, 0), window.counters().frames), (0, frames));
     }
+}
+
+const DESK: Screen = Screen {
+    name: "DP-1",
+    pixels: (2560, 1600),
+    size: (1600, 1000),
+    at: (0, 0),
+};
+
+#[test]
+fn an_application_sees_the_monitors() {
+    let app = App::without_system_fonts();
+    let (mut compositor, socket) = compositor::Compositor::new(EVERYTHING);
+    compositor.plug_monitor(DESK);
+    compositor.during(|| app.connect_to(socket)).unwrap();
+    let mut session = Session { app, compositor };
+    // They are known before the first window.
+    let monitors = session.app.monitors().unwrap();
+    let first = monitors.get();
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        (first[0].name.as_str(), first[0].size),
+        ("DP-1", (1600, 1000))
+    );
+    assert_eq!((first[0].scale, first[0].position), (1.6, (0, 0)));
+    assert_eq!(first[0].description, "The monitor DP-1");
+
+    let window = session.open(&options(200, 100));
+    window.tree(|tree| {
+        let label = tree
+            .add_label(tree.root(), "", TextStyle::default())
+            .unwrap();
+        let names = monitors.map(|all| {
+            let names: Vec<_> = all.iter().map(|monitor| monitor.name.clone()).collect();
+            names.join(", ")
+        });
+        tree.bind(label, Property::Text, names).unwrap();
+    });
+    let text = || {
+        window.tree(|tree| {
+            let label = tree.children(tree.root()).unwrap()[0];
+            tree.text(label).unwrap().to_owned()
+        })
+    };
+    session.settle();
+    assert_eq!(text(), "DP-1");
+    session.compositor.plug_monitor(Screen {
+        name: "HDMI-A-1",
+        pixels: (1920, 1080),
+        size: (1920, 1080),
+        at: (1600, 0),
+    });
+    session.settle();
+    assert_eq!(text(), "DP-1, HDMI-A-1");
+
+    let projector = monitors.get()[1].id;
+    window.set_fullscreen_on(projector);
+    session.settle();
+    let wish = |session: &Session| {
+        let sheet = &session.compositor.desk.surfaces[0];
+        (sheet.wants_fullscreen, sheet.wanted_monitor.clone())
+    };
+    assert_eq!(wish(&session), (true, Some("HDMI-A-1".to_owned())));
+
+    // Somebody pulls the cable. The number is of no use any more, and does no harm.
+    session.compositor.unplug_monitor(1);
+    session.settle();
+    assert_eq!(text(), "DP-1");
+    window.set_fullscreen_on(projector);
+    session.settle();
+    assert_eq!(wish(&session), (true, None));
+    session.compositor.unplug_monitor(0);
+    session.settle();
+    assert_eq!((text().as_str(), monitors.get().len()), ("", 0));
 }
 
 /// A function that runs while windows are drawn can close others.

@@ -13,7 +13,7 @@ use smithay_client_toolkit::compositor::{
     CompositorHandler, CompositorState, Surface as OwnedSurface,
 };
 use smithay_client_toolkit::dispatch2::Dispatch2;
-use smithay_client_toolkit::output::{OutputHandler, OutputState};
+use smithay_client_toolkit::output::OutputState;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::SeatState;
 use smithay_client_toolkit::shell::xdg::XdgShell;
@@ -45,7 +45,7 @@ use crate::error::lost;
 use crate::role::sendable;
 use crate::seat::Seats;
 use crate::surface::{Role, Scaled, Scaling, Surface};
-use crate::{PopupPlace, RoleEvent, SurfaceRole, WaylandError, WindowOptions};
+use crate::{Monitor, MonitorId, PopupPlace, RoleEvent, SurfaceRole, WaylandError, WindowOptions};
 
 /// Names one surface of a connection. It is never used again after the surface is closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -60,6 +60,8 @@ pub enum Event {
     CloseRequested(SurfaceId),
     /// The compositor does not show the surface any more.
     Closed(SurfaceId),
+    /// [`Wayland::monitors`] may say something else now.
+    MonitorsChanged,
 }
 
 /// A connection to a compositor with all surfaces that were opened on it.
@@ -80,7 +82,7 @@ pub struct Wayland {
 /// Everything that events can change.
 pub(crate) struct State {
     registry: RegistryState,
-    outputs: OutputState,
+    pub(crate) outputs: OutputState,
     pub(crate) shm: Shm,
     pub(crate) seats: Seats,
     surfaces: BTreeMap<SurfaceId, Surface>,
@@ -128,7 +130,7 @@ impl Wayland {
             surfaces: BTreeMap::new(),
             events: Vec::new(),
         };
-        Ok(Self {
+        let mut wayland = Self {
             shell: XdgShell::bind(&globals, &handle).ok(),
             scaling: scale.zip(globals.bind(&handle, 1..=1, Ignored).ok()),
             effects: globals.bind(&handle, 1..=1, Ignored).ok(),
@@ -136,7 +138,10 @@ impl Wayland {
             queue,
             state,
             next: 0,
-        })
+        };
+        // Until here, only their number is known.
+        wayland.queue.roundtrip(&mut wayland.state).map_err(lost)?;
+        Ok(wayland)
     }
 
     /// Opens a window. It shows up with its first picture.
@@ -304,6 +309,11 @@ impl Wayland {
         }
     }
 
+    /// The monitors that show something now.
+    pub fn monitors(&self) -> Vec<Monitor> {
+        self.state.monitors()
+    }
+
     fn add(
         &mut self,
         id: SurfaceId,
@@ -349,6 +359,13 @@ impl Wayland {
             Some(window) if fullscreen => window.set_fullscreen(None),
             Some(window) => window.unset_fullscreen(),
             None => {}
+        }
+    }
+
+    /// Asks for a window as large as one of the monitors. If that is gone, the compositor chooses.
+    pub fn set_fullscreen_on(&self, id: SurfaceId, monitor: MonitorId) {
+        if let Some(window) = self.window(id) {
+            window.set_fullscreen(self.state.output(monitor).as_ref());
         }
     }
 
@@ -626,18 +643,6 @@ impl CompositorHandler for State {
         _: &WlOutput,
     ) {
     }
-}
-
-impl OutputHandler for State {
-    fn output_state(&mut self) -> &mut OutputState {
-        &mut self.outputs
-    }
-
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
-
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
-
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
 }
 
 impl ShmHandler for State {
