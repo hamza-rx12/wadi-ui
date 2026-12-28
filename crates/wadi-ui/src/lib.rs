@@ -27,6 +27,7 @@
 #![forbid(unsafe_code)]
 
 mod app;
+mod elements;
 mod events;
 mod headless;
 mod messages;
@@ -34,6 +35,7 @@ mod timers;
 mod window;
 
 pub use app::App;
+pub use elements::Look;
 pub use events::WindowError;
 pub use headless::{Counters, Headless, Picture};
 pub use messages::Sender;

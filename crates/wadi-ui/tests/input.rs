@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use wadi_ui::{
     App, BoxStyle, Button, Color, Cursor, Direction, ElementId, Event, Headless, Input, Key,
-    KeyCode, Length, Modifiers, Property, Reply, Scroll, Shortcut, States, TextStyle,
+    KeyCode, Length, Look, Modifiers, Property, Reply, Scroll, Shortcut, States, TextStyle,
     Viewport,
 };
 
@@ -667,4 +667,138 @@ fn a_direction_does_not_matter_for_finding_children() {
         );
         assert_eq!(ui.tree().focused(), Some(label));
     }
+}
+
+#[test]
+fn a_button_a_switch_and_a_slider_work_without_a_pointer() {
+    let (app, mut ui) = window(1.0);
+    let presses = app.signal(0);
+    let is_on = app.signal(false);
+    let volume = app.signal(5.0);
+    let look = Look::default();
+    let tree = ui.tree_mut();
+    let root = tree.root();
+    tree.set(root, Property::Align, wadi_ui::Align::Start)
+        .unwrap();
+    let button = look.button(tree, root, "Add").unwrap();
+    let add = presses.clone();
+    tree.on_click(button, move || add.update(|n| *n += 1))
+        .unwrap();
+    let switch = look.switch(tree, root, "Sound", &is_on).unwrap();
+    let slider = look
+        .slider(tree, root, "Volume", &volume, 0.0..=10.0)
+        .unwrap();
+    ui.input(Input::Active(true));
+    ui.draw().unwrap();
+    ui.input(key(KeyCode::Tab));
+    ui.input(key(KeyCode::Enter));
+    ui.input(key(KeyCode::Character(' ')));
+    assert_eq!(presses.get(), 2);
+    ui.input(key(KeyCode::Tab));
+    assert_eq!(ui.tree().focused(), Some(switch));
+    ui.input(key(KeyCode::Character(' ')));
+    assert!(is_on.get());
+    ui.input(key(KeyCode::Tab));
+    assert_eq!(ui.tree().focused(), Some(slider));
+    ui.input(key(KeyCode::Right));
+    assert_eq!(volume.get(), 5.5);
+    for (code, expected) in [
+        (KeyCode::PageUp, 7.5),
+        (KeyCode::End, 10.0),
+        (KeyCode::Up, 10.0),
+        (KeyCode::Home, 0.0),
+        (KeyCode::Left, 0.0),
+    ] {
+        ui.input(key(code));
+        assert!(
+            (volume.get() - expected).abs() < 1e-6,
+            "{code:?}: {}",
+            volume.get()
+        );
+    }
+    // With a modifier these keys mean something else.
+    ui.input(Input::Modifiers(Modifiers::CTRL));
+    ui.input(key(KeyCode::End));
+    assert_eq!(volume.get(), 0.0);
+}
+
+#[test]
+fn a_slider_can_be_dragged() {
+    let (app, mut ui) = window(1.0);
+    let volume = app.signal(5.0);
+    let look = Look::default();
+    let tree = ui.tree_mut();
+    let root = tree.root();
+    tree.set(root, Property::Align, wadi_ui::Align::Start)
+        .unwrap();
+    let slider = look
+        .slider(tree, root, "Volume", &volume, 0.0..=10.0)
+        .unwrap();
+    tree.set(slider, Property::Width, Length::Px(116.0))
+        .unwrap();
+    ui.draw().unwrap();
+    // The middle of the knob goes from 8 to 108. Holding it beside its middle moves nothing.
+    ui.input(to(62.0, 11.0));
+    ui.input(Input::ButtonDown(PRIMARY));
+    assert!((volume.get() - 5.0).abs() < 1e-5);
+    ui.input(to(72.0, 90.0));
+    ui.draw().unwrap();
+    assert!((volume.get() - 6.0).abs() < 1e-5);
+    let knob = ui.tree().children(slider).unwrap()[1];
+    let bounds = ui.bounds(knob).unwrap();
+    assert!((bounds.x - 60.0).abs() < 1.0, "{bounds:?}");
+    ui.input(to(900.0, 11.0));
+    assert_eq!(volume.get(), 10.0);
+    ui.input(to(-900.0, 11.0));
+    assert_eq!(volume.get(), 0.0);
+    ui.input(Input::ButtonUp(PRIMARY));
+    ui.input(to(50.0, 11.0));
+    assert_eq!(volume.get(), 0.0);
+    // Beside the knob, it jumps there.
+    ui.input(Input::ButtonDown(PRIMARY));
+    assert!((volume.get() - 4.2).abs() < 1e-5);
+    ui.input(Input::PointerLeave);
+    ui.input(to(100.0, 11.0));
+    assert!((volume.get() - 4.2).abs() < 1e-5);
+}
+
+#[test]
+fn a_disabled_button_does_nothing() {
+    let (app, mut ui) = window(1.0);
+    let is_locked = app.signal(false);
+    let tree = ui.tree_mut();
+    let button = Look::default().button(tree, tree.root(), "Lock").unwrap();
+    tree.bind(
+        button,
+        Property::Disabled,
+        is_locked.map(|is_locked| *is_locked),
+    )
+    .unwrap();
+    let lock = is_locked.clone();
+    tree.on_click(button, move || {
+        lock.update(|is_locked| *is_locked = !*is_locked)
+    })
+    .unwrap();
+    ui.draw().unwrap();
+    click(&mut ui, 10.0, 10.0);
+    assert!(is_locked.get());
+    ui.draw().unwrap();
+    assert_eq!(ui.tree().focused(), None);
+    assert_eq!(ui.tree().style(button).unwrap().opacity, 0.45);
+    click(&mut ui, 10.0, 10.0);
+    assert!(is_locked.get());
+}
+
+#[test]
+fn an_element_that_does_not_fit_leaves_nothing() {
+    let (_, mut ui) = window(1.0);
+    let tree = ui.tree_mut();
+    let mut parent = tree.root();
+    while let Ok(child) = tree.add(parent, BoxStyle::default()) {
+        parent = child;
+    }
+    let parent = tree.parent(parent).unwrap().unwrap();
+    let before = tree.len();
+    assert!(Look::default().button(tree, parent, "Deep").is_err());
+    assert_eq!(tree.len(), before);
 }
