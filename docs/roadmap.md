@@ -334,6 +334,9 @@ submenu often leads over the next entry, and the menu should not close on this w
 **What a closed window owns is dropped at once.** Functions in a popup usually own the popup itself. That is a
 circle, and would keep it for ever. So closing removes all elements with their functions.
 
+**Elements are where the last frame showed them,** also for popups. They ask for a size at a new scale, and wait
+for the answer. Until the next frame, the pointer and the menus below still count with the old one.
+
 **The shadow is in the margin of the picture.** A window with a shadow is larger for the painter, and the
 compositor is told where it really ends. Sizes, positions and the pointer count from there.
 
