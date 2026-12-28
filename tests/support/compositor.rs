@@ -111,6 +111,8 @@ pub struct Desk {
     pub is_hidden: bool,
     /// So many buffers stay in use after they were replaced. 0 gives them back at once.
     pub keeps: usize,
+    /// It says more before the answers to the last things came. So these can be late.
+    pub is_hasty: bool,
     /// What windows did wrong.
     pub mistakes: Vec<String>,
     /// How often memory was handed over.
@@ -251,6 +253,7 @@ impl Compositor {
             others: Vec::new(),
             is_hidden: false,
             keeps: 0,
+            is_hasty: false,
             mistakes: Vec::new(),
             pools: 0,
             requests: 0,
@@ -947,7 +950,7 @@ serve! {
     };
     WpCursorShapeDeviceV1, (), wp_cursor_shape_device_v1::Request: |desk, _own, what, _with, _init| {
         if let wp_cursor_shape_device_v1::Request::SetShape { serial, shape } = what {
-            if serial != desk.entered {
+            if serial != desk.entered && !desk.is_hasty {
                 desk.mistakes.push("chose a shape for an earlier visit of the pointer".to_owned());
             }
             desk.cursors.push(shape.into_result().unwrap());

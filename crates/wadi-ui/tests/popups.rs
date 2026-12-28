@@ -6,6 +6,8 @@
 mod compositor;
 #[path = "../../../tests/support/fonts.rs"]
 mod fonts;
+#[path = "../../../tests/support/random.rs"]
+mod random;
 #[path = "../../../tests/support/session.rs"]
 mod session;
 
@@ -15,10 +17,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use compositor::{ACTIVATED, EVERYTHING, FULLSCREEN, Offer, Screen};
+use random::Random;
 use session::{Session, options};
 use wadi_ui::{
-    Align, App, BoxStyle, Color, ElementId, Headless, Insets, KeyCode, Length, PopupOptions,
-    Property, Shadow, Shortcut, Side, TextStyle, Tree, Window, WindowOptions,
+    Align, App, BoxStyle, Color, ElementId, Headless, Insets, KeyCode, Length, Look, Menu,
+    PopupOptions, Property, Shadow, Shortcut, Side, TextStyle, Tree, Window, WindowOptions,
 };
 
 const PAPER: Color = Color::rgb(244, 241, 234);
@@ -861,4 +864,134 @@ fn a_menu_can_close_before_it_shows_up() {
     session.settle();
     assert_eq!(are_open(&[first, second]), [true, false]);
     assert_eq!(session.compositor.desk.popups().len(), 1);
+}
+
+fn random_one<'a>(popups: &'a [Window], random: &mut Random) -> &'a Window {
+    &popups[random.below(popups.len())]
+}
+
+/// The application, the compositor and somebody at the desk all do something at any time. The
+/// compositor of the test knows the rules of the protocol, and says who broke one.
+#[test]
+fn random_popups_break_no_rule() {
+    let seeds = std::env::var("WADI_UI_SEEDS").map_or(60, |seeds| seeds.parse().unwrap());
+    let mut most = 0;
+    for seed in 0..seeds {
+        let mut random = Random(seed);
+        let mut session = Session::new(EVERYTHING);
+        let (window, mut button) = with_button(&mut session, 50.0, 40.0);
+        session.compositor.desk.type_into(0, &[]);
+        session.compositor.desk.is_hasty = true;
+        let owned = Rc::new(());
+        let mut popups: Vec<Window> = Vec::new();
+        for step in 0..80 {
+            popups.retain(Window::is_open);
+            if !window.is_open() {
+                break; // Somebody chose that in a menu.
+            }
+            most = most.max(popups.len());
+            let below = match random.below(popups.len() + 1) {
+                0 => window.clone(),
+                at => popups[at - 1].clone(),
+            };
+            let sheets = &session.compositor.desk.surfaces;
+            let exist: Vec<_> = (0..sheets.len()).filter(|at| sheets[*at].exists).collect();
+            let sheet = random.pick(&exist);
+            let context = format!("seed {seed}, step {step}");
+            match random.below(16) {
+                0..=2 => {
+                    let at = match below.tree(|tree| tree.contains(button)) {
+                        true if below.viewport() == window.viewport() => button,
+                        _ => below.tree(|tree| tree.root()),
+                    };
+                    let popup = below.open_popup(PopupOptions {
+                        side: random.pick(&[Side::Above, Side::Below, Side::Left, Side::Right]),
+                        align: random.pick(&[Align::Start, Align::Center, Align::Stretch]),
+                        gap: random.below(9) as u32,
+                        takes_input: random.below(3) > 0,
+                        ..PopupOptions::beside(at)
+                    });
+                    let (this, held) = (popup.clone(), Rc::clone(&owned));
+                    popup.tree(|tree| {
+                        content(tree);
+                        let click = move || {
+                            let _ = &held;
+                            this.close();
+                        };
+                        tree.on_click(tree.root(), click).unwrap();
+                    });
+                    popups.push(popup);
+                }
+                3 => {
+                    let (this, held) = (below.clone(), Rc::clone(&owned));
+                    let more = Menu::new().item("Close", move || {
+                        let _ = &held;
+                        this.close();
+                    });
+                    let menu = Menu::new()
+                        .submenu("More", more.clone())
+                        .submenu("Even", more);
+                    let options = PopupOptions::beside(below.tree(|tree| tree.root()));
+                    let look = Look::default();
+                    popups.push(look.open_menu(&below, options, menu).unwrap());
+                }
+                4 if !popups.is_empty() => random_one(&popups, &mut random).close(),
+                5 => {
+                    let desk = &mut session.compositor.desk;
+                    if let Some(top) = desk.popups().first() {
+                        desk.surfaces[*top].popup.as_ref().unwrap().popup_done();
+                    }
+                }
+                6 if random.below(4) == 0 => session.compositor.desk.dismiss(),
+                7 | 8 => {
+                    let desk = &mut session.compositor.desk;
+                    desk.point_at(sheet, random.below(90) as f64, random.below(60) as f64);
+                    if random.below(2) == 0 {
+                        desk.button(true);
+                        desk.button(false);
+                    }
+                }
+                9 => {
+                    let key = random.pick(&[ESCAPE, ENTER, 106, 108]);
+                    session.compositor.desk.key(key, true);
+                    session.compositor.desk.key(key, false);
+                }
+                10 => below.tree(|tree| {
+                    let height = Length::Px(20.0 + random.below(40) as f32);
+                    tree.set(tree.root(), Property::Height, height).unwrap();
+                }),
+                11 => window.tree(|tree| {
+                    let _ = tree.remove(button);
+                    let width = 20.0 + random.below(50) as f32;
+                    button = tree.add(tree.root(), fixed(width, 20.0, INK)).unwrap();
+                }),
+                12 => {
+                    let [width, height] = [90, 60].map(|least| least + random.below(200) as i32);
+                    session.compositor.desk.configure(0, width, height, &[]);
+                }
+                13 => {
+                    let scale = random.pick(&[120, 150, 192]);
+                    session.compositor.desk.rescale(sheet, scale);
+                }
+                // Only one side works, so that the messages of both cross.
+                14 => drop(session.app.turn(Some(Duration::ZERO)).unwrap()),
+                _ => drop(session.compositor.turn()),
+            }
+            if random.below(3) == 0 {
+                println!("{context}");
+                session.settle();
+                let open = popups.iter().filter(|popup| popup.is_open()).count();
+                let desk = &session.compositor.desk;
+                // The submenus are not in our list.
+                assert!(desk.popups().len() >= open, "{context}");
+                let has_picture = |at: &usize| desk.surfaces[*at].pictures > 0;
+                assert!(desk.popups().iter().all(has_picture), "{context}");
+            }
+        }
+        window.close();
+        assert!(!popups.iter().any(Window::is_open), "seed {seed}");
+        assert_eq!(Rc::strong_count(&owned), 1, "seed {seed}");
+        assert!(session.compositor.desk.mistakes.is_empty(), "seed {seed}");
+    }
+    assert!(most > 3, "there were never more than {most}");
 }
