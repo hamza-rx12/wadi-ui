@@ -9,8 +9,12 @@ mod fonts;
 #[path = "../../../tests/support/random.rs"]
 mod random;
 
+use std::ops::Range;
+
 use random::Random;
-use wadi_ui::{App, Headless, MAX_FONT_SIZE, TextStyle, Viewport};
+use wadi_ui::{
+    App, BoxStyle, Color, Direction, ElementId, Headless, MAX_FONT_SIZE, TextStyle, Viewport,
+};
 
 fn app_with_fonts() -> App {
     let app = App::without_system_fonts();
@@ -94,6 +98,62 @@ fn extreme_sizes_can_be_drawn() {
         tree.add_label(tree.root(), text, style).unwrap();
         assert_eq!(ui.draw(), Ok(true), "size {size}, scale {scale}");
     }
+}
+
+/// A page can show more glyphs than the painter wants to keep. It must not read all of them
+/// again for every frame.
+#[test]
+fn a_page_with_very_many_glyphs_keeps_them() {
+    let app = app_with_fonts();
+    keeps_glyphs(&mut [window_with_sizes(&app, 0..20)]);
+    // Together, windows that draw in turn show just as many.
+    let app = app_with_fonts();
+    let sizes = [0..7, 7..14, 14..20];
+    keeps_glyphs(&mut sizes.map(|sizes| window_with_sizes(&app, sizes)));
+}
+
+/// A window that shows 91 different glyphs in each of these sizes.
+fn window_with_sizes(app: &App, sizes: Range<u32>) -> (Headless, ElementId) {
+    let mut ui = Headless::new(app, Viewport::new(1200, 600, 1.0).unwrap());
+    let tree = ui.tree_mut();
+    let column = BoxStyle {
+        direction: Direction::Column,
+        ..BoxStyle::default()
+    };
+    tree.set_style(tree.root(), column).unwrap();
+    let labels = sizes.map(|step| {
+        let style = TextStyle {
+            size: 10.0 + step as f32 / 10.0,
+            ..TextStyle::default()
+        };
+        let latin = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        let chinese = "今天的笔记你好世界购物清单这是一段很长文字需要换行显示直骨";
+        let text = format!("{latin}{chinese}");
+        tree.add_label(tree.root(), &text, style).unwrap()
+    });
+    let last = labels.last().unwrap();
+    (ui, last)
+}
+
+/// Draws all windows a few times, with a new colour each time.
+fn keeps_glyphs(windows: &mut [(Headless, ElementId)]) {
+    let mut asked = Vec::new();
+    for red in 0..6 {
+        let before = allocations::allocations();
+        for (ui, label) in &mut *windows {
+            let tree = ui.tree_mut();
+            let style = TextStyle {
+                color: Color::rgb(red, 0, 0),
+                ..tree.text_style(*label).unwrap().clone()
+            };
+            tree.set_text_style(*label, style).unwrap();
+            assert_eq!(ui.draw(), Ok(true));
+        }
+        asked.push(allocations::allocations() - before);
+    }
+    // Reading an outline takes at least one allocation.
+    assert!(asked[0] > 1024, "{asked:?}");
+    assert!(asked[2..].iter().all(|asked| *asked < 50), "{asked:?}");
 }
 
 /// Files come from the system or the user, so they can be damaged in any way.

@@ -38,7 +38,6 @@ unsafe impl GlobalAlloc for Counting {
 }
 
 /// How often this thread asked for memory so far.
-#[allow(dead_code)] // Not every test needs it.
 pub fn allocations() -> u64 {
     ALLOCATIONS.get()
 }

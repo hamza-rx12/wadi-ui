@@ -69,8 +69,15 @@ Chinese, and there are three sizes.
 - "Shape only" was measured with `parley` alone. The research had 6 and 23 us.
 - One changed label among 100 takes 23 us and then 2.3 ms to paint everything. The limit is
   0.2 ms, so this too needs U04.
-- With 2000 labels the painter keeps 16.6 MiB, but outlines are at most 5 MB of that. The rest
-  is working memory of `vello_cpu`, as with boxes.
+- With 2000 labels the painter keeps 16.6 MiB. Only 0.15 MiB of that are glyphs. The rest is
+  working memory of `vello_cpu`, as with boxes.
+
+The review of U02 changed these frames. The tables above stayed the same.
+
+| Frame | Before | After |
+| --- | --- | --- |
+| A text with 1040 different glyphs | 11.2 ms | 4.2 ms |
+| 32 labels in 17 sizes | 0.49 ms | 0.30 ms |
 
 ## Counters
 

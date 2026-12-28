@@ -17,7 +17,9 @@ use glifo::FontEmbolden;
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::{BezPath, Diagonal2, Rect, RoundedRect, Shape};
 use vello_cpu::peniko::{Blob, Fill, FontData};
-use vello_cpu::{Glyph, PixmapMut, RenderContext, RenderSettings, ResetOptions, Resources};
+use vello_cpu::{
+    Glyph, HintCacheConfig, PixmapMut, RenderContext, RenderSettings, ResetOptions, Resources,
+};
 use wadi_ui_core::{BoxShape, Color, Command, Frame, GlyphRun, MAX_PIXELS, PixelRect, TextShape};
 
 /// Curves may be this far from their exact shape, in pixels. `vello_cpu` then draws them with
@@ -25,12 +27,19 @@ use wadi_ui_core::{BoxShape, Color, Command, Frame, GlyphRun, MAX_PIXELS, PixelR
 /// made only one of three measured corners better.
 const TOLERANCE: f64 = 0.1;
 
-/// The number of glyph outlines to keep.
+/// The number of glyph outlines to keep, unless more are needed at once.
 ///
 /// `vello_cpu` forgets glyphs that were not drawn for 64 frames, but it has no upper limit. An
 /// outline takes 2 KB for Latin and up to 5 KB for Chinese, so this many need at most 5 MB. An
 /// interface with 4 styles of Latin text has about 400, and a page of Chinese about 600.
 const MAX_GLYPHS: usize = 1024;
+
+/// Hinting needs a few kilobytes for each font, size and weight. `vello_cpu` keeps 16 of them.
+/// If a frame needs one more, it makes all of them again.
+const MAX_HINTED: usize = 64;
+
+/// Glyphs of this many frames count as needed, because several windows can draw in turn.
+const RECENT_FRAMES: u64 = 4;
 
 /// How much bolder letters become if their font has no bold ones, on each side and as a part
 /// of the font size.
@@ -70,10 +79,20 @@ pub struct Painter {
     context: RenderContext,
     resources: Resources,
     /// Every glyph that was drawn since `resources` was new: a hash of its font, size and
-    /// variations, and its number in the font. The value says whether it can be drawn.
-    glyphs: HashMap<(u64, u32), bool>,
+    /// variations, and its number in the font.
+    glyphs: HashMap<(u64, u32), Known>,
+    /// Counts the frames.
+    frame: u64,
     path: BezPath,
     painted_pixels: u64,
+}
+
+/// What is known about a glyph.
+struct Known {
+    /// Whether it can be drawn.
+    is_sound: bool,
+    /// The last frame that showed it.
+    frame: u64,
 }
 
 impl fmt::Debug for Painter {
@@ -99,8 +118,9 @@ impl Painter {
         };
         Self {
             context: RenderContext::new_with(1, 1, settings),
-            resources: Resources::new(),
+            resources: new_resources(),
             glyphs: HashMap::new(),
+            frame: 0,
             path: BezPath::new(),
             painted_pixels: 0,
         }
@@ -131,6 +151,7 @@ impl Painter {
             size: Some((width, height)),
             shrink: false,
         });
+        self.frame += 1;
         for command in frame.commands {
             match command {
                 Command::Box(shape) => self.draw_box(shape),
@@ -140,50 +161,63 @@ impl Painter {
         self.context.flush();
         self.context.render(target, &mut self.resources);
         self.painted_pixels += pixels as u64;
-        if self.glyphs.len() > MAX_GLYPHS {
-            // Those that are still needed come back with the next frame.
-            self.glyphs = HashMap::new();
-            self.resources = Resources::new();
-        }
+        self.limit_glyphs();
         Ok(())
     }
 
-    fn draw_text(&mut self, shape: &TextShape) {
-        self.context.set_paint(paint(shape.color));
-        for run in &shape.glyphs.runs {
-            self.draw_glyphs(run, shape.left as f32, shape.top as f32);
+    /// Drops all glyphs if there are too many. Those that are still needed come back with the
+    /// next frame. That is slow, so it only happens if most of them are not needed.
+    fn limit_glyphs(&mut self) {
+        let count = self.glyphs.len();
+        if count <= MAX_GLYPHS {
+            return;
+        }
+        let is_recent = |known: &&Known| self.frame - known.frame < RECENT_FRAMES;
+        if count > 2 * self.glyphs.values().filter(is_recent).count() {
+            self.glyphs = HashMap::new();
+            self.resources = new_resources();
         }
     }
 
-    fn draw_glyphs(&mut self, run: &GlyphRun, left: f32, top: f32) {
+    fn draw_text(&mut self, shape: &TextShape) {
+        for run in &shape.glyphs.runs {
+            self.draw_glyphs(run, shape.color, shape.left as f32, shape.top as f32);
+        }
+    }
+
+    fn draw_glyphs(&mut self, run: &GlyphRun, color: Color, left: f32, top: f32) {
         let (id, index) = (run.font.id(), run.font.index());
         let mut hasher = DefaultHasher::new();
         let kind = (id, index, run.size.to_bits(), run.embolden, &run.variations);
         kind.hash(&mut hasher);
         let kind = hasher.finish();
+        let mut any_sound = false;
         let mut font = None;
         for glyph in &run.glyphs {
-            self.glyphs.entry((kind, glyph.id)).or_insert_with(|| {
+            let known = self.glyphs.entry((kind, glyph.id)).or_insert_with(|| {
                 let file = run.font.data().as_ref().as_ref();
                 let font =
                     font.get_or_insert_with(|| Font::new(file, index, run.size, &run.variations));
-                font.as_ref().is_some_and(|font| font.can_draw(glyph.id))
+                let font = font.as_ref();
+                Known {
+                    is_sound: font.is_some_and(|font| font.can_draw(glyph.id)),
+                    frame: 0,
+                }
             });
+            known.frame = self.frame;
+            any_sound |= known.is_sound;
         }
-
-        let file = Blob::from_raw_parts(Arc::clone(run.font.data()), id);
-        let font = FontData::new(file, index);
-        let bolder = if run.embolden { EMBOLDEN } else { 0.0 } * f64::from(run.size);
-        let sound = |glyph: &&wadi_ui_core::Glyph| self.glyphs[&(kind, glyph.id)];
-        if !run.glyphs.iter().any(|glyph| sound(&glyph)) {
+        if !any_sound {
             // `glifo` opens the font even for nothing, and panics if it cannot.
             return;
         }
-        let glyphs = run.glyphs.iter().filter(sound).map(|glyph| Glyph {
-            id: glyph.id,
-            x: left + glyph.x,
-            y: top + glyph.y,
-        });
+
+        self.context.set_paint(paint(color));
+        let file = Blob::from_raw_parts(Arc::clone(run.font.data()), id);
+        let font = FontData::new(file, index);
+        let bolder = if run.embolden { EMBOLDEN } else { 0.0 } * f64::from(run.size);
+        let known = &self.glyphs;
+        let sound = run.glyphs.iter().filter(|g| known[&(kind, g.id)].is_sound);
         // Damaged glyphs are left out, here and above. The rest of the text is still useful.
         let _ = self
             .context
@@ -191,7 +225,11 @@ impl Painter {
             .font_size(run.size)
             .font_embolden(FontEmbolden::new(Diagonal2::new(bolder, bolder)))
             .normalized_coords(&run.variations)
-            .fill_glyphs(glyphs);
+            .fill_glyphs(sound.map(|glyph| Glyph {
+                id: glyph.id,
+                x: left + glyph.x,
+                y: top + glyph.y,
+            }));
     }
 
     fn draw_box(&mut self, shape: &BoxShape) {
@@ -254,6 +292,12 @@ impl Painter {
             self.path.extend(rect.path_elements(TOLERANCE));
         }
     }
+}
+
+fn new_resources() -> Resources {
+    Resources::with_hint_cache_config(HintCacheConfig {
+        max_instances: MAX_HINTED,
+    })
 }
 
 fn rect(rect: PixelRect) -> Rect {

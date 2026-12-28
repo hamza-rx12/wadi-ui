@@ -76,11 +76,14 @@ glyphs in one large image. `vello_cpu` offers both, so both were measured, with 
 The atlas would break the limit of 12 MiB for a window many times over. Drawing only what
 changed (U04) saves far more time than the atlas and costs no memory.
 
-**At most 1024 outlines are kept.** `vello_cpu` forgets those that were not drawn for 64
-frames, but text that grows in an animation fills the memory faster than that. An outline
-takes 2 KB for Latin and up to 5 KB for Chinese, so the limit is about 5 MB. An interface with
-4 styles of Latin text needs about 400 and a page of Chinese about 600. Above the limit all
-are dropped, and the next frame reads again what it needs.
+**1024 outlines are kept, or twice as many as the last frames needed.** `vello_cpu` forgets
+those that were not drawn for 64 frames, but text that grows in an animation fills the memory
+faster than that. An outline takes 2 KB for Latin and up to 5 KB for Chinese, so 1024 are about
+5 MB. An interface with 4 styles of Latin text needs about 400 and a page of Chinese about 600.
+Above the limit all are dropped, and the next frame reads again what it needs. That made every
+frame 2.7 times slower if a page showed more than 1024, so what the last 4 frames showed counts
+too. The same happens with hinting for more than 16 fonts, sizes and weights in one frame.
+That limit is now 64.
 
 **A label keeps its glyphs, not its layout.** The layout of `parley` takes about 4 KB for each
 label and is needed only while lines are broken. A new width therefore shapes a label again,
