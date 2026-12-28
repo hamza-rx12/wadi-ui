@@ -4,6 +4,10 @@
 
 #[path = "../../../tests/support/fonts.rs"]
 mod fonts;
+#[path = "../../../tests/support/random.rs"]
+mod random;
+#[path = "../../../tests/support/styles.rs"]
+mod styles;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -17,6 +21,9 @@ use wadi_ui::{
 const RED: Color = Color::rgb(214, 74, 58);
 const BLUE: Color = Color::rgb(58, 110, 214);
 const PRIMARY: Button = Button::Primary;
+
+use random::Random;
+use styles::random_style;
 
 type Log = Rc<RefCell<Vec<String>>>;
 
@@ -885,4 +892,75 @@ fn a_new_outline_counts_for_a_pointer_that_stands_still() {
     ui.tree_mut().set_outline(second, &slanted).unwrap();
     assert_eq!(ui.draw(), Ok(false));
     assert_eq!(log.take(), ["second leave"]);
+}
+
+/// Scattered, so that a mixture of two of these does not look like a third one.
+fn color_of(index: usize) -> Color {
+    let mut random = Random(index as u64);
+    let [r, g, b] = [(); 3].map(|()| random.below(256) as u8);
+    Color::rgb(r, g, b)
+}
+
+/// Every element has a colour of its own, so the picture says who is where.
+#[test]
+fn what_can_be_seen_is_what_the_pointer_finds() {
+    let seeds = std::env::var("WADI_UI_SEEDS").ok();
+    let seeds = seeds.map_or(60, |seeds| seeds.parse().expect("a number of seeds"));
+    let mut compared = 0;
+    for seed in 0..seeds {
+        let mut random = Random(seed);
+        let scale = random.pick(&[1.0, 1.25, 1.6]);
+        let (_, mut ui) = window(scale);
+        let found = Rc::new(Cell::new(None));
+        let mut elements = vec![ui.tree().root()];
+        while elements.len() < 40 {
+            let parent = random.pick(&elements);
+            let color = color_of(elements.len());
+            let style = random_style(&mut random);
+            let style = BoxStyle {
+                background: color,
+                border_color: color,
+                opacity: if style.opacity > 0.0 { 1.0 } else { 0.0 },
+                ..style
+            };
+            if let Ok(element) = ui.tree_mut().add(parent, style) {
+                elements.push(element);
+            }
+        }
+        for (index, element) in elements.iter().enumerate() {
+            let found = Rc::clone(&found);
+            let find = move |event: &Event| {
+                if matches!(event, Event::Move(_)) {
+                    found.set(Some(index));
+                }
+                Reply::Stop
+            };
+            ui.tree_mut().on_event(*element, find).unwrap();
+        }
+        ui.draw().unwrap();
+        let (width, height) = ui.viewport().physical_size();
+        for _ in 0..500 {
+            let (x, y) = (random.below(width as usize), random.below(height as usize));
+            let [r, g, b, a] = ui.picture().pixel(x as u32, y as u32).unwrap();
+            // The root is transparent, and the edges of round corners are a mixture.
+            let is_it = |index: &usize| color_of(*index) == Color::rgba(r, g, b, a);
+            let shown = match a {
+                0 => Some(0),
+                _ => (1..elements.len()).find(is_it),
+            };
+            let Some(shown) = shown else {
+                continue;
+            };
+            // The middle of the pixel.
+            let logical = |at: usize| (at as f64 + 0.5) / scale;
+            ui.input(to(logical(x), logical(y)));
+            assert_eq!(
+                found.take(),
+                Some(shown),
+                "seed {seed}, scale {scale}, pixel {x}, {y}"
+            );
+            compared += usize::from(shown > 0);
+        }
+    }
+    assert!(compared > seeds as usize * 25, "only {compared} pixels");
 }

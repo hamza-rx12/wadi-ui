@@ -16,8 +16,8 @@ use std::time::Duration;
 use random::Random;
 use styles::{random_style, random_text};
 use wadi_ui_core::{
-    Areas, BoxShape, BoxStyle, ClipShape, Color, Command, ElementId, Fonts, Frame, MAX_DEPTH,
-    PixelRect, Runtime, Shape, TextStyle, Tree, TreeError, View, Viewport,
+    Areas, BoxShape, BoxStyle, ClipShape, Color, Command, ElementId, Fonts, Frame, Input, Key,
+    KeyCode, MAX_DEPTH, PixelRect, Runtime, Shape, TextStyle, Tree, TreeError, View, Viewport,
 };
 use wadi_ui_render::{Painter, PixelOrder};
 
@@ -103,6 +103,7 @@ fn compare(
     let (mut painter, mut reference) = (Painter::new(), Painter::new());
     let (mut kept, mut full) = (Vec::<Buffer>::new(), Vec::new());
     let (mut frames, mut size) = (0, (0, 0));
+    let mut rings = 0;
     for step in 0..STEPS {
         for _ in 0..random.pick(&[1, 1, 1, 4]) {
             change(view.tree_mut(), &mut alive, &mut random);
@@ -122,6 +123,18 @@ fn compare(
                 view.set_viewport(Viewport::new(width, 130, scale).unwrap());
             }
             1 => view.show_changes(random.below(3) == 0),
+            2..=12 => {
+                // The ring goes to another element.
+                for element in &alive {
+                    let is_focusable = random.below(4) == 0;
+                    let _ = view.tree_mut().set_focusable(*element, is_focusable);
+                }
+                view.input(Input::Active(random.below(8) != 0));
+                let (code, latin) = (KeyCode::Tab, None);
+                view.input(Input::KeyDown(Key { code, latin }));
+                assert!(view.next_call(true).is_none());
+                rings += usize::from(view.tree().focused().is_some());
+            }
             _ => {}
         }
         let now = Duration::from_millis(100 * step as u64);
@@ -163,6 +176,7 @@ fn compare(
             panic!("{context}, step {step}: {difference}");
         }
     }
+    assert!(rings > 0, "{context}: nothing ever had the focus");
     let (drawn, all) = (painter.painted_pixels(), reference.painted_pixels());
     (frames, drawn, all)
 }

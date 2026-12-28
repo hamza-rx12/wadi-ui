@@ -1,5 +1,7 @@
 //! Random styles and texts. Shared by tests.
 
+#![allow(dead_code)]
+
 use wadi_ui_core::{
     Align, BoxStyle, Color, Direction, Insets, Justify, Length, TextAlign, TextStyle,
 };
