@@ -802,3 +802,48 @@ fn an_element_that_does_not_fit_leaves_nothing() {
     assert!(Look::default().button(tree, parent, "Deep").is_err());
     assert_eq!(tree.len(), before);
 }
+
+#[test]
+fn the_ring_stays_inside_of_a_clip() {
+    let (_, mut ui) = window(1.0);
+    let tree = ui.tree_mut();
+    let root = tree.root();
+    tree.set(root, Property::Align, wadi_ui::Align::Start)
+        .unwrap();
+    let list = BoxStyle {
+        clip: true,
+        direction: Direction::Column,
+        ..px(100.0, 50.0)
+    };
+    let list = tree.add(root, list).unwrap();
+    let rows = [(); 3].map(|()| {
+        let row = tree.add(list, px(100.0, 30.0)).unwrap();
+        tree.set_focusable(row, true).unwrap();
+        row
+    });
+    ui.input(Input::Active(true));
+    ui.input(key(KeyCode::Tab));
+    ui.draw().unwrap();
+    let ring = Some([38, 110, 230, 255]);
+    let nothing = Some([0, 0, 0, 0]);
+    let look = |ui: &Headless, points: &[(u32, u32)]| -> Vec<_> {
+        points
+            .iter()
+            .map(|(x, y)| ui.picture().pixel(*x, *y))
+            .collect()
+    };
+    // All four sides, although there is no room beside the row and above it.
+    let sides = [(0, 15), (99, 15), (50, 0), (50, 33)];
+    assert_eq!(look(&ui, &sides), [ring; 4]);
+    assert_eq!(look(&ui, &[(50, 15), (101, 15), (50, 34)]), [nothing; 3]);
+    // A row that can be seen in part has one around this part.
+    ui.input(key(KeyCode::Tab));
+    ui.draw().unwrap();
+    let sides = [(0, 40), (99, 40), (50, 27), (50, 49)];
+    assert_eq!(look(&ui, &sides), [ring; 4]);
+    // The last one cannot be seen at all.
+    ui.input(key(KeyCode::Tab));
+    ui.draw().unwrap();
+    assert_eq!(ui.tree().focused(), Some(rows[2]));
+    assert_eq!(look(&ui, &sides), [nothing; 4]);
+}

@@ -428,20 +428,28 @@ impl Collector<'_> {
             let (child_x, child_y) = children.next(element.place);
             covered = covered.union(self.visit(child, child_x, child_y, visible));
             if let Some((_, style)) = self.ring.filter(|(ringed, _)| *ringed == child) {
-                ring = Some(self.ring_around(PixelRect::between(child_x, child_y), radius, style));
+                let rect = PixelRect::between(child_x, child_y);
+                let is_visible = !rect.intersect(visible).is_empty();
+                ring = is_visible.then(|| self.ring_around(rect, radius, style, visible));
             }
             index += 1;
         }
         // Over the neighbours, which can be close.
         if let Some(ring) = ring {
-            let bounds = ring.rect.intersect(visible);
-            covered = covered.union(self.push(id, hint, Shape::Box(ring), bounds));
+            covered = covered.union(self.push(id, hint, Shape::Box(ring), ring.rect));
         }
         covered
     }
 
-    /// The line around an element with the focus.
-    fn ring_around(&self, rect: PixelRect, radius: f32, style: FocusRing) -> BoxShape {
+    /// The line around an element with the focus. Where there is no room, it moves inwards, so that
+    /// it always has four sides.
+    fn ring_around(
+        &self,
+        rect: PixelRect,
+        radius: f32,
+        style: FocusRing,
+        visible: PixelRect,
+    ) -> BoxShape {
         let width = pixels::border(style.width, self.scale);
         let by = width + pixels::border(style.gap, self.scale);
         let radius = match radius > 0.0 {
@@ -449,7 +457,7 @@ impl Collector<'_> {
             false => 0.0,
         };
         BoxShape {
-            rect: rect.grown(by),
+            rect: rect.grown(by).intersect(visible),
             radius,
             background: Color::TRANSPARENT,
             border: width,
