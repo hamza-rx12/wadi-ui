@@ -26,6 +26,9 @@ pub struct Headless {
 pub struct Counters {
     /// How often layout had something to do.
     pub layouts: u64,
+    /// How often the size or the content of an element was worked out. Earlier results that are
+    /// used again do not count, but an element can need several sizes at once.
+    pub placed: u64,
     /// How many frames were drawn.
     pub frames: u64,
     /// How many pixels were written.
@@ -137,6 +140,7 @@ impl Headless {
         let view = self.view.counters();
         Counters {
             layouts: view.layouts,
+            placed: view.placed,
             frames: view.frames,
             painted_pixels: self.painted_pixels,
             shaped: view.shaped,

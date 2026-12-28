@@ -16,6 +16,9 @@ use crate::tree::{Element, Tree};
 pub struct Counters {
     /// How often layout had something to do.
     pub layouts: u64,
+    /// How often the size or the content of an element was worked out. Earlier results that are
+    /// used again do not count, but an element can need several sizes at once.
+    pub placed: u64,
     /// How many frames had to be drawn.
     pub frames: u64,
     /// How often a text was turned into glyphs. A label that ends with an ellipsis needs it
@@ -89,7 +92,9 @@ impl View {
         if viewport.scale() != self.viewport.scale() {
             self.tree.forget_layout();
         }
-        self.tree.changed |= viewport != self.viewport;
+        if viewport != self.viewport {
+            self.tree.place_all();
+        }
         self.viewport = viewport;
     }
 
@@ -117,9 +122,9 @@ impl View {
         let size = self.viewport.physical_size();
         let scale = self.viewport.scale();
         let shaped = fonts.shaped;
-        if layout::run(&mut self.tree, fonts, size, scale) {
-            self.counters.layouts += 1;
-        }
+        let work = layout::run(&mut self.tree, fonts, size, scale);
+        self.counters.layouts += u64::from(work.any);
+        self.counters.placed += work.placed;
         self.counters.shaped += fonts.shaped - shaped;
         std::mem::swap(&mut self.commands, &mut self.last_commands);
         self.commands.clear();
@@ -311,6 +316,7 @@ mod tests {
         let before = view.counters();
         let expected = Counters {
             layouts: 1,
+            placed: before.placed,
             frames: 1,
             // One new style and three new elements.
             marked: 4,
@@ -372,6 +378,7 @@ mod tests {
             view.counters(),
             Counters {
                 layouts: 3,
+                placed: 3,
                 frames: 3,
                 ..Counters::default()
             }

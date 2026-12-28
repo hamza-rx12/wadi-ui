@@ -424,6 +424,7 @@ fn nothing_is_drawn_until_something_visible_changes() {
     assert_eq!(ui.draw(), Ok(true));
     let once = Counters {
         layouts: 1,
+        placed: ui.counters().placed,
         frames: 1,
         painted_pixels: 160 * 80,
         marked: 1,

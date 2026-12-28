@@ -6,15 +6,17 @@ use crate::style::{Align, BoxStyle, Color, Direction, Insets, Justify, Length};
 use crate::text::{FontFamily, TextAlign, TextStyle};
 use crate::{ElementId, Tree, TreeError};
 
-/// How much has to be done again after a change. Each step includes the ones before it.
+/// How much has to be done again after a change. A later one needs layout to start further out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Affects {
     /// Only how the element looks.
     Paint,
-    /// The place and size of elements.
-    Layout,
-    /// The glyphs of a label, and so its size too.
+    /// The glyphs of a label, and so its content.
     Text,
+    /// Where the content of the element is, and so the size that it needs.
+    Content,
+    /// The size of the element itself, and so the content of its parent.
+    Size,
 }
 
 /// One property of an element, and the type of its value.
@@ -73,16 +75,16 @@ macro_rules! table {
 
 table! {
     BoxStyle, Box {
-        Width, width: Length, Layout;
-        Height, height: Length, Layout;
-        Grow, grow: f32, Layout;
-        Shrink, shrink: f32, Layout;
-        Direction, direction: Direction, Layout;
-        Align, align: Align, Layout;
-        Justify, justify: Justify, Layout;
-        Padding, padding: Insets, Layout;
-        Gap, gap: f32, Layout;
-        Border, border: f32, Layout;
+        Width, width: Length, Size;
+        Height, height: Length, Size;
+        Grow, grow: f32, Size;
+        Shrink, shrink: f32, Size;
+        Direction, direction: Direction, Content;
+        Align, align: Align, Content;
+        Justify, justify: Justify, Content;
+        Padding, padding: Insets, Size;
+        Gap, gap: f32, Content;
+        Border, border: f32, Size;
         BorderColor, border_color: Color, Paint;
         Radius, radius: f32, Paint;
         Background, background: Color, Paint;
@@ -171,7 +173,7 @@ mod tests {
             border: 1.0,
             ..look
         };
-        assert_eq!(old.change(&both), Some(Affects::Layout));
+        assert_eq!(old.change(&both), Some(Affects::Size));
 
         let old = TextStyle::default();
         let look = TextStyle {

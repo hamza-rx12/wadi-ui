@@ -17,55 +17,110 @@ use crate::pixels;
 use crate::style::{Align, BoxStyle, Direction, Justify, Length};
 use crate::tree::{Element, Place, Tree};
 
-/// Brings the place of every element up to date. Returns whether there was anything to do.
+/// Work done by layout.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Work {
+    /// Whether there was anything to do.
+    pub(crate) any: bool,
+    /// How often the size or the content of an element was worked out.
+    pub(crate) placed: u64,
+}
+
+/// Brings the place of every element up to date.
+///
+/// Starts at the nearest elements around each change whose size cannot change by it.
 pub(crate) fn run(
     tree: &mut Tree,
     fonts: &mut Fonts,
     (width, height): (u32, u32),
     scale: f64,
-) -> bool {
-    let root = node(tree.root());
-    let size = Size {
-        width: width as f32,
-        height: height as f32,
-    };
+) -> Work {
+    let mut starts = std::mem::take(&mut tree.unplaced);
+    // When an element is removed, the one around it is laid out again.
+    starts.retain(|start| tree.contains(*start));
+    for start in &mut starts {
+        *start = fixed(tree, *start);
+    }
+    if starts.contains(&tree.root()) {
+        // Everything that changed is inside of it.
+        starts.clear();
+        starts.push(tree.root());
+    }
+    // Outer ones first. They also reach the changes further inside.
+    starts.sort_by_cached_key(|start| tree.depth(*start));
+    let root = tree.root();
     let mut pass = Pass {
         elements: &mut tree.elements,
         fonts,
         scale,
-        worked: false,
+        placed: 0,
+        labels: Vec::new(),
     };
-    // Giving the size makes the root fill the view.
-    pass.compute_child_layout(
-        root,
-        LayoutInput {
-            known_dimensions: size.map(Some),
-            known_dimensions_are_definite: Size {
-                width: true,
-                height: true,
-            },
-            parent_size: size.map(Some),
-            available_space: size.map(AvailableSpace::Definite),
-            sizing_mode: SizingMode::InherentSize,
-            axis: RequestedAxis::Both,
-            run_mode: RunMode::PerformLayout,
-            vertical_margins_are_collapsible: Line::FALSE,
-        },
-    );
-    let worked = pass.worked;
-    if worked {
-        // Only now the final width of every label is known.
-        for element in tree.elements.iter_mut() {
-            let (style, place) = (&element.style, element.place);
-            if let Some(label) = &mut element.label {
-                let around = pixels::scaled(style.padding.left, scale)
-                    + pixels::scaled(style.padding.right, scale)
-                    + 2.0 * pixels::border(style.border, scale) as f32;
-                label.place(fonts, scale, place.width - around);
-            }
+    for start in &starts {
+        let place = &mut pass.elements.at_mut(start.index()).place;
+        let is_root = *start == root;
+        if is_root {
+            (place.width, place.height) = (width as f32, height as f32);
+        }
+        let size = Size {
+            width: place.width,
+            height: place.height,
+        };
+        let id = node(*start);
+        pass.place(id, size);
+    }
+    let (placed, labels) = (pass.placed, pass.labels);
+    // Only now the final width of these labels is known.
+    for index in labels {
+        let element = tree.elements.at_mut(index);
+        let (style, place) = (&element.style, element.place);
+        if let Some(label) = &mut element.label {
+            let around = pixels::scaled(style.padding.left, scale)
+                + pixels::scaled(style.padding.right, scale)
+                + 2.0 * pixels::border(style.border, scale) as f32;
+            label.place(fonts, scale, place.width - around);
         }
     }
-    worked
+    starts.clear();
+    tree.unplaced = starts;
+    Work {
+        any: placed > 0,
+        placed,
+    }
+}
+
+/// The nearest element whose size does not depend on what is inside of it: the element itself or
+/// one around it.
+fn fixed(tree: &Tree, id: ElementId) -> ElementId {
+    let is_fixed = |id: &ElementId| {
+        [Direction::Row, Direction::Column]
+            .into_iter()
+            .all(|along| is_fixed(tree, *id, along))
+    };
+    tree.ancestors(id).find(is_fixed).unwrap_or(tree.root())
+}
+
+/// Whether the width (along a row) or height (along a column) of an element stays the same,
+/// whatever happens inside of it.
+fn is_fixed(tree: &Tree, id: ElementId, along: Direction) -> bool {
+    let element = tree.elements.at(id.index());
+    let Ok(Some(parent)) = tree.parent(id) else {
+        // The root fills the view.
+        return true;
+    };
+    let style = &element.style;
+    let length = match along {
+        Direction::Row => style.width,
+        Direction::Column => style.height,
+    };
+    let around = &tree.elements.at(parent.index()).style;
+    if around.direction == along {
+        // One that gives way stops at the size of its content.
+        length != Length::Auto && style.shrink == 0.0
+    } else {
+        let fills = around.align == Align::Stretch;
+        length != Length::Auto || (fills && is_fixed(tree, parent, along))
+    }
 }
 
 fn node(id: ElementId) -> NodeId {
@@ -76,10 +131,41 @@ struct Pass<'a> {
     elements: &'a mut Arena<Element>,
     fonts: &'a mut Fonts,
     scale: f64,
-    worked: bool,
+    /// Counts the elements that were worked out.
+    placed: u64,
+    /// The labels that may have another width now.
+    labels: Vec<usize>,
 }
 
 impl Pass<'_> {
+    /// Places everything inside of an element whose size is known.
+    fn place(&mut self, id: NodeId, size: Size<f32>) {
+        self.note_label(id);
+        self.compute_child_layout(
+            id,
+            LayoutInput {
+                known_dimensions: size.map(Some),
+                known_dimensions_are_definite: Size {
+                    width: true,
+                    height: true,
+                },
+                parent_size: size.map(Some),
+                available_space: size.map(AvailableSpace::Definite),
+                sizing_mode: SizingMode::ContentSize,
+                axis: RequestedAxis::Both,
+                run_mode: RunMode::PerformLayout,
+                vertical_margins_are_collapsible: Line::FALSE,
+            },
+        );
+    }
+
+    fn note_label(&mut self, id: NodeId) {
+        let index = id.into();
+        if self.elements.at(index).label.is_some() {
+            self.labels.push(index);
+        }
+    }
+
     fn style(&self, id: NodeId) -> LayoutStyle<'_> {
         LayoutStyle {
             style: &self.elements.at(id.into()).style,
@@ -93,7 +179,7 @@ impl Pass<'_> {
 
     /// Lays out an element without looking into the cache.
     fn compute(&mut self, id: NodeId, inputs: LayoutInput) -> LayoutOutput {
-        self.worked = true;
+        self.placed += 1;
         let Element { style, label, .. } = self.elements.at_mut(id.into());
         let Some(label) = label else {
             return compute_flexbox_layout(self, id, inputs);
@@ -159,6 +245,7 @@ impl LayoutPartialTree for Pass<'_> {
             width: layout.size.width,
             height: layout.size.height,
         };
+        self.note_label(id);
     }
 
     fn compute_child_layout(&mut self, id: NodeId, inputs: LayoutInput) -> LayoutOutput {

@@ -21,6 +21,10 @@ use crate::text::{Label, TextStyle};
 /// and 400 levels on a thread with 2 MiB of stack, so the tree refuses more than this.
 pub const MAX_DEPTH: usize = 128;
 
+/// So many changed elements are laid out one by one. More than this are so much work that one
+/// layout from the root costs little more.
+const MAX_UNPLACED: usize = 32;
+
 /// Why a change to the tree was refused. The tree is unchanged then.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TreeError {
@@ -151,6 +155,9 @@ pub struct Tree {
     pub(crate) changed: bool,
     /// How often an element was marked, because something about it changed.
     pub(crate) marked: u64,
+    /// The elements whose content needs a new layout, up to [`MAX_UNPLACED`]. Some of them can be
+    /// removed by now.
+    pub(crate) unplaced: Vec<ElementId>,
     pub(crate) bindings: Bindings,
     /// The view that used this tree last, and the state of its fonts. An application can swap
     /// the trees of two views, and then neither the layout nor `changed` belongs to the view
@@ -169,6 +176,7 @@ impl Tree {
             root,
             changed: true,
             marked: 0,
+            unplaced: vec![root],
             bindings: Bindings::new(runtime),
             shown_by: None,
         }
@@ -217,7 +225,7 @@ impl Tree {
         let element = Element::new(Some(parent), style);
         let id = self.elements.insert(element).ok_or(TreeError::Full)?;
         self.element_mut(parent)?.children.insert(index, id);
-        self.mark(parent, Affects::Layout);
+        self.mark(parent, Affects::Content);
         Ok(id)
     }
 
@@ -299,8 +307,8 @@ impl Tree {
         self.unlink(element, old_parent);
         self.element_mut(parent)?.children.insert(index, element);
         self.element_mut(element)?.parent = Some(parent);
-        self.mark(old_parent, Affects::Layout);
-        self.mark(parent, Affects::Layout);
+        self.mark(old_parent, Affects::Content);
+        self.mark(parent, Affects::Content);
         Ok(())
     }
 
@@ -308,7 +316,7 @@ impl Tree {
     pub fn remove(&mut self, element: ElementId) -> Result<(), TreeError> {
         let parent = self.parent(element)?.ok_or(TreeError::Root)?;
         self.unlink(element, parent);
-        self.mark(parent, Affects::Layout);
+        self.mark(parent, Affects::Content);
         self.discard(vec![element]);
         Ok(())
     }
@@ -328,7 +336,8 @@ impl Tree {
         Ok(&self.element(element)?.style)
     }
 
-    /// Replaces the style. Layout runs again only if it can be affected.
+    /// Replaces the style. Layout runs again only if it can be affected, and only as far out as
+    /// sizes can follow from it. So a part with a fixed size keeps its changes to itself.
     pub fn set_style(&mut self, element: ElementId, style: BoxStyle) -> Result<(), TreeError> {
         style.check()?;
         let current = &mut self.element_mut(element)?.style;
@@ -383,7 +392,27 @@ impl Tree {
                 label.forget();
             }
         }
+        self.place_all();
+    }
+
+    /// Lays out from the root the next time. What did not change is still known.
+    pub(crate) fn place_all(&mut self) {
+        self.place(self.root);
         self.changed = true;
+    }
+
+    /// Lays out the content of an element the next time.
+    fn place(&mut self, id: ElementId) {
+        // Nothing follows the root, because everything is inside of it.
+        if self.unplaced.contains(&id) || self.unplaced.contains(&self.root) {
+            return;
+        }
+        if id == self.root || self.unplaced.len() == MAX_UNPLACED {
+            self.unplaced.clear();
+            self.unplaced.push(self.root);
+        } else {
+            self.unplaced.push(id);
+        }
     }
 
     fn label(&self, id: ElementId) -> Result<&Label, TreeError> {
@@ -413,8 +442,17 @@ impl Tree {
         {
             label.forget();
         }
-        // A new layout of an element also needs one of everything around it.
-        let mut next = (affects >= Affects::Layout).then_some(id);
+        if affects == Affects::Paint {
+            return;
+        }
+        let parent = self.elements.get(id).and_then(|element| element.parent);
+        let from = match affects {
+            Affects::Size => parent.unwrap_or(id),
+            _ => id,
+        };
+        self.place(from);
+        // What is known about an element depends on everything inside of it.
+        let mut next = Some(id);
         while let Some(element) = next.and_then(|id| self.elements.get_mut(id)) {
             // Layout fills caches from the root down. If this one is empty, so are those above.
             if let ClearState::AlreadyEmpty = element.cache.clear() {
@@ -442,7 +480,7 @@ impl Tree {
         let known: HashSet<_> = rows.iter().chain(&gone).copied().collect();
         rows.extend(children.iter().filter(|child| !known.contains(child)));
         self.element_mut(list)?.children = rows;
-        self.mark(list, Affects::Layout);
+        self.mark(list, Affects::Content);
         self.discard(gone);
         Ok(())
     }
@@ -489,12 +527,12 @@ impl Tree {
     }
 
     /// The element itself, its parent, and so on up to the root.
-    fn ancestors(&self, id: ElementId) -> impl Iterator<Item = ElementId> {
+    pub(crate) fn ancestors(&self, id: ElementId) -> impl Iterator<Item = ElementId> {
         std::iter::successors(Some(id), |id| self.elements.get(*id)?.parent)
     }
 
     /// The number of elements around this one.
-    fn depth(&self, id: ElementId) -> usize {
+    pub(crate) fn depth(&self, id: ElementId) -> usize {
         self.ancestors(id).count() - 1
     }
 
