@@ -126,7 +126,8 @@ pub(crate) struct Update<'a> {
 }
 
 impl Queue {
-    /// Starts an update, or returns `None` if one is going on.
+    /// Starts an update, or something that no update may interrupt. Returns `None` if one of
+    /// them is going on.
     pub(crate) fn start(&self) -> Option<Update<'_>> {
         if self.is_updating.replace(true) {
             return None;

@@ -776,6 +776,35 @@ fn a_list_removes_rows_before_their_bindings_run() {
 }
 
 #[test]
+fn a_row_can_change_its_own_list_and_ask_for_an_update() {
+    let state = Runtime::new();
+    let mut view = view(&state);
+    let tree = view.tree_mut();
+    let items = state.signal(vec![1]);
+    let list = tree.add(tree.root(), BoxStyle::default()).unwrap();
+    let build = {
+        let items = items.clone();
+        move |tree: &mut Tree, _, item: &Derived<i32>| {
+            if item.get() % 2 == 1 {
+                items.update(|items| items.push(item.get() + 1));
+                tree.update();
+            }
+            Ok(())
+        }
+    };
+    // While the list is made, and while it is updated.
+    tree.bind_list(list, items.map(Vec::clone), |n| *n, build)
+        .unwrap();
+    for (more, rows) in [(None, 2), (Some(5), 4), (Some(8), 5)] {
+        items.update(|items| items.extend(more));
+        tree.update();
+        assert_eq!(items.with(Vec::len), rows);
+        assert_eq!(tree.children(list).unwrap().len(), rows);
+    }
+    assert!(tree.take_errors().is_empty());
+}
+
+#[test]
 fn a_row_can_ask_for_an_update_or_remove_its_list() {
     let state = Runtime::new();
     let mut view = view(&state);

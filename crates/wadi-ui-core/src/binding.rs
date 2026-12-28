@@ -273,6 +273,10 @@ impl Tree {
             bound_at: binding.bound_at(),
             cause: None,
         };
+        // A row can ask for an update while it is built. That must not run a list that is only
+        // half there.
+        let queue = Rc::clone(&self.bindings.queue);
+        let _no_update = queue.start();
         match self.run(&*binding, &run) {
             Ok(()) => {}
             Err(Failure::Refused(error)) => {
