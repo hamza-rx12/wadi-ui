@@ -1,0 +1,20 @@
+[package]
+name = "wadi-ui"
+description = "A general-purpose UI library for Linux and Wayland"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+wadi-ui-core.workspace = true
+wadi-ui-render.workspace = true
+
+[dev-dependencies]
+png.workspace = true
+
+[[bench]]
+name = "boxes"
+harness = false
+
+[lints]
+workspace = true

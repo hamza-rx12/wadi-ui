@@ -1,0 +1,128 @@
+//! A backend without a display.
+
+use std::time::Duration;
+
+use wadi_ui_core::{Tree, View, Viewport};
+use wadi_ui_render::{PaintError, Painter};
+
+/// Draws an interface into memory. Meant for tests, also those of applications.
+///
+/// Its clock stands still until [`Headless::advance`] moves it.
+#[derive(Debug)]
+pub struct Headless {
+    view: View,
+    painter: Painter,
+    now: Duration,
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+/// Work done so far. It does not vary between runs, so tests can rely on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Counters {
+    /// How often layout had something to do.
+    pub layouts: u64,
+    /// How many frames were drawn.
+    pub frames: u64,
+    /// How many pixels were written.
+    pub painted_pixels: u64,
+}
+
+/// What a [`Headless`] drew last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Picture<'a> {
+    /// Width in physical pixels.
+    pub width: u32,
+    /// Height in physical pixels.
+    pub height: u32,
+    /// Rows from top to bottom. Each pixel is red, green, blue and alpha, with alpha
+    /// multiplied into the others.
+    pub pixels: &'a [u8],
+}
+
+impl Picture<'_> {
+    /// One pixel, or `None` outside of the picture.
+    pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let at = (y as usize * self.width as usize + x as usize) * 4;
+        self.pixels.get(at..at + 4)?.try_into().ok()
+    }
+}
+
+impl Headless {
+    /// An interface with nothing but the root, at time zero.
+    pub fn new(viewport: Viewport) -> Self {
+        Self {
+            view: View::new(viewport),
+            painter: Painter::new(),
+            now: Duration::ZERO,
+            width: 0,
+            height: 0,
+            pixels: Vec::new(),
+        }
+    }
+
+    /// The elements.
+    pub fn tree(&self) -> &Tree {
+        self.view.tree()
+    }
+
+    /// The elements, to change them.
+    pub fn tree_mut(&mut self) -> &mut Tree {
+        self.view.tree_mut()
+    }
+
+    /// The current size and scale.
+    pub fn viewport(&self) -> Viewport {
+        self.view.viewport()
+    }
+
+    /// Changes the size or the scale.
+    pub fn set_viewport(&mut self, viewport: Viewport) {
+        self.view.set_viewport(viewport);
+    }
+
+    /// The time on the clock of this interface.
+    pub fn now(&self) -> Duration {
+        self.now
+    }
+
+    /// Moves the clock forward.
+    pub fn advance(&mut self, by: Duration) {
+        self.now = self.now.saturating_add(by);
+    }
+
+    /// Draws if something visible changed. Returns whether it did.
+    pub fn draw(&mut self) -> Result<bool, PaintError> {
+        let Some(frame) = self.view.frame(self.now) else {
+            return Ok(false);
+        };
+        let bytes = frame.width as usize * frame.height as usize * 4;
+        self.pixels.resize(bytes, 0);
+        self.painter.paint(&frame, &mut self.pixels)?;
+        (self.width, self.height) = (frame.width, frame.height);
+        Ok(true)
+    }
+
+    /// The last picture. Empty before the first [`Headless::draw`].
+    pub fn picture(&self) -> Picture<'_> {
+        Picture {
+            width: self.width,
+            height: self.height,
+            pixels: &self.pixels,
+        }
+    }
+
+    /// Work done so far.
+    pub fn counters(&self) -> Counters {
+        let view = self.view.counters();
+        Counters {
+            layouts: view.layouts,
+            frames: view.frames,
+            painted_pixels: self.painter.painted_pixels(),
+        }
+    }
+}

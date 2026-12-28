@@ -33,7 +33,7 @@
 
 ```
 wadi-ui repository
-  wadi-ui           what applications use: App, windows, elements
+  wadi-ui           what applications use: App, windows, elements, the headless backend
   wadi-ui-core      tree, layout, text, input, focus, animation, damage. No window system
   wadi-ui-render    CPU painter; GPU painter behind the `gpu` feature
   wadi-ui-wayland   the Wayland backend

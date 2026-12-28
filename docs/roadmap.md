@@ -1,0 +1,87 @@
+# Roadmap
+
+What exists, what was decided on the way, and what is missing. The milestones themselves are
+kept outside of this repository.
+
+| Milestone | Outcome | State |
+| --- | --- | --- |
+| U01 | Workspace, element tree, layout and a picture without a display | Ready for review |
+| U02 | Text in every script | Next |
+| U03 | State that updates only what uses it | |
+| U04 | Draw only what changed | |
+| U05 | A real window, and the extension point for panels | |
+
+U06 to U15 follow: input, popups, images, animation, lists, text fields, the GPU, desktop
+windows, accessibility and the first release.
+
+## What works now
+
+- Boxes with a size, padding, gap, background, border and round corners, placed by flexbox.
+- Adding, moving and removing at any time. An old handle never points to a newer element.
+- A role and a name on every element. They are stored and nothing reads them yet.
+- Pictures in memory at any size and scale, with a clock that only the test moves.
+- Counters for layouts, frames and painted pixels. Tests count allocations themselves.
+
+Try it with `cargo run --example notes -- notes.png 1.6`.
+
+## Decisions in U01
+
+**One tree instead of two.** `taffy` has a ready-made tree, but every element would then
+exist twice and could leak in one of them. The core implements the traits of `taffy` for its
+own tree. Dropping an element releases its layout too. The ready-made tree also needed 912
+bytes for each box, on top of our own data. Now an element needs 594 bytes in total, measured
+with 2000 boxes.
+
+**Layout runs in physical pixels.** Border widths become whole before layout. Edges become
+whole after it, and widths follow from the edges. All of it is in `pixels.rs`. The
+experiment `cargo run --example rounding` shows why, with 30 touching boxes at scale 1.25:
+
+| What is rounded | Blurred pixels | Background shining through | Box widths |
+| --- | --- | --- | --- |
+| Nothing | 22 | 0 | 15 to 16 |
+| Position and width | 0 | 7 | 16 |
+| Both edges | 0 | 0 | 16 to 17 |
+
+The price is in the last column: equal boxes can differ by one pixel.
+
+**A child that touches the edge of its parent uses the pixel of that edge.** `taffy` adds up
+32-bit numbers, so a child can miss the edge by a hair and round the other way. Of 40,000
+random layouts 796 had a gap or an overlap without this rule, and none with it.
+
+**A frame is compared with the last one.** If the commands are the same, there is no frame.
+This also covers changes outside of the window or in invisible elements.
+
+**Elements can be 128 levels deep.** `taffy` calls itself for every level. A debug build on a
+2 MiB stack ended the process between 200 and 400 levels. Adding more is an error instead.
+
+**Three dependencies.** All are maintained and under permissive licences, like everything
+they bring along. The library uses 27 crates of others, 7 of them only while building. The
+stripped notes example has 1.4 MiB.
+
+| Crate | Licence | For | Instead of |
+| --- | --- | --- | --- |
+| `taffy` 0.17 | MIT | Flexbox. The only dependency of the core | Writing our own, which would not pay off |
+| `vello_cpu` 0.5 | Apache-2.0 or MIT | Drawing, without its text and PNG features | `tiny-skia`, 4 to 7 times slower with pictures in the research |
+| `png` 0.18 | MIT or Apache-2.0 | Tests and examples only | |
+
+## Known gaps
+
+- Every frame is drawn completely. U04 changes that.
+- There is no `App` yet. A `Headless` owns one tree and one painter, and nothing is shared.
+- Frames do not say what changed or when to wake up. Nothing needs it before U04 and U09.
+- No minimum and maximum size, percentages, wrapping, shrink factor, or corners that differ.
+  They come with their first user.
+- A box that is 1 logical pixel wide is 1 or 2 pixels wide at scale 1.6, depending on where it
+  is. Borders are always the same width. A separator element should follow the border rule.
+- A handle used with a different tree than its own is not noticed.
+- Memory for elements is kept at its largest size until the view is dropped.
+- CI is written but has never run, because the repository has no remote.
+
+## For U02
+
+- Fonts are the first resource that windows share, so `App` starts there.
+- Layout already runs in physical pixels. A label can be measured at the size it is drawn.
+- `vello_cpu` is built without its `text` feature. Turning it on adds `glifo`.
+- `Command` gets a second variant. The painter then stops compiling until it draws it.
+- Pixels were the same with AVX2, SSE2 and no SIMD, so pictures are compared exactly. Check
+  whether that also holds for glyphs.
