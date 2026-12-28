@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use allocations::{allocations, live_bytes};
 use wadi_ui_core::{
-    BoxStyle, Color, Direction, ElementId, Fonts, Insets, Length, TextStyle, View, Viewport,
+    BoxStyle, Color, Direction, ElementId, Fonts, Insets, Length, Runtime, TextStyle, View,
+    Viewport,
 };
 use wadi_ui_render::Painter;
 
@@ -85,7 +86,7 @@ fn measure(count: usize) {
     let start = Instant::now();
     let mut fonts = Fonts::with_system();
     once("open the fonts", start);
-    let mut view = View::new(viewport);
+    let mut view = View::new(viewport, &Runtime::new());
     let root = view.tree().root();
     let start = Instant::now();
     assert!(view.frame(Duration::ZERO, &mut fonts).is_some());
@@ -113,7 +114,7 @@ fn measure(count: usize) {
     drop(view);
 
     let before = live_bytes();
-    let mut view = View::new(viewport);
+    let mut view = View::new(viewport, &Runtime::new());
     let start = Instant::now();
     let labels = build(&mut view, count);
     assert!(view.frame(Duration::ZERO, &mut fonts).is_some());

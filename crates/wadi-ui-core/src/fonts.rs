@@ -190,12 +190,13 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::Runtime;
     use crate::{BoxStyle, Color, View, Viewport};
 
     #[test]
     fn a_window_without_text_does_not_load_the_fonts_of_the_system() {
         let mut fonts = Fonts::with_system();
-        let mut view = View::new(Viewport::new(100, 40, 1.0).unwrap());
+        let mut view = View::new(Viewport::new(100, 40, 1.0).unwrap(), &Runtime::new());
         let tree = view.tree_mut();
         let style = BoxStyle {
             background: Color::rgb(1, 2, 3),

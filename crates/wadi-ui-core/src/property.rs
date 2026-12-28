@@ -19,7 +19,7 @@ pub(crate) enum Affects {
 
 /// One property of an element, and the type of its value.
 ///
-/// For [`Tree::set`]. Those in [`TextStyle`] and [`Property::Text`] belong
+/// For [`Tree::bind`] and [`Tree::set`]. Those in [`TextStyle`] and [`Property::Text`] belong
 /// to labels only.
 pub struct Property<T: 'static>(&'static Definition<T>);
 
@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn one_property_changes_and_the_others_stay() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::new(&crate::Runtime::new());
         let label = tree
             .add_label(tree.root(), "old", TextStyle::default())
             .unwrap();

@@ -10,7 +10,7 @@ use std::time::Duration;
 use random::Random;
 use wadi_ui_core::{
     BoxStyle, Color, Command, Direction, ElementId, Fonts, Insets, Justify, Length, PixelRect,
-    Tree, View, Viewport,
+    Runtime, Tree, View, Viewport,
 };
 
 const COLOR: Color = Color::rgb(255, 0, 0);
@@ -91,7 +91,7 @@ fn neighbours_meet_without_gaps_or_overlaps() {
         let (width, height) = (150 + random.below(90), 150 + random.below(90));
         let scale = random.pick(&[1.0, 1.25, 1.5, 1.6, 1.75, 2.0]);
         let viewport = Viewport::new(width as u32, height as u32, scale).unwrap();
-        let mut view = View::new(viewport);
+        let mut view = View::new(viewport, &Runtime::new());
         let tree = view.tree_mut();
         split(tree, tree.root(), &mut random, 2);
         let frame = view
@@ -113,7 +113,7 @@ fn shared_edges(seed: u64, justify: Justify) -> Vec<(i32, i32)> {
     let direction = random.pick(&[Direction::Row, Direction::Column]);
     let scale = random.pick(&[1.0, 1.25, 1.5, 1.6, 1.75, 2.0]);
     let side = 300 + random.below(200) as u32;
-    let mut view = View::new(Viewport::new(side, side, scale).unwrap());
+    let mut view = View::new(Viewport::new(side, side, scale).unwrap(), &Runtime::new());
     let tree = view.tree_mut();
     let row = BoxStyle {
         direction,

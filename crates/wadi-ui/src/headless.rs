@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use wadi_ui_core::{Tree, View, Viewport};
+use wadi_ui_core::{Runtime, Tree, View, Viewport};
 use wadi_ui_render::PaintError;
 
 use crate::App;
@@ -65,7 +65,7 @@ impl Headless {
     pub fn new(app: &App, viewport: Viewport) -> Self {
         Self {
             app: app.clone(),
-            view: View::new(viewport),
+            view: View::new(viewport, &Runtime::new()),
             painted_pixels: 0,
             now: Duration::ZERO,
             width: 0,

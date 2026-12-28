@@ -8,6 +8,7 @@ use crate::command::{BoxShape, Command, PixelRect, TextShape};
 use crate::fonts::Fonts;
 use crate::layout;
 use crate::pixels::{self, Span, Viewport};
+use crate::state::Runtime;
 use crate::tree::{Element, Tree};
 
 /// Work done since the view was created. It does not vary between runs, so tests can rely on it.
@@ -20,6 +21,8 @@ pub struct Counters {
     /// How often a text was turned into glyphs. A label that ends with an ellipsis needs it
     /// twice, and once more for the width of the ellipsis if its style is new.
     pub shaped: u64,
+    /// How often a binding ran, including the first time. It belongs to the tree.
+    pub bindings: u64,
     /// How often an element was marked because something about it changed. It belongs to the
     /// tree.
     pub marked: u64,
@@ -53,10 +56,10 @@ pub struct View {
 }
 
 impl View {
-    /// A view with nothing but the root.
-    pub fn new(viewport: Viewport) -> Self {
+    /// A view with nothing but the root. Its elements can use the state of `runtime`.
+    pub fn new(viewport: Viewport, runtime: &Runtime) -> Self {
         Self {
-            tree: Tree::new(),
+            tree: Tree::new(runtime),
             identity: Arc::new(()),
             viewport,
             commands: Vec::new(),
@@ -93,6 +96,7 @@ impl View {
     /// Work done so far.
     pub fn counters(&self) -> Counters {
         Counters {
+            bindings: self.tree.bindings.runs,
             marked: self.tree.marked,
             ..self.counters
         }
@@ -100,8 +104,12 @@ impl View {
 
     /// Returns what to draw now, or `None` if the last frame still looks the same.
     ///
+    /// Bindings that wait run first. Call [`Tree::update`] before, if something is borrowed that
+    /// their closures could need.
+    ///
     /// `now` is the time since any fixed moment. The view never reads a clock itself.
     pub fn frame(&mut self, now: Duration, fonts: &mut Fonts) -> Option<Frame<'_>> {
+        self.tree.update();
         self.tree.show_in(&self.identity, fonts);
         if !std::mem::take(&mut self.tree.changed) {
             return None;
@@ -201,7 +209,10 @@ mod tests {
     const RED: Color = Color::rgb(255, 0, 0);
 
     fn view(width: u32, height: u32, scale: f64) -> View {
-        View::new(Viewport::new(width, height, scale).unwrap())
+        View::new(
+            Viewport::new(width, height, scale).unwrap(),
+            &Runtime::new(),
+        )
     }
 
     fn rects(view: &mut View) -> Vec<(i32, i32, i32, i32)> {

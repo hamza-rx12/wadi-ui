@@ -1,13 +1,16 @@
 //! The elements of a view and how they are connected.
 
 use std::fmt;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use taffy::ClearState;
 
 use crate::arena::{Arena, ElementId};
+use crate::binding::{Binding, Bindings};
 use crate::fonts::Fonts;
 use crate::property::{Affects, Property};
+use crate::state::Runtime;
 use crate::style::BoxStyle;
 use crate::text::{Label, TextStyle};
 
@@ -108,7 +111,14 @@ pub(crate) struct Element {
     /// Earlier results of layout. Empty if this element or one inside of it changed.
     pub(crate) cache: taffy::Cache,
     role: Role,
+    /// Most elements have none, so it takes 8 bytes there.
+    extras: Option<Box<Extras>>,
+}
+
+#[derive(Debug, Default)]
+struct Extras {
     name: Option<Box<str>>,
+    bindings: Vec<Rc<dyn Binding>>,
 }
 
 impl Element {
@@ -121,7 +131,7 @@ impl Element {
             place: Place::default(),
             cache: taffy::Cache::new(),
             role: Role::default(),
-            name: None,
+            extras: None,
         }
     }
 }
@@ -137,6 +147,7 @@ pub struct Tree {
     pub(crate) changed: bool,
     /// How often an element was marked, because something about it changed.
     pub(crate) marked: u64,
+    pub(crate) bindings: Bindings,
     /// The view that used this tree last, and the state of its fonts. An application can swap
     /// the trees of two views, and then neither the layout nor `changed` belongs to the view
     /// that shows it now.
@@ -144,7 +155,7 @@ pub struct Tree {
 }
 
 impl Tree {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(runtime: &Runtime) -> Self {
         let mut elements = Arena::new();
         let root = elements
             .insert(Element::new(None, BoxStyle::default()))
@@ -154,6 +165,7 @@ impl Tree {
             root,
             changed: true,
             marked: 0,
+            bindings: Bindings::new(runtime),
             shown_by: None,
         }
     }
@@ -293,12 +305,7 @@ impl Tree {
         let parent = self.parent(element)?.ok_or(TreeError::Root)?;
         self.unlink(element, parent);
         self.mark(parent, Affects::Layout);
-        let mut doomed = vec![element];
-        while let Some(id) = doomed.pop() {
-            if let Some(gone) = self.elements.remove(id) {
-                doomed.extend(gone.children);
-            }
-        }
+        self.discard(vec![element]);
         Ok(())
     }
 
@@ -341,12 +348,16 @@ impl Tree {
 
     /// The name that a screen reader would say.
     pub fn name(&self, element: ElementId) -> Result<Option<&str>, TreeError> {
-        Ok(self.element(element)?.name.as_deref())
+        let extras = self.element(element)?.extras.as_deref();
+        Ok(extras.and_then(|extras| extras.name.as_deref()))
     }
 
     /// Sets the name that a screen reader would say.
     pub fn set_name(&mut self, element: ElementId, name: Option<&str>) -> Result<(), TreeError> {
-        self.element_mut(element)?.name = name.map(Into::into);
+        let extras = &mut self.element_mut(element)?.extras;
+        if name.is_some() || extras.is_some() {
+            extras.get_or_insert_default().name = name.map(Into::into);
+        }
         Ok(())
     }
 
@@ -409,6 +420,41 @@ impl Tree {
         }
     }
 
+    /// Drops elements that nothing holds any more, and everything inside of them.
+    fn discard(&mut self, mut doomed: Vec<ElementId>) {
+        while let Some(id) = doomed.pop() {
+            if let Some(gone) = self.elements.remove(id) {
+                doomed.extend_from_slice(&gone.children);
+            }
+        }
+    }
+
+    /// The bindings of an element, or none if it was removed.
+    pub(crate) fn bindings_of(&self, id: ElementId) -> &[Rc<dyn Binding>] {
+        let extras = self.elements.get(id).and_then(|e| e.extras.as_deref());
+        extras.map_or(&[], |extras| &extras.bindings)
+    }
+
+    /// Gives a binding to an element. Returns the one whose place it took.
+    pub(crate) fn keep_binding(
+        &mut self,
+        id: ElementId,
+        new: Rc<dyn Binding>,
+    ) -> Result<Option<Rc<dyn Binding>>, TreeError> {
+        let extras = &mut self.element_mut(id)?.extras;
+        let bindings = &mut extras.get_or_insert_default().bindings;
+        let mut same = bindings
+            .iter_mut()
+            .filter(|b| b.property() == new.property());
+        if let Some(old) = same.next() {
+            return Ok(Some(std::mem::replace(old, new)));
+        }
+        // Most elements have one binding or none.
+        bindings.reserve_exact(1);
+        bindings.push(new);
+        Ok(None)
+    }
+
     fn unlink(&mut self, element: ElementId, parent: ElementId) {
         if let Some(parent) = self.elements.get_mut(parent) {
             parent.children.retain(|child| *child != element);
@@ -442,7 +488,7 @@ mod tests {
 
     #[test]
     fn moving_keeps_handles_and_order() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::new(&Runtime::new());
         let root = tree.root();
         let [a, b, c] = [(); 3].map(|()| add(&mut tree, root));
         let inner = add(&mut tree, a);
@@ -456,7 +502,7 @@ mod tests {
 
     #[test]
     fn removing_takes_everything_inside() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::new(&Runtime::new());
         let root = tree.root();
         let outer = add(&mut tree, root);
         let inner = add(&mut tree, outer);
@@ -470,7 +516,7 @@ mod tests {
 
     #[test]
     fn impossible_changes_are_refused() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::new(&Runtime::new());
         let root = tree.root();
         let outer = add(&mut tree, root);
         let inner = add(&mut tree, outer);
@@ -488,7 +534,7 @@ mod tests {
 
     #[test]
     fn the_depth_is_limited_for_new_and_moved_elements() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::new(&Runtime::new());
         let root = tree.root();
         let mut deepest = root;
         for _ in 1..MAX_DEPTH {
@@ -506,7 +552,7 @@ mod tests {
 
     #[test]
     fn labels_hold_text_and_nothing_else() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::new(&Runtime::new());
         let root = tree.root();
         let label = tree.add_label(root, "one", TextStyle::default()).unwrap();
         assert_eq!(tree.role(label), Ok(Role::Label));
@@ -530,7 +576,7 @@ mod tests {
 
     #[test]
     fn a_role_and_a_name_are_stored() {
-        let mut tree = Tree::new();
+        let mut tree = Tree::new(&Runtime::new());
         let root = tree.root();
         let element = add(&mut tree, root);
         assert_eq!(tree.role(element), Ok(Role::Generic));

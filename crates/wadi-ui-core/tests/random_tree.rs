@@ -17,7 +17,7 @@ use std::time::Duration;
 use random::Random;
 use wadi_ui_core::{
     Align, BoxStyle, Color, Command, Direction, ElementId, Fonts, Insets, Justify, Length,
-    MAX_DEPTH, TextAlign, TextStyle, TreeError, View, Viewport,
+    MAX_DEPTH, Runtime, TextAlign, TextStyle, TreeError, View, Viewport,
 };
 
 const SCALES: [f64; 4] = [1.0, 1.25, 1.6, 2.0];
@@ -76,7 +76,7 @@ impl Model {
         viewport: Viewport,
         fonts: &mut Fonts,
     ) -> Vec<Command> {
-        let mut view = View::new(viewport);
+        let mut view = View::new(viewport, &Runtime::new());
         let mut open = vec![(root, view.tree().root())];
         while let Some((old, new)) = open.pop() {
             let node = &self.0[&old];
@@ -274,7 +274,7 @@ fn random_changes_keep_the_tree_and_its_layout_right() {
 }
 
 fn change_and_use_old_handles(seed: u64) {
-    let mut view = View::new(Viewport::new(200, 150, 1.0).unwrap());
+    let mut view = View::new(Viewport::new(200, 150, 1.0).unwrap(), &Runtime::new());
     let gone = change_at_random(&mut view, &mut test_fonts(), seed, 600);
     assert!(gone.len() > 50, "seed {seed} removed only {}", gone.len());
     let tree = view.tree_mut();
@@ -288,7 +288,7 @@ fn change_and_use_old_handles(seed: u64) {
 
 #[test]
 fn removed_elements_give_all_their_memory_back() {
-    let mut view = View::new(Viewport::new(200, 150, 1.0).unwrap());
+    let mut view = View::new(Viewport::new(200, 150, 1.0).unwrap(), &Runtime::new());
     let mut fonts = test_fonts();
     let mut round = || {
         // Everything that the test itself allocates is dropped at the end of each round.
@@ -310,7 +310,7 @@ fn removed_elements_give_all_their_memory_back() {
 
 #[test]
 fn no_change_and_a_new_colour_allocate_nothing() {
-    let mut view = View::new(Viewport::new(200, 150, 1.6).unwrap());
+    let mut view = View::new(Viewport::new(200, 150, 1.6).unwrap(), &Runtime::new());
     let mut fonts = test_fonts();
     let tree = view.tree_mut();
     let style = BoxStyle {

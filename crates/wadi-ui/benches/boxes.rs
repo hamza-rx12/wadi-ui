@@ -16,7 +16,9 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use allocations::{allocations, live_bytes};
-use wadi_ui_core::{BoxStyle, Color, Direction, ElementId, Fonts, Insets, Length, View, Viewport};
+use wadi_ui_core::{
+    BoxStyle, Color, Direction, ElementId, Fonts, Insets, Length, Runtime, View, Viewport,
+};
 use wadi_ui_render::Painter;
 
 const RUNS: usize = 300;
@@ -86,12 +88,12 @@ fn measure(count: usize) {
 
     let start = Instant::now();
     while start.elapsed() < WARM_UP {
-        build(&mut View::new(viewport), count);
+        build(&mut View::new(viewport, &Runtime::new()), count);
     }
     let mut created = Vec::new();
     let mut first = Vec::new();
     for _ in 0..RUNS {
-        let mut view = View::new(viewport);
+        let mut view = View::new(viewport, &Runtime::new());
         let start = Instant::now();
         build(&mut view, count);
         created.push(start.elapsed());
@@ -103,7 +105,7 @@ fn measure(count: usize) {
     show("first layout and commands", first);
 
     let before = live_bytes();
-    let mut view = View::new(viewport);
+    let mut view = View::new(viewport, &Runtime::new());
     let boxes = build(&mut view, count);
     view.frame(Duration::ZERO, &mut fonts);
     // The returned list of handles belongs to the application.

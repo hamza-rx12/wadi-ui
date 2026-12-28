@@ -12,8 +12,8 @@ use std::time::Duration;
 use random::Random;
 use wadi_ui_core::{
     Align, BoxStyle, Color, Command, Counters, Direction, ElementId, FontError, FontFamily, Fonts,
-    Glyph, Insets, Justify, Length, MAX_DEPTH, MAX_FONT_SIZE, TextAlign, TextShape, TextStyle,
-    View, Viewport,
+    Glyph, Insets, Justify, Length, MAX_DEPTH, MAX_FONT_SIZE, Runtime, TextAlign, TextShape,
+    TextStyle, View, Viewport,
 };
 
 /// Text in each script, and mixed.
@@ -36,7 +36,10 @@ fn test_fonts() -> Fonts {
 }
 
 fn view(width: u32, height: u32, scale: f64) -> View {
-    View::new(Viewport::new(width, height, scale).unwrap())
+    View::new(
+        Viewport::new(width, height, scale).unwrap(),
+        &Runtime::new(),
+    )
 }
 
 /// The texts of the next frame.
