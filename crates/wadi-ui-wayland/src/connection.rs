@@ -219,7 +219,7 @@ impl Wayland {
         let Some(above) = self.state.surfaces.get_mut(&parent) else {
             return Err(WaylandError::Role("the window is closed".to_owned()));
         };
-        let positioner = place.describe(shell, above.viewport().logical_size());
+        let positioner = place.describe(shell, above.shown_size());
         let positioner = positioner.ok_or_else(missing)?;
         let wl = self.state.seats.compositor.create_surface(&handle);
         let known = above.xdg_surface();
@@ -258,8 +258,8 @@ impl Wayland {
 
     /// Moves a popup, or gives it another size. It cannot draw until the compositor agreed.
     pub fn place_popup(&mut self, id: SurfaceId, parent: SurfaceId, place: &PopupPlace) {
-        let above = self.state.surfaces.get_mut(&parent);
-        let window = above.map(|above| above.viewport().logical_size());
+        let above = self.state.surfaces.get(&parent);
+        let window = above.map(Surface::shown_size);
         let popup = self.state.surfaces.get_mut(&id);
         let (Some(shell), Some(window), Some(popup)) = (&self.shell, window, popup) else {
             return;

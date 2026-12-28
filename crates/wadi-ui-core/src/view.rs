@@ -81,7 +81,9 @@ pub struct View {
     pub(crate) tree: Tree,
     /// Tells this view from others. See [`Tree::shown_by`].
     pub(crate) identity: Arc<()>,
-    pub(crate) viewport: Viewport,
+    viewport: Viewport,
+    /// The size and scale for which the elements were placed. The next frame can have others.
+    pub(crate) placed_for: Viewport,
     /// Whether the shadow of the root is in the picture, and the room that it has there.
     has_room: bool,
     pub(crate) margin: Margin,
@@ -104,6 +106,7 @@ impl View {
             tree: Tree::new(runtime),
             identity: Arc::new(()),
             viewport,
+            placed_for: viewport,
             has_room: false,
             margin: Margin::default(),
             commands: Vec::new(),
@@ -218,6 +221,7 @@ impl View {
         let shaped = fonts.shaped;
         let size = self.viewport.physical_size();
         let work = layout::run(&mut self.tree, fonts, size, self.viewport.scale());
+        self.placed_for = self.viewport;
         self.counters.layouts += u64::from(work.any);
         self.counters.placed += work.placed;
         self.counters.shaped += fonts.shaped - shaped;

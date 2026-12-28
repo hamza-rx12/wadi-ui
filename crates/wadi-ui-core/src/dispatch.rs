@@ -202,7 +202,7 @@ impl View {
     /// room for a shadow around it.
     pub fn bounds(&self, element: ElementId) -> Result<Bounds, TreeError> {
         self.tree.parent(element)?;
-        let scale = self.viewport.scale();
+        let scale = self.placed_for.scale();
         let logical = |length: f64| (length / scale) as f32;
         let places = self.tree.ancestors(element);
         let places = places.filter_map(|id| self.tree.elements.get(id));
@@ -224,10 +224,10 @@ impl View {
     /// Returns whether it is another one.
     pub(crate) fn hover(&mut self) -> bool {
         let hit = self.dispatch.position.and_then(|(x, y)| {
-            let scale = self.viewport.scale();
+            let scale = self.placed_for.scale();
             let (left, top) = self.margin.start(scale);
             let point = (x * scale - f64::from(left), y * scale - f64::from(top));
-            hit::test(&self.tree, self.viewport, point)
+            hit::test(&self.tree, self.placed_for, point)
         });
         let mut path = match hit {
             Some(id) => self.tree.ancestors(id).collect(),
@@ -764,5 +764,25 @@ mod tests {
         let answer = view.next_call(true).unwrap().run();
         view.answer(answer);
         assert_eq!(who(&log, |e| matches!(e, Event::Scroll(..))), [2, 1, 0]);
+    }
+
+    /// Such as a popup that asks for a size at its new scale, and waits for the answer.
+    #[test]
+    fn elements_are_where_the_last_frame_showed_them() {
+        let (view, elements, _) = nested();
+        let mut view = view.borrow_mut();
+        let before = view.bounds(elements[2]).unwrap();
+        let point = Input::PointerMove { x: 90.0, y: 90.0 };
+        for (width, scale) in [(50, 1.0), (100, 2.0), (300, 1.6)] {
+            view.set_viewport(Viewport::new(width, width, scale).unwrap());
+            assert_eq!(view.bounds(elements[2]), Ok(before));
+            view.input(point);
+            assert!(view.next_call(true).is_some(), "{width} {scale}");
+            view.input(Input::PointerLeave);
+            while view.next_call(true).is_some() {}
+        }
+        view.frame(Duration::ZERO, &mut Fonts::without_system());
+        assert_eq!(view.bounds(elements[2]).unwrap().width, 100.0);
+        assert_eq!(view.bounds(elements[2]).unwrap().height, 300.0);
     }
 }

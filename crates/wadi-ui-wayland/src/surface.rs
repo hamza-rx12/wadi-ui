@@ -173,6 +173,12 @@ impl Surface {
         !self.buffers.is_empty()
     }
 
+    /// The size in logical pixels that the compositor knows. The next picture can have another
+    /// one.
+    pub(crate) fn shown_size(&self) -> (u32, u32) {
+        self.outline.size
+    }
+
     /// Takes effect with the next commit, which it asks for.
     pub(crate) fn replace_blur(&mut self, new: Option<ExtBackgroundEffectSurfaceV1>) {
         if let Some(old) = std::mem::replace(&mut self.blur, new) {
