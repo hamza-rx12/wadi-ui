@@ -44,9 +44,11 @@ experiment `cargo run --example rounding` shows why, with 30 touching boxes at s
 
 The price is in the last column: equal boxes can differ by one pixel.
 
-**A child that touches the edge of its parent uses the pixel of that edge.** `taffy` adds up
-32-bit numbers, so a child can miss the edge by a hair and round the other way. Of 40,000
-random layouts 796 had a gap or an overlap without this rule, and none with it.
+**An element that touches its parent or the element before it uses the pixel of that edge.**
+`taffy` adds up 32-bit numbers, so an edge can be missed by a hair and round the other way.
+Without the rule for parents, 796 of 40,000 random layouts had a gap or an overlap. Without
+the rule for the element before, 58 of 2.8 million edges between centred or end-aligned boxes
+did. With both there was none in 400,000 layouts of each kind.
 
 **A frame is compared with the last one.** If the commands are the same, there is no frame.
 This also covers changes outside of the window or in invisible elements.

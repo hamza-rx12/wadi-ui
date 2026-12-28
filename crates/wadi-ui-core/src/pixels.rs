@@ -111,8 +111,8 @@ struct Edge {
     pixel: i32,
 }
 
-/// Layout adds up `f32` values, so an element that ends where its parent ends can miss that
-/// edge by a tiny amount. Edges closer than this, in physical pixels, are the same edge.
+/// Layout adds up `f32` values, so an element that touches its parent or the element before it
+/// can miss that edge by a tiny amount. Edges closer than this, in physical pixels, are the same.
 const SAME_EDGE: f64 = 1.0 / 64.0;
 
 impl Span {
@@ -140,21 +140,22 @@ impl Span {
         }
     }
 
-    /// The span of a child. `outer` is the parent with its border, `self` is without it.
-    pub(crate) fn child(self, outer: Self, offset: f32, length: f32) -> Self {
+    /// The span of a child. `outer` is the parent with its border, `self` is without it, and
+    /// `before` is the previous child.
+    pub(crate) fn child(self, outer: Self, before: Option<Self>, offset: f32, length: f32) -> Self {
         let edge = |offset: f32| {
             let exact = outer.start.exact + f64::from(offset);
             let shared = [self.start, self.end]
                 .into_iter()
-                .find(|parent| (parent.exact - exact).abs() < SAME_EDGE);
+                .chain(before.map(|before| before.end))
+                .find(|known| (known.exact - exact).abs() < SAME_EDGE);
             Edge {
                 exact,
-                pixel: shared.map_or_else(|| round(exact), |parent| parent.pixel),
+                pixel: shared.map_or_else(|| round(exact), |known| known.pixel),
             }
         };
         Self {
             start: edge(offset),
-            // The same `f32` sum with which layout places the next child.
             end: edge(offset + length),
         }
     }
@@ -222,7 +223,7 @@ mod tests {
                 pixel: 13,
             },
         };
-        let child = parent.child(parent, 5.0, 7.499_99);
+        let child = parent.child(parent, None, 5.0, 7.499_99);
         assert_eq!(child.pixels(), (5, 13));
         // Alone it would have ended one pixel earlier.
         assert_eq!(round(child.end.exact), 12);

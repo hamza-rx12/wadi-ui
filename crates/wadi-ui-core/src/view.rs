@@ -151,13 +151,13 @@ impl Collector<'_> {
             self.commands.push(Command::Box(shape));
         }
         let (inner_x, inner_y) = (x.inside(border), y.inside(border));
+        let (mut before_x, mut before_y) = (None, None);
         for child in &element.children {
             let place = self.elements.at(child.index()).place;
-            self.visit(
-                *child,
-                inner_x.child(x, place.x, place.width),
-                inner_y.child(y, place.y, place.height),
-            );
+            let child_x = inner_x.child(x, before_x, place.x, place.width);
+            let child_y = inner_y.child(y, before_y, place.y, place.height);
+            (before_x, before_y) = (Some(child_x), Some(child_y));
+            self.visit(*child, child_x, child_y);
         }
     }
 }
