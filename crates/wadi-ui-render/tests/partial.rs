@@ -343,7 +343,7 @@ fn damaged_fonts_draw_nothing_outside_of_the_bounds() {
             Painter::new()
                 .paint(&frame, &whole, PixelOrder::Rgba, &mut pixels)
                 .unwrap();
-            for (at, pixel) in pixels.chunks_exact(4).enumerate() {
+            for (at, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
                 let (x, y) = (at as u32 % frame.width, at as u32 / frame.width);
                 let (x, y) = (x as i32, y as i32);
                 let is_inside = frame.commands.iter().any(|command| {

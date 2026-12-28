@@ -69,7 +69,7 @@ fn expected(app: &App, viewport: Viewport, number: &Signal<u32>) -> Vec<u8> {
     page(ui.tree_mut(), number);
     ui.draw().unwrap();
     let mut pixels = ui.picture().pixels.to_vec();
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     pixels

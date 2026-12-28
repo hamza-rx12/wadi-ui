@@ -124,9 +124,9 @@ fn a_popup_shows_its_content_and_a_shadow_around_it() {
         ui.show_shadow(true);
         ui.draw().unwrap();
         let mut pixels = ui.picture().pixels.to_vec();
-        pixels
-            .chunks_exact_mut(4)
-            .for_each(|pixel| pixel.swap(0, 2));
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
         assert!(sheet.screen == pixels);
 
         // 20 pixels for the blur, moved by 4.

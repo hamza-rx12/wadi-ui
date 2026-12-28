@@ -152,8 +152,9 @@ impl Desk {
         let [_, _, _, height] = sheet.geometry.unwrap();
         let width = sheet.screen.len() / 4 / (height as usize + 40);
         let Color { r, g, b, .. } = Look::default().accent;
-        let column = sheet.screen.chunks_exact(4).skip(28).step_by(width);
-        let first = column.clone().position(|pixel| pixel == [b, g, r, 255])?;
+        let pixels = sheet.screen.as_chunks::<4>().0;
+        let column = pixels.iter().skip(28).step_by(width);
+        let first = column.clone().position(|pixel| *pixel == [b, g, r, 255])?;
         Some(first - 16)
     }
 

@@ -36,7 +36,7 @@ fn read(path: &Path) -> (u32, u32, Vec<u8>) {
 /// PNG files hold colours without alpha multiplied in, so that they look right when opened.
 fn png_pixels(picture: Picture<'_>) -> Vec<u8> {
     let mut pixels = picture.pixels.to_vec();
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         let alpha = u32::from(pixel[3]);
         for color in &mut pixel[..3] {
             let divided = (u32::from(*color) * 255 + alpha / 2).checked_div(alpha);

@@ -73,14 +73,20 @@ impl Screen {
 
     /// The first pixel of a colour.
     fn first(&self, color: [u8; 3]) -> Option<(usize, usize)> {
-        let at = self.pixels.chunks_exact(3).position(|p| p == color)?;
+        let at = self
+            .pixels
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .position(|p| *p == color)?;
         Some((at % self.width, at / self.width))
     }
 
     /// Where a picture is on the screen, with every pixel.
     fn find(&self, ui: &Headless) -> Option<(usize, usize)> {
         let picture = ui.picture();
-        let wanted: Vec<_> = picture.pixels.chunks_exact(4).map(|p| &p[..3]).collect();
+        let pixels = picture.pixels.as_chunks::<4>().0;
+        let wanted: Vec<_> = pixels.iter().map(|p| &p[..3]).collect();
         let wanted: Vec<_> = wanted
             .chunks_exact(picture.width as usize)
             .map(<[_]>::concat)
