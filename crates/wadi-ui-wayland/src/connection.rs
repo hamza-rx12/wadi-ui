@@ -343,7 +343,13 @@ impl Wayland {
     /// Closes a surface. The compositor removes it at once.
     pub fn close(&mut self, id: SurfaceId) {
         self.state.seats.forget(id);
-        self.state.surfaces.remove(&id);
+        let closed = self.state.surfaces.remove(&id);
+        let had_grab = closed.is_some_and(|closed| closed.has_grab);
+        if had_grab && !self.state.surfaces.values().any(|other| other.has_grab) {
+            // The press that opened these menus is used up. Some compositors would close another
+            // one that wants to use it again. Without the right, it still opens.
+            self.state.seats.last_press = None;
+        }
         // If this was the last one, nobody may use the connection again. A failure shows up
         // the next time that somebody does.
         let _ = self.read_first().map(|()| self.connection.flush());

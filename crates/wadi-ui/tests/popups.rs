@@ -778,18 +778,31 @@ fn a_press_on_another_window_does_not_help_a_menu() {
         assert!(menu.is_open() && !session.compositor.desk.surfaces[index].has_grab);
         menu.close();
     }
-    // A press in a menu is one on its window, also after the menu is closed.
+    // A press in a menu is one on its window.
     click(&mut session, 0, 60.0, 50.0);
     let menu = first.open_popup(PopupOptions::beside(button));
     menu.tree(content);
     session.settle();
     let index = session.compositor.desk.popups()[0];
     click(&mut session, index, 30.0, 25.0);
-    menu.close();
-    let next = first.open_popup(PopupOptions::beside(button));
+    let more = menu.open_popup(PopupOptions::beside(menu.tree(|tree| tree.root())));
     session.settle();
     let index = session.compositor.desk.popups()[0];
-    assert!(next.is_open() && session.compositor.desk.surfaces[index].has_grab);
+    assert!(more.is_open() && session.compositor.desk.surfaces[index].has_grab);
+    // But it is used up when they are closed. The next menu opens without it, and stays.
+    menu.close();
+    for press in [false, true] {
+        if press {
+            click(&mut session, 0, 60.0, 50.0);
+        }
+        let next = first.open_popup(PopupOptions::beside(button));
+        session.settle();
+        let index = session.compositor.desk.popups()[0];
+        let has_grab = session.compositor.desk.surfaces[index].has_grab;
+        assert_eq!((next.is_open(), has_grab), (true, press));
+        next.close();
+        session.settle();
+    }
 }
 
 /// The first one takes the keyboard while the others still wait for their turn.

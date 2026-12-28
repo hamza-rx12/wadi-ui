@@ -1081,6 +1081,10 @@ serve! {
             sheet.exists = false;
             if parent.is_some() {
                 desk.give_keyboard(parent);
+                // Some compositors let each press open menus only once.
+                if !desk.surfaces.iter().any(|sheet| sheet.exists && sheet.has_grab) {
+                    desk.pressed = None;
+                }
             }
         }
         _ => {}
