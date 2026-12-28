@@ -1,11 +1,12 @@
-//! The window of a notes app, as far as the library can draw it.
+//! A notes app, as far as the library can show it.
 //!
 //! ```sh
-//! cargo run --example notes -- notes.png 1.6
+//! cargo run --example notes                      # a window
+//! cargo run --example notes -- notes.png 1.6     # a picture of it
 //! ```
 //!
-//! It also adds a note, as a button will do later, and prints what that updates and how much of
-//! the picture it draws again.
+//! For the picture it also adds a note, as a button will do later, and prints what that updates
+//! and how much of the picture it draws again.
 
 use std::error::Error;
 use std::fs::File;
@@ -13,8 +14,10 @@ use std::io::BufWriter;
 
 use wadi_ui::{
     Align, App, BoxStyle, Color, Derived, Direction, ElementId, Headless, Insets, Length, Property,
-    Role, Signal, TextStyle, Tree, TreeError, Viewport,
+    Role, Signal, TextStyle, Tree, TreeError, Viewport, WindowOptions,
 };
+
+const SIZE: (u32, u32) = (560, 360);
 
 const WINDOW: Color = Color::rgb(250, 249, 246);
 const SIDE: Color = Color::rgb(238, 235, 228);
@@ -70,27 +73,49 @@ impl Notes {
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = std::env::args().skip(1);
-    let path = arguments.next().unwrap_or_else(|| "notes.png".into());
-    let scale = arguments.next().map_or(Ok(1.0), |scale| scale.parse())?;
-
     let app = App::new();
     let notes = Notes::new(&app);
-    let mut ui = Headless::new(&app, Viewport::new(560, 360, scale)?);
-    let tree = ui.tree_mut();
+    match arguments.next() {
+        Some(path) => {
+            let scale = arguments.next().map_or(Ok(1.0), |scale| scale.parse())?;
+            picture(&app, &notes, &path, scale)
+        }
+        None => {
+            let window = app.open(&WindowOptions {
+                title: "Notes".to_owned(),
+                app_id: "wadi-ui.notes".to_owned(),
+                size: SIZE,
+                min_size: Some((360, 240)),
+                ..WindowOptions::default()
+            })?;
+            window.tree(|tree| build(&app, tree, &notes))?;
+            Ok(app.run()?)
+        }
+    }
+}
+
+/// Everything in the window.
+fn build(app: &App, tree: &mut Tree, notes: &Notes) -> Result<(), TreeError> {
     let root = tree.root();
     let window = BoxStyle {
         background: WINDOW,
         ..BoxStyle::default()
     };
     tree.set_style(root, window)?;
-    sidebar(tree, root, &notes)?;
+    sidebar(tree, root, notes)?;
     let separator = BoxStyle {
         width: Length::Px(1.0),
         background: LINE,
         ..BoxStyle::default()
     };
     tree.add(root, separator)?;
-    page(&app, tree, root, &notes)?;
+    page(app, tree, root, notes)
+}
+
+/// Writes a picture without a window.
+fn picture(app: &App, notes: &Notes, path: &str, scale: f64) -> Result<(), Box<dyn Error>> {
+    let mut ui = Headless::new(app, Viewport::new(SIZE.0, SIZE.1, scale)?);
+    build(app, ui.tree_mut(), notes)?;
     ui.draw()?;
 
     // What the button will do as soon as there is a pointer.
@@ -105,7 +130,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 
     let picture = ui.picture();
-    let file = BufWriter::new(File::create(&path)?);
+    let file = BufWriter::new(File::create(path)?);
     let mut encoder = png::Encoder::new(file, picture.width, picture.height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
