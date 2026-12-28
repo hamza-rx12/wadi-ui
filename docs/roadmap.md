@@ -220,6 +220,9 @@ tables of Unicode.
 - `Signal::update` copies the value, to notice if nothing changed.
 - Derived values that depend on each other over thousands of steps can use up the stack. A debug
   build reaches about 2200 on a thread with 2 MiB, a release build 15,600.
+- Two windows whose bindings change each other's state go on forever, with one frame each time. The
+  limit of 100 runs only counts within one update of one window.
+- `Tree::set_style` also replaces the properties that are bound, until their bindings run again.
 - A panic in a derived value goes through the update, even if the binding that reads it would
   catch it.
 - CI is written but has never run, because the repository has no remote.
@@ -231,5 +234,7 @@ tables of Unicode.
 - `Counters::marked` counts these marks, and `Counters::bindings` what ran.
 - A binding only calls the ordinary setters, so partial drawing needs to know nothing about
   state.
+- Nothing shows the errors of bindings unless the application takes them. A window should hand them
+  on by itself in U05, so that a mistake cannot go unnoticed.
 - A backend must learn that a signal changed, or no frame follows. `Headless` does not need that,
   because the test calls `draw`. The queue of a tree is the place to ask in U05.

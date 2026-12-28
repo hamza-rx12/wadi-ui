@@ -192,6 +192,10 @@ impl Tree {
     ///
     /// A second binding for the same property takes the place of the first. If the element
     /// refuses the first value, there is no new binding.
+    ///
+    /// Other ways to change the property still work, and the last one wins. So a later
+    /// [`Tree::set_style`] also replaces what is bound, until the closure runs again. Use
+    /// [`Tree::set`] for the other properties of such an element.
     #[track_caller]
     pub fn bind<T: 'static>(
         &mut self,

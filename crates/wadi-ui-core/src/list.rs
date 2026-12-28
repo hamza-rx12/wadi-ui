@@ -39,6 +39,8 @@ impl Tree {
     /// cannot be built is left out until `items` runs again. Errors are handled as in
     /// [`Tree::bind`]. Children that do not come from here follow after the rows.
     ///
+    /// Something that is only sometimes there is a list with one item or none.
+    ///
     /// ```
     /// use wadi_ui_core::{Property, Runtime, TextStyle, Tree, TreeError, View, Viewport};
     ///

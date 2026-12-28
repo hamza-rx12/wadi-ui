@@ -96,7 +96,7 @@ The prototype talks to `wayland-client` directly and draws flat colours. It does
 
 ## Sharing resources without breaking the boundary
 
-An application creates one `App`. It owns the fonts, glyphs, image cache, GPU device, Wayland connection and event loop, and every window opened from it shares them. wadi-shell gets its sharing by being an app with many windows, not through a special mode.
+An application creates one `App`. It owns the state, fonts, glyphs, image cache, GPU device, Wayland connection and event loop, and every window opened from it shares them. wadi-shell gets its sharing by being an app with many windows, not through a special mode.
 
 There are no global variables, so tests can run several `App`s side by side.
 
