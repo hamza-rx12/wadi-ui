@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Fails when a crate crosses a boundary of docs/architecture.md:
 #
-# 1. The core depends on a window system or a painter.
+# 1. The core depends on a crate that is not on its list, on a window system or on a painter.
 # 2. Any crate depends on Lua, D-Bus or the shell.
 # 3. A type of another library shows in the public API of a crate.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# Everything the core may use directly. A new entry is a decision about the core.
+core_may_use='wadi-ui-core|taffy'
+# These must not come in through others either.
 window_systems='wayland-|smithay|calloop|xkbcommon|winit|x11|xcb|raw-window-handle'
 painters='vello|wgpu|glow|ash'
 application='mlua|luajit|lua-src|rlua|zbus|dbus|wadi-shell|wadi-layer-shell'
@@ -31,10 +34,20 @@ for crate in $crates; do
     list=$(dependencies "$crate")
     refuse "$crate" "$list" "$application" 'depends on something that belongs to applications'
     if [[ $crate == wadi-ui-core ]]; then
+        direct=$(cargo tree --locked --package "$crate" --edges normal,build --target all \
+            --all-features --depth 1 --prefix none --format '{p}' | cut -d ' ' -f 1 | sort -u)
+        if others=$(grep -vxE "$core_may_use" <<<"$direct"); then
+            echo "$crate depends on something that is not on its list:" $others
+            failed=1
+        fi
         refuse "$crate" "$list" "$window_systems" 'depends on a window system'
         refuse "$crate" "$list" "$painters" 'depends on a painter'
     fi
 done
+
+if ((failed)); then
+    exit 1
+fi
 
 # Only rustdoc knows every type in the public API. Its JSON output is not stable yet, which
 # is what RUSTC_BOOTSTRAP is for. Nothing that we ship is built this way.

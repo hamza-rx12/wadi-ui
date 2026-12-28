@@ -13,7 +13,8 @@ Read [docs/architecture.md](docs/architecture.md) for what belongs here,
 - No bar, launcher, workspace, compositor name, Lua or D-Bus service in the code, the API
   or the dependencies. Mechanism here, policy in the application.
 - `wadi-ui-core` knows no window system and no painter. It takes input, size, scale and
-  time, and returns what to draw. It never reads a clock.
+  time, and returns what to draw. It never reads a clock. `scripts/check-boundaries.sh` lists
+  the crates it may use.
 - Types of other libraries stay out of the public API.
 - No global state. Tests run several interfaces side by side.
 - Build only what the example app or the next milestone needs.
@@ -34,6 +35,8 @@ Read [docs/architecture.md](docs/architecture.md) for what belongs here,
   [docs/performance.md](docs/performance.md), measured before and after on one machine.
 - Random tests print their seed. `WADI_UI_SEEDS=40000 cargo test --release --test tiling`
   runs more layouts than usual.
+- `scripts/test-boundaries.sh` shows that the boundary check fails when it should. Run it
+  after changing that check.
 - After an intended change of pixels, run `WADI_UI_UPDATE=1 cargo test --test pictures`,
   look at every new picture, and commit them with the change.
 

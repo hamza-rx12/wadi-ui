@@ -21,4 +21,5 @@ jobs:
           RUSTDOCFLAGS: -D warnings
       - run: cargo build --release --locked
       - run: scripts/check-boundaries.sh
+      - run: scripts/test-boundaries.sh
       - run: cargo run --example notes --locked -- "$RUNNER_TEMP/notes.png" 1.6
