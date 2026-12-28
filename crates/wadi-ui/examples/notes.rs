@@ -7,7 +7,8 @@
 //!
 //! Everything works with the pointer and with the keyboard: Tab goes from one thing to the next,
 //! Enter and the space bar use it, and Delete removes the note that has the focus. Ctrl+N adds
-//! one from everywhere.
+//! one from everywhere. The menu of the page changes the text or removes the note, and a right
+//! click on a note does too. Whoever rests on the button for a new note sees its shortcut.
 //!
 //! For the picture it also presses the button for a new note, and prints what that updates and
 //! how much of the picture it draws again.
@@ -18,8 +19,8 @@ use std::io::BufWriter;
 
 use wadi_ui::{
     Align, App, BoxStyle, Button, Color, Cursor, Derived, Direction, ElementId, Event, FocusRing,
-    Headless, Input, Insets, Key, KeyCode, Length, Look, Modifiers, Property, Reply, Role,
-    Shortcut, Signal, TextStyle, Tree, TreeError, Viewport, WindowOptions,
+    Headless, Input, Insets, Key, KeyCode, Length, Look, Menu, Modifiers, PopupOptions, Property,
+    Reply, Role, Shortcut, Signal, TextStyle, Tree, TreeError, Viewport, Window, WindowOptions,
 };
 
 const SIZE: (u32, u32) = (560, 360);
@@ -92,6 +93,30 @@ impl Notes {
     fn remove(&self, id: usize) {
         self.all.update(|all| all.retain(|note| note.id != id));
     }
+
+    fn copy(&self, id: usize) {
+        let note = self
+            .all
+            .with(|all| all.iter().find(|note| note.id == id).cloned());
+        if let Some(note) = note {
+            self.open.set(self.add(&note.title, &note.content));
+        }
+    }
+
+    /// What somebody can do with a note.
+    fn menu(&self, id: usize) -> Menu {
+        let mut sizes = Menu::new();
+        for (name, size) in [("Small", 12.0), ("Normal", 14.0), ("Large", 20.0)] {
+            let signal = self.size.clone();
+            sizes = sizes.item(name, move || signal.set(size));
+        }
+        let (copy, remove) = (self.clone(), self.clone());
+        Menu::new()
+            .item("Make a copy", move || copy.copy(id))
+            .submenu("Text size", sizes)
+            .separator()
+            .item("Remove", move || remove.remove(id))
+    }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -111,20 +136,21 @@ fn main() -> Result<(), Box<dyn Error>> {
                 min_size: Some((360, 240)),
                 ..WindowOptions::default()
             })?;
-            window.tree(|tree| build(&app, tree, &notes))?;
+            window.tree(|tree| build(&app, tree, &notes, Some(&window)))?;
             Ok(app.run()?)
         }
     }
 }
 
-/// Everything in the window.
-fn build(app: &App, tree: &mut Tree, notes: &Notes) -> Result<(), TreeError> {
+/// Everything in the window. Without one, there are no menus.
+fn build(
+    app: &App,
+    tree: &mut Tree,
+    notes: &Notes,
+    window: Option<&Window>,
+) -> Result<(), TreeError> {
     let root = tree.root();
-    let window = BoxStyle {
-        background: WINDOW,
-        ..BoxStyle::default()
-    };
-    tree.set_style(root, window)?;
+    tree.set(root, Property::Background, WINDOW)?;
     tree.set_focus_ring(Some(FocusRing {
         color: ACCENT,
         ..FocusRing::default()
@@ -132,20 +158,20 @@ fn build(app: &App, tree: &mut Tree, notes: &Notes) -> Result<(), TreeError> {
     let add = notes.clone();
     let new_note = Shortcut::new(Modifiers::CTRL, 'n');
     tree.on_shortcut(new_note, move || add.add_and_open());
-    sidebar(tree, root, notes)?;
+    sidebar(tree, root, notes, window)?;
     let separator = BoxStyle {
         width: Length::Px(1.0),
         background: LINE,
         ..BoxStyle::default()
     };
     tree.add(root, separator)?;
-    page(app, tree, root, notes)
+    page(app, tree, root, notes, window)
 }
 
 /// Writes a picture without a window.
 fn picture(app: &App, notes: &Notes, path: &str, scale: f64) -> Result<(), Box<dyn Error>> {
     let mut ui = Headless::new(app, Viewport::new(SIZE.0, SIZE.1, scale)?);
-    build(app, ui.tree_mut(), notes)?;
+    build(app, ui.tree_mut(), notes, None)?;
     ui.draw()?;
 
     // The first one is the button for a new note.
@@ -182,7 +208,12 @@ fn picture(app: &App, notes: &Notes, path: &str, scale: f64) -> Result<(), Box<d
     Ok(())
 }
 
-fn sidebar(tree: &mut Tree, parent: ElementId, notes: &Notes) -> Result<(), TreeError> {
+fn sidebar(
+    tree: &mut Tree,
+    parent: ElementId,
+    notes: &Notes,
+    window: Option<&Window>,
+) -> Result<(), TreeError> {
     let side = BoxStyle {
         width: Length::Px(180.0),
         shrink: 0.0,
@@ -196,6 +227,9 @@ fn sidebar(tree: &mut Tree, parent: ElementId, notes: &Notes) -> Result<(), Tree
     let new_note = look().button(tree, side, "New note")?;
     let add = notes.clone();
     tree.on_click(new_note, move || add.add_and_open())?;
+    if let Some(window) = window {
+        look().tooltip(tree, window, new_note, "Ctrl+N")?;
+    }
 
     // It takes the rest of the window and hides the notes that do not fit.
     let list = BoxStyle {
@@ -208,12 +242,12 @@ fn sidebar(tree: &mut Tree, parent: ElementId, notes: &Notes) -> Result<(), Tree
     let list = tree.add(side, list)?;
     tree.set_role(list, Role::List)?;
     let all = notes.all.map(Vec::clone);
-    let notes = notes.clone();
+    let (notes, window) = (notes.clone(), window.cloned());
     tree.bind_list(
         list,
         all,
         |note| note.id,
-        move |tree, row, note| entry(tree, row, note, &notes),
+        move |tree, row, note| entry(tree, row, note, &notes, window.as_ref()),
     )
 }
 
@@ -222,6 +256,8 @@ fn look() -> Look {
         accent: ACCENT,
         on_accent: WINDOW,
         track: FAINT,
+        surface: WINDOW,
+        on_surface: TEXT,
         ..Look::default()
     }
 }
@@ -232,6 +268,7 @@ fn entry(
     row: ElementId,
     note: &Derived<Note>,
     notes: &Notes,
+    window: Option<&Window>,
 ) -> Result<(), TreeError> {
     let style = BoxStyle {
         direction: Direction::Column,
@@ -256,8 +293,16 @@ fn entry(
     tree.bind(row, Property::Background, background)?;
     let open = notes.open.clone();
     tree.on_click(row, move || open.set(id))?;
-    let notes = notes.clone();
+    let (notes, window) = (notes.clone(), window.cloned());
     tree.on_event(row, move |event| match event {
+        Event::Press(Button::Secondary, at) => {
+            let options = PopupOptions {
+                point: Some((at.x, at.y)),
+                ..PopupOptions::beside(row)
+            };
+            show_menu(&notes, id, window.as_ref(), options);
+            Reply::Stop
+        }
         Event::KeyDown(press) if press.key.code == KeyCode::Delete => {
             notes.remove(id);
             Reply::Stop
@@ -278,8 +323,21 @@ fn entry(
     )
 }
 
+fn show_menu(notes: &Notes, id: usize, window: Option<&Window>, options: PopupOptions) {
+    let opened = window.map(|window| look().open_menu(window, options, notes.menu(id)));
+    if let Some(Err(error)) = opened {
+        eprintln!("no menu: {error}");
+    }
+}
+
 /// The note that is open.
-fn page(app: &App, tree: &mut Tree, parent: ElementId, notes: &Notes) -> Result<(), TreeError> {
+fn page(
+    app: &App,
+    tree: &mut Tree,
+    parent: ElementId,
+    notes: &Notes,
+    window: Option<&Window>,
+) -> Result<(), TreeError> {
     let page = BoxStyle {
         grow: 1.0,
         direction: Direction::Column,
@@ -302,8 +360,30 @@ fn page(app: &App, tree: &mut Tree, parent: ElementId, notes: &Notes) -> Result<
         weight: 700,
         ..text(22.0, ACCENT)
     };
-    let title = tree.add_label(page, "", heading)?;
+    let head = BoxStyle {
+        align: Align::Center,
+        gap: 12.0,
+        shrink: 0.0,
+        ..BoxStyle::default()
+    };
+    let head = tree.add(page, head)?;
+    let title = tree.add_label(head, "", heading)?;
+    tree.set(title, Property::Grow, 1.0)?;
     tree.bind(title, Property::Text, part(|note| &note.title))?;
+    let more = look().button(tree, head, "More")?;
+    let exists = note.clone();
+    tree.bind(more, Property::Disabled, move || {
+        exists.with(Option::is_none)
+    })?;
+    let (these, window) = (notes.clone(), window.cloned());
+    tree.on_click(more, move || {
+        let options = PopupOptions {
+            align: Align::End,
+            gap: 4,
+            ..PopupOptions::beside(more)
+        };
+        show_menu(&these, these.open.get(), window.as_ref(), options);
+    })?;
     let content = tree.add_label(page, "", text(14.0, TEXT))?;
     tree.bind(content, Property::Text, part(|note| &note.content))?;
     let size = notes.size.map(|size| *size as f32);

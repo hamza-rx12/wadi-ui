@@ -105,6 +105,12 @@ pub enum Role {
     List,
     /// An entry of a list.
     ListItem,
+    /// Things to choose from. Its children are [`Role::MenuItem`]s.
+    Menu,
+    /// An entry of a menu.
+    MenuItem,
+    /// A few words about something else.
+    Tooltip,
 }
 
 /// Where layout put an element: in physical pixels, not rounded, relative to its parent.

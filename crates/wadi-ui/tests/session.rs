@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use wadi_ui::{
     Align, App, BoxStyle, Color, Direction, ElementId, Event, Headless, Input, Insets, Justify,
-    KeyCode, Length, Look, Modifiers, PopupOptions, Property, Reply, Shortcut, Side, Signal,
+    KeyCode, Length, Look, Menu, Modifiers, PopupOptions, Property, Reply, Shortcut, Side, Signal,
     TextStyle, Tree, Viewport, WaylandError, Window, WindowError, WindowOptions,
 };
 
@@ -466,6 +466,32 @@ fn open_menus(
     [first.clone(), second.clone(), third.clone()]
 }
 
+/// Goes into a submenu and chooses its last entry, only with keys.
+fn choose_with_the_keyboard(app: &App, devices: &mut Devices, window: &Window) {
+    let chosen = Rc::new(Cell::new(0));
+    let entry = |number| {
+        let chosen = Rc::clone(&chosen);
+        move || chosen.set(number)
+    };
+    let more = Menu::new().item("Two", entry(2)).item("Three", entry(3));
+    let menu = Menu::new().item("One", entry(1)).submenu("More", more);
+    let root = window.tree(|tree| tree.root());
+    let options = PopupOptions {
+        point: Some((40.0, 25.0)),
+        ..PopupOptions::beside(root)
+    };
+    let menu = Look::default().open_menu(window, options, menu).unwrap();
+    until(app, "a menu", || menu.counters().frames > 0);
+    work(app, Duration::from_millis(100));
+    // Down, down, right, down and Enter.
+    for key in [108, 108, 106, 108, 28] {
+        devices.send(&format!("key {key} 1"));
+        devices.send(&format!("key {key} 0"));
+        work(app, Duration::from_millis(100));
+    }
+    assert_eq!((chosen.get(), menu.is_open()), (3, false));
+}
+
 fn popups(app: &App, show: &dyn Fn(&str) -> Window) {
     let fullscreen = |title: &str| {
         let window = show(title);
@@ -506,6 +532,8 @@ fn popups(app: &App, show: &dyn Fn(&str) -> Window) {
     devices.send("button 1");
     devices.send("button 0");
     until(app, "all closed", || are_open(&menus) == [false; 3]);
+    println!("  a menu with entries");
+    choose_with_the_keyboard(app, &mut devices, &window);
     window.close();
 
     println!("  the window goes first");

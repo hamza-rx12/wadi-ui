@@ -201,6 +201,11 @@ impl Tree {
         self.attention.focused
     }
 
+    /// Whether the last one to use this was the keyboard, and not the pointer.
+    pub fn is_used_by_keyboard(&self) -> bool {
+        self.attention.by_keyboard
+    }
+
     /// Gives the focus to an element, or takes it away from all.
     pub fn focus(&mut self, element: Option<ElementId>) -> Result<(), TreeError> {
         if let Some(element) = element {

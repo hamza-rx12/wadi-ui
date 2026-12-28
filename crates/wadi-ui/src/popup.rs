@@ -120,16 +120,22 @@ impl Window {
                 modifiers: Modifiers::NONE,
                 key: KeyCode::Escape,
             };
-            let (app, weak) = (app.downgrade(), Rc::downgrade(&window.shown));
+            let weak = window.downgrade();
             let close = move || {
-                if let (Some(app), Some(popup)) = (app.upgrade(), weak.upgrade()) {
-                    app.close(&popup);
+                if let Some(popup) = weak.upgrade() {
+                    popup.close();
                 }
             };
             window.tree(|tree| tree.on_shortcut(escape, close));
         }
         app.add_window(&window);
         window
+    }
+
+    /// Whether a menu is open that this window does not belong to.
+    pub(crate) fn is_behind_menu(&self) -> bool {
+        let top = self.app.top_popup();
+        top.is_some_and(|top| !self.shown.belongs_to(&top))
     }
 }
 

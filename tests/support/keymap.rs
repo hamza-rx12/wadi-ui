@@ -13,8 +13,12 @@ pub const SHIFT: u32 = 42;
 pub const N: u32 = 49;
 pub const SPACE: u32 = 57;
 pub const F2: u32 = 60;
+pub const HOME: u32 = 102;
+pub const UP: u32 = 103;
 pub const LEFT: u32 = 105;
 pub const RIGHT: u32 = 106;
+pub const END: u32 = 107;
+pub const DOWN: u32 = 108;
 
 pub const SHIFT_MASK: u32 = 1;
 pub const CTRL_MASK: u32 = 4;
@@ -25,6 +29,7 @@ xkb_keycodes "test" {
     maximum = 255;
     <ESC> = 9; <AE01> = 10; <TAB> = 23; <RTRN> = 36; <LCTL> = 37; <LFSH> = 50;
     <AB06> = 57; <SPCE> = 65; <FK02> = 68; <LEFT> = 113; <RGHT> = 114;
+    <HOME> = 110; <UP> = 111; <END> = 115; <DOWN> = 116;
 };
 xkb_types "test" {
     type "ONE_LEVEL" { modifiers = none; level_name[1] = "Any"; };
@@ -53,6 +58,10 @@ xkb_symbols "test" {
     key <FK02> { type = "ONE_LEVEL", [ F2 ] };
     key <LEFT> { type = "ONE_LEVEL", [ Left ] };
     key <RGHT> { type = "ONE_LEVEL", [ Right ] };
+    key <HOME> { type = "ONE_LEVEL", [ Home ] };
+    key <UP> { type = "ONE_LEVEL", [ Up ] };
+    key <END> { type = "ONE_LEVEL", [ End ] };
+    key <DOWN> { type = "ONE_LEVEL", [ Down ] };
     modifier_map Shift { <LFSH> };
     modifier_map Control { <LCTL> };
 };

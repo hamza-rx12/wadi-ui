@@ -2,12 +2,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use wadi_ui_core::{Input, MAX_PIXELS, Tree, View, Viewport};
 use wadi_ui_wayland::{MonitorId, SurfaceId};
 
+use crate::app::WeakApp;
 use crate::popup::Popup;
 use crate::timers::Call;
 use crate::{App, Counters};
@@ -178,6 +179,36 @@ impl Window {
     pub fn counters(&self) -> Counters {
         let view = self.shown.view.borrow();
         Counters::new(&view, self.shown.painted_pixels.get())
+    }
+}
+
+/// A window that an element or a timer knows without keeping it.
+pub(crate) struct WeakWindow {
+    app: WeakApp,
+    shown: Weak<Shown>,
+}
+
+impl WeakWindow {
+    pub(crate) fn upgrade(&self) -> Option<Window> {
+        Some(Window {
+            app: self.app.upgrade()?,
+            shown: self.shown.upgrade()?,
+        })
+    }
+}
+
+impl Window {
+    pub(crate) fn downgrade(&self) -> WeakWindow {
+        WeakWindow {
+            app: self.app.downgrade(),
+            shown: Rc::downgrade(&self.shown),
+        }
+    }
+
+    /// Whether somebody used the keyboard here last. If the elements are in use, nobody knows.
+    pub(crate) fn is_used_by_keyboard(&self) -> bool {
+        let view = self.shown.view.try_borrow();
+        view.is_ok_and(|view| view.tree().is_used_by_keyboard())
     }
 }
 

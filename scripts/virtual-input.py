@@ -5,6 +5,7 @@ Reads one command from each line, and prints "ok" as soon as the compositor has 
 
     move X Y WIDTH HEIGHT   to a place on a screen of that size
     button 1 | 0            the left one goes down or up
+    right 1 | 0             the right one
     wheel STEPS             towards the end of a page
     fingers PIXELS          on a touchpad, and then lifted
     key CODE 1 | 0          a key goes down or up, as linux/input-event-codes.h counts them
@@ -101,8 +102,9 @@ def main():
         now = time.monotonic_ns() // 1_000_000 & 0xFFFFFFFF
         if command == "move":
             wayland.send(POINTER, 1, now, *map(int, words))
-        elif command == "button":
-            wayland.send(POINTER, 2, now, 0x110, int(words[0]))
+        elif command in ("button", "right"):
+            number = 0x110 if command == "button" else 0x111
+            wayland.send(POINTER, 2, now, number, int(words[0]))
         elif command == "wheel":
             steps = int(words[0])
             wayland.send(POINTER, 5, WHEEL)
@@ -120,7 +122,7 @@ def main():
             wayland.send(KEYBOARD, 2, mask, 0, 0, layout)
         else:
             sys.exit(f"unknown command: {command}")
-        if command in ("move", "button", "wheel", "fingers"):
+        if command in ("move", "button", "right", "wheel", "fingers"):
             wayland.send(POINTER, 4)
         wayland.wait()
         print("ok", flush=True)

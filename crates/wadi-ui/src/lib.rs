@@ -30,15 +30,18 @@ mod app;
 mod elements;
 mod events;
 mod headless;
+mod menu;
 mod messages;
 mod popup;
 mod timers;
+mod tooltip;
 mod window;
 
 pub use app::App;
 pub use elements::Look;
 pub use events::WindowError;
 pub use headless::{Counters, Headless, Picture};
+pub use menu::Menu;
 pub use messages::Sender;
 pub use popup::PopupOptions;
 pub use timers::Timer;

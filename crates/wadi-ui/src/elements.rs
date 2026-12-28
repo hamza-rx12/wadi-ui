@@ -8,7 +8,7 @@ use std::ops::RangeInclusive;
 
 use wadi_ui_core::{
     Align, BoxStyle, Button, Color, Cursor, Direction, ElementId, Event, Insets, Justify, KeyCode,
-    Length, Modifiers, Property, Reply, Role, Signal, States, TextStyle, Tree, TreeError,
+    Length, Modifiers, Property, Reply, Role, Shadow, Signal, States, TextStyle, Tree, TreeError,
 };
 
 /// The diameter of the round part of a slider.
@@ -38,9 +38,16 @@ pub struct Look {
     pub on_accent: Color,
     /// Whatever is turned off.
     pub track: Color,
-    /// The radius of the corners of a button.
+    /// The radius of the corners of a button and of a menu.
     pub radius: f32,
-    /// The label of a button. Its colour is `on_accent`.
+    /// Menus. A tooltip has it as the colour of its text.
+    pub surface: Color,
+    /// What is on top of that. A tooltip has it behind its text.
+    pub on_surface: Color,
+    /// The shadow of a menu.
+    pub shadow: Shadow,
+    /// The label of a button. Menus and tooltips use it too, but with a normal weight. The
+    /// colour is one of those above.
     pub text: TextStyle,
 }
 
@@ -51,6 +58,14 @@ impl Default for Look {
             on_accent: Color::rgb(255, 255, 255),
             track: Color::rgb(176, 178, 184),
             radius: 8.0,
+            surface: Color::rgb(255, 255, 255),
+            on_surface: Color::rgb(36, 38, 44),
+            shadow: Shadow {
+                x: 0.0,
+                y: 4.0,
+                blur: 16.0,
+                color: Color::rgba(0, 0, 0, 70),
+            },
             text: TextStyle {
                 size: 13.0,
                 weight: 600,
