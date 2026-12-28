@@ -206,6 +206,10 @@ impl App {
         let Some(popup) = &window.popup else {
             return;
         };
+        // What it just got from the keyboard can have closed it.
+        if !window.is_open.get() {
+            return;
+        }
         let options = &popup.options;
         let (parent, id) = (popup.parent.id, window.id);
         // If the elements of a window are in use, the function that uses them will be back.

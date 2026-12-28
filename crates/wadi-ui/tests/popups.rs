@@ -844,3 +844,21 @@ fn a_panic_after_closing_does_not_stop_the_others() {
     turn().unwrap();
     assert_eq!(*log.borrow(), ["popup", "window"]);
 }
+
+/// Somebody is faster than the compositor.
+#[test]
+fn a_menu_can_close_before_it_shows_up() {
+    let mut session = Session::new(EVERYTHING);
+    let (window, button) = with_button(&mut session, 50.0, 40.0);
+    session.compositor.desk.type_into(0, &[]);
+    session.settle();
+    let first = window.open_popup(PopupOptions::beside(button));
+    first.tree(content);
+    let second = first.open_popup(PopupOptions::beside(first.tree(|tree| tree.root())));
+    second.tree(content);
+    session.compositor.desk.key(ESCAPE, true);
+    session.compositor.desk.key(ESCAPE, false);
+    session.settle();
+    assert_eq!(are_open(&[first, second]), [true, false]);
+    assert_eq!(session.compositor.desk.popups().len(), 1);
+}
