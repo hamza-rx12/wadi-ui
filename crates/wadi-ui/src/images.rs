@@ -4,6 +4,7 @@
 mod decode;
 
 use std::collections::{HashMap, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use wadi_ui_core::{Fonts, Frame, Image, ImageError, ImageLoad, MAX_PIXELS, Raste
 
 type Size = (u32, u32);
 type Key = (wadi_ui_core::ImageKey, Size);
+type Decoded = Result<Raster, ImageError>;
 
 /// Image work and the current charge against the application's cache limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -93,7 +95,7 @@ impl App {
 
 impl State {
     /// Hands out the pixels, or gives back the room for them.
-    fn finish(&mut self, key: &Key, result: Result<Raster, ImageError>) {
+    fn finish(&mut self, key: &Key, result: Decoded) {
         let Some(entry) = self.entries.get_mut(key) else {
             return;
         };
@@ -199,7 +201,7 @@ impl Images {
             let started = waker().is_some_and(|wake| {
                 std::thread::Builder::new()
                     .name("pictures".into())
-                    .spawn(move || queue.work(wake))
+                    .spawn(move || queue.work(&wake, decode::read))
                     .is_ok()
             });
             state.stats.busy = started;
@@ -212,7 +214,8 @@ impl Images {
         frame
     }
 
-    fn work(&self, wake: Arc<Waker>) {
+    /// Decodes until nothing is left to do.
+    fn work(&self, wake: &Waker, read: impl Fn(&Image, Size, &dyn Fn() -> bool) -> Decoded) {
         loop {
             let mut state = self.lock();
             let Some((key, image)) = state.jobs.pop_front() else {
@@ -240,7 +243,10 @@ impl Images {
                 }
                 slot.strong_count() == 0
             };
-            let result = decode::read(&image, key.1, &cancelled);
+            // Most of it is code of others, for files of others. If it panics, only this picture
+            // is lost, and the next one still gets its turn.
+            let attempt = AssertUnwindSafe(|| read(&image, key.1, &cancelled));
+            let result = catch_unwind(attempt).unwrap_or(Err(ImageError::Invalid));
             let mut state = self.lock();
             let Some(entry) = state.entries.get(&key) else {
                 continue;
@@ -256,5 +262,32 @@ impl Images {
             drop(state);
             wake.wake();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_costs_one_picture() {
+        let images = Images::default();
+        let bad = Image::rgba(1, 1, vec![0; 4]).unwrap();
+        let good = Image::rgba(1, 1, vec![9; 4]).unwrap();
+        let loads = [&bad, &good].map(|image| images.lock().request(image, (3, 3)));
+        images.lock().stats.busy = true;
+        let queue = images.clone();
+        let bad = bad.key();
+        let worker = std::thread::spawn(move || {
+            queue.work(&Waker::new().unwrap(), |image, size, cancelled| {
+                assert!(image.key() != bad, "a mistake in a decoder");
+                decode::read(image, size, cancelled)
+            });
+        });
+        assert!(worker.join().is_ok());
+        assert_eq!(loads[0].get(), Some(&Err(ImageError::Invalid)));
+        assert!(matches!(loads[1].get(), Some(Ok(_))));
+        let stats = images.lock().stats;
+        assert_eq!((stats.busy, stats.bytes), (false, 3 * 3 * 4));
     }
 }
