@@ -149,6 +149,14 @@ fn fixed(tree: &Tree, id: ElementId) -> ElementId {
     tree.ancestors(id).find(is_fixed).unwrap_or(tree.root())
 }
 
+/// Whether children without a size are as wide as their column, or as high as their row. A row that
+/// scrolls leaves them as high as they like to be.
+fn stretches(element: &Element) -> bool {
+    let style = &element.style;
+    style.align == Align::Stretch
+        && !(element.scroller().is_some() && style.direction == Direction::Row)
+}
+
 /// Whether the width (along a row) or height (along a column) of an element stays the same,
 /// whatever happens inside of it.
 fn is_fixed(tree: &Tree, id: ElementId, along: Direction) -> bool {
@@ -165,13 +173,12 @@ fn is_fixed(tree: &Tree, id: ElementId, along: Direction) -> bool {
         Direction::Row => style.width,
         Direction::Column => style.height,
     };
-    let around = &tree.elements.at(parent.index()).style;
-    if around.direction == along {
+    let around = tree.elements.at(parent.index());
+    if around.style.direction == along {
         // One that gives way stops at the size of its content, unless that is clipped.
         length != Length::Auto && (style.shrink == 0.0 || element.clips())
     } else {
-        let fills = around.align == Align::Stretch;
-        length != Length::Auto || (fills && is_fixed(tree, parent, along))
+        length != Length::Auto || (stretches(around) && is_fixed(tree, parent, along))
     }
 }
 
@@ -224,7 +231,7 @@ impl Pass<'_> {
             style: &element.style,
             scale: self.scale,
             clips: element.clips(),
-            scrolls: element.scroller().is_some(),
+            stretches: stretches(element),
             keeps_size: false,
         }
     }
@@ -250,7 +257,7 @@ impl Pass<'_> {
             style,
             scale,
             clips,
-            scrolls: false,
+            stretches: false,
             keeps_size: false,
         };
         compute_leaf_layout(
@@ -466,8 +473,8 @@ struct LayoutStyle<'a> {
     scale: f64,
     /// Whether it can be smaller than its content.
     clips: bool,
-    /// Whether its children can be higher than it is.
-    scrolls: bool,
+    /// See [`stretches`].
+    stretches: bool,
     /// Whether it does not give way when there is no room, because it can scroll there.
     keeps_size: bool,
 }
@@ -546,11 +553,8 @@ impl FlexboxContainerStyle for LayoutStyle<'_> {
 
     fn align_items(&self) -> AlignItems {
         match self.style.align {
-            // Not higher and not lower than they are, as in a column.
-            Align::Stretch if self.scrolls && self.style.direction == Direction::Row => {
-                AlignItems::START
-            }
-            Align::Stretch => AlignItems::STRETCH,
+            Align::Stretch if self.stretches => AlignItems::STRETCH,
+            Align::Stretch => AlignItems::START,
             Align::Start => AlignItems::START,
             Align::Center => AlignItems::CENTER,
             Align::End => AlignItems::END,

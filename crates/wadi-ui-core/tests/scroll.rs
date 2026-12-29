@@ -836,6 +836,13 @@ fn a_row_scrolls_too() {
     stage.rest();
     assert_eq!(stage.top(last.unwrap()), 100.0);
     assert_eq!(stage.top(label), 200.0 - 700.0 - bounds.height);
+    // It follows when the content gets higher.
+    stage.tree().set(column, Property::Gap, 10.0).unwrap();
+    stage.rest();
+    stage.wheel(1000.0);
+    stage.rest();
+    assert_eq!(stage.top(last.unwrap()), 100.0);
+    assert_eq!(stage.top(label), 200.0 - 770.0 - bounds.height);
 }
 
 #[test]
