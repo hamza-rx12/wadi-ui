@@ -1228,6 +1228,25 @@ fn nothing_glides_if_motion_is_reduced() {
     stage.draw();
     assert!(!stage.view.is_moving());
     assert_eq!(stage.top(parts[6]), 96.0);
+    // The row of a list too, although it does not exist before the layout.
+    let mut stage = Stage::new(200, 200, 1.0);
+    stage.runtime.reduce_motion(true);
+    let all = stage.runtime.signal(plain(1000));
+    let (list, built) = list(&mut stage, &all, BoxStyle::default());
+    let chosen = stage.runtime.signal(None);
+    let items = all.clone();
+    let tree = stage.tree();
+    tree.choose_with_keys(list, move || items.get(), |item: &Item| item.id, &chosen)
+        .unwrap();
+    stage.draw();
+    stage.key(KeyCode::Tab);
+    for _ in 0..12 {
+        stage.key(KeyCode::Down);
+    }
+    stage.draw();
+    assert!(!stage.view.is_moving());
+    let row = built.row(chosen.get().unwrap());
+    assert_eq!(stage.top(row), 180.0);
 }
 
 #[test]
