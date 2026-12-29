@@ -967,3 +967,30 @@ fn a_slow_motion_after_a_quick_one_does_not_shoot_over_its_end() {
     assert!(farthest < 150.0, "{farthest}");
     assert_eq!(stage.at(card), (0.0, 0.0));
 }
+
+#[test]
+fn a_held_element_that_shrinks_to_nothing_still_gets_real_positions() {
+    let mut stage = Stage::new();
+    let card = stage.add(40.0, 20.0);
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&seen);
+    let follow = move |event: &Event| {
+        if let Event::Move(at) = event {
+            log.borrow_mut().push((at.x, at.y));
+        }
+        Reply::Stop
+    };
+    stage.tree().on_event(card, follow).unwrap();
+    stage.after(ms(0));
+    stage.input(Input::PointerMove { x: 10.0, y: 10.0 });
+    stage.input(Input::ButtonDown(Button::Primary));
+    stage.tree().set(card, Property::Scale, 0.0).unwrap();
+    stage.after(ms(16));
+    stage.input(Input::PointerMove { x: 30.0, y: 10.0 });
+    let seen = seen.take();
+    assert!(!seen.is_empty());
+    assert!(
+        seen.iter().all(|(x, y)| x.is_finite() && y.is_finite()),
+        "{seen:?}"
+    );
+}

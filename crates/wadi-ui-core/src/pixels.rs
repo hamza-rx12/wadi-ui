@@ -365,11 +365,15 @@ impl Transform {
         (a * x + c * y + e, b * x + d * y + f)
     }
 
-    /// The point that goes to this one. The scale may not be 0.
+    /// The point that goes to this one. With a scale of 0 all of them go to one, and this returns the
+    /// same point.
     pub(crate) fn undo(self, (x, y): (f64, f64)) -> (f64, f64) {
         let Self([a, b, c, d, e, f]) = self;
-        let (x, y) = (x - e, y - f);
         let area = a * d - b * c;
+        if area == 0.0 {
+            return (x, y);
+        }
+        let (x, y) = (x - e, y - f);
         ((d * x - c * y) / area, (a * y - b * x) / area)
     }
 
