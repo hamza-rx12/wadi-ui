@@ -405,6 +405,8 @@ impl Tree {
 
     /// Scrolls a long list so that a row can be seen. The number counts the items that the list has
     /// when the next frame is made. After the last one, it means the last one.
+    ///
+    /// [`Tree::choose_with_keys`] does this too.
     pub fn show_row(&mut self, list: ElementId, row: usize) -> Result<(), TreeError> {
         let rows = self.scroller_mut(list)?.rows.as_mut();
         rows.ok_or(TreeError::CannotScroll)?.show(row);

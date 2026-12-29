@@ -10,6 +10,7 @@
 mod areas;
 mod arena;
 mod binding;
+mod choice;
 mod command;
 mod dispatch;
 mod focus;

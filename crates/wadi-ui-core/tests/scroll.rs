@@ -882,6 +882,112 @@ fn keys_scroll_what_has_the_focus() {
 }
 
 #[test]
+fn a_near_row_glides_into_view_and_a_far_one_is_there() {
+    let mut stage = Stage::new(200, 200, 1.0);
+    let all = stage.runtime.signal(plain(1000));
+    let (list, built) = list(&mut stage, &all, BoxStyle::default());
+    let chosen = stage.runtime.signal(None);
+    let items = all.map(Vec::clone);
+    let tree = stage.view.tree_mut();
+    tree.choose_with_keys(list, items, |item: &Item| item.id, &chosen)
+        .unwrap();
+    stage.rest();
+    chosen.set(Some(10));
+    stage.draw();
+    assert!(stage.view.is_moving());
+    stage.rest();
+    assert_eq!(stage.top(built.row(10)), 180.0);
+    chosen.set(Some(9));
+    stage.draw();
+    assert!(!stage.view.is_moving(), "it can be seen already");
+    chosen.set(Some(700));
+    stage.draw();
+    assert!(!stage.view.is_moving());
+    assert_eq!(stage.top(built.row(700)), 180.0);
+    chosen.set(Some(50));
+    stage.draw();
+    assert_eq!(stage.top(built.row(50)), 0.0);
+    // Somebody who scrolls away is left alone, also when items change.
+    stage.tree().scroll_to(list, 1.0).unwrap();
+    stage.rest();
+    all.update(|all| _ = all.remove(3));
+    stage.rest();
+    assert_eq!(stage.top(built.row(999)), 180.0);
+    // One that does not exist yet can be chosen before.
+    chosen.set(Some(5000));
+    stage.rest();
+    assert_eq!(stage.top(built.row(999)), 180.0);
+    let new = Item {
+        id: 5000,
+        height: 20.0,
+    };
+    all.update(|all| all.insert(0, new));
+    stage.rest();
+    assert_eq!(stage.top(built.row(5000)), 0.0);
+    // Another one with the same number is another one.
+    stage.tree().scroll_to(list, 1.0).unwrap();
+    stage.rest();
+    all.update(|all| _ = all.remove(0));
+    chosen.set(Some(0));
+    stage.rest();
+    assert_eq!(stage.top(built.row(0)), 0.0);
+    // Only long lists have rows.
+    let root = stage.view.tree().root();
+    let refused = stage.tree().show_row(root, 1);
+    assert_eq!(refused, Err(TreeError::CannotScroll));
+    let refused = stage.tree().scroll_to(root, 1.0);
+    assert_eq!(refused, Err(TreeError::CannotScroll));
+}
+
+#[test]
+fn keys_choose_a_row() {
+    let mut stage = Stage::new(200, 200, 1.0);
+    let all = stage.runtime.signal(plain(100));
+    let (list, _) = list(&mut stage, &all, BoxStyle::default());
+    let chosen = stage.runtime.signal(None);
+    let items = all.map(Vec::clone);
+    let tree = stage.view.tree_mut();
+    tree.choose_with_keys(list, items, |item: &Item| item.id, &chosen)
+        .unwrap();
+    stage.rest();
+    stage.input(Input::Active(true));
+    stage.key(KeyCode::Tab);
+    let mut press = |code| {
+        stage.key(code);
+        stage.rest();
+        // It can always be seen.
+        let first = tops(&stage, list);
+        assert!(first.len() >= 12);
+        chosen.get().unwrap()
+    };
+    assert_eq!(press(KeyCode::Down), 0);
+    assert_eq!(press(KeyCode::Down), 1);
+    assert_eq!(press(KeyCode::Up), 0);
+    assert_eq!(press(KeyCode::Up), 0);
+    assert_eq!(press(KeyCode::PageDown), 9);
+    assert_eq!(press(KeyCode::PageDown), 18);
+    assert_eq!(press(KeyCode::PageUp), 9);
+    assert_eq!(press(KeyCode::End), 99);
+    assert_eq!(press(KeyCode::Down), 99);
+    assert_eq!(press(KeyCode::PageUp), 90);
+    assert_eq!(press(KeyCode::Home), 0);
+    // Who scrolled away comes back with the same key.
+    stage.tree().scroll_to(list, 1.0).unwrap();
+    stage.rest();
+    stage.key(KeyCode::Home);
+    stage.rest();
+    assert_eq!(tops(&stage, list)[0], 0.0);
+    // If the chosen one is gone, it starts again.
+    all.update(|all| _ = all.remove(0));
+    stage.key(KeyCode::Down);
+    assert_eq!(chosen.get(), Some(1));
+    all.set(Vec::new());
+    stage.key(KeyCode::Down);
+    stage.rest();
+    assert_eq!(chosen.get(), Some(1));
+}
+
+#[test]
 fn a_very_long_way_changes_nothing() {
     let mut stage = Stage::new(200, 200, 1.6);
     let all = stage.runtime.signal(plain(1_000_000));
