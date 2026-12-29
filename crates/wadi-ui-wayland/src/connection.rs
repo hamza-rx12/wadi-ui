@@ -427,6 +427,17 @@ impl Wayland {
         }
     }
 
+    /// Says that there is nothing to draw yet, but soon. [`Wayland::time_to_draw`] then returns
+    /// nothing until the compositor wants the next picture. While nobody can see the surface, it does
+    /// not.
+    pub fn wait(&mut self, id: SurfaceId) {
+        let handle = self.queue.handle();
+        let surfaces = &mut self.state.surfaces;
+        if let Some(surface) = surfaces.get_mut(&id).filter(|s| s.has_picture()) {
+            surface.wait(&self.state.seats.compositor, &handle);
+        }
+    }
+
     /// Whether a surface has memory that is of no use while nothing changes.
     pub fn has_spare(&self, id: SurfaceId) -> bool {
         let surface = self.state.surfaces.get(&id);

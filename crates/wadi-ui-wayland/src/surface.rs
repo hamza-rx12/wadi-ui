@@ -244,9 +244,7 @@ impl Surface {
             let (width, height) = (area.right - area.left, area.bottom - area.top);
             wl.damage_buffer(area.left, area.top, width, height);
         }
-        if !self.waits.swap(true, Ordering::Relaxed) {
-            wl.frame(queue, Shown(Arc::clone(&self.waits)));
-        }
+        self.ask(queue);
         self.set_opaque(frame.is_opaque(), compositor);
         buffer.hold();
         self.buffers.push(buffer);
@@ -257,6 +255,20 @@ impl Surface {
         };
         self.commit(compositor);
         Ok(())
+    }
+
+    /// Asks for the next moment at which a picture is useful, without a new one. Something is on its
+    /// way, but did not get as far as another pixel.
+    pub(crate) fn wait(&mut self, compositor: &CompositorState, queue: &QueueHandle<State>) {
+        self.ask(queue);
+        self.commit(compositor);
+    }
+
+    /// Asks to be told when what is committed next was shown.
+    fn ask(&self, queue: &QueueHandle<State>) {
+        if !self.waits.swap(true, Ordering::Relaxed) {
+            self.wl().frame(queue, Shown(Arc::clone(&self.waits)));
+        }
     }
 
     /// Tells the compositor that it need not draw what is behind this surface.
