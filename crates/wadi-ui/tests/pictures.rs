@@ -15,9 +15,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use wadi_ui::{
-    Align, App, BoxStyle, Button, Color, Counters, Curve, Derived, Direction, FocusRing, Headless,
-    Input, Insets, Justify, Key, KeyCode, Length, Look, Motion, Offset, Picture, Property, Scroll,
-    Shadow, TextAlign, TextStyle, Tree, TreeError, Viewport,
+    Align, App, BoxStyle, Button, Color, Composition, Counters, Curve, Derived, Direction, Field,
+    FocusRing, Headless, Input, Insets, Justify, Key, KeyCode, Length, Look, Motion, Offset,
+    Picture, Property, Scroll, Shadow, TextAlign, TextStyle, Tree, TreeError, Viewport,
 };
 
 const PAPER: Color = Color::rgb(244, 241, 234);
@@ -825,4 +825,68 @@ fn a_list_in_its_middle() {
     }));
     ui.draw().unwrap();
     assert_matches("list-1.6", ui.picture());
+}
+
+/// Every state that a field can have, and one after the other the focus in three of them.
+#[test]
+fn fields_show_what_somebody_does() {
+    let app = App::without_system_fonts();
+    for file in fonts::FONTS {
+        app.add_font(file.to_vec()).unwrap();
+    }
+    for scale in [1.0, 1.6] {
+        let mut ui = Headless::new(&app, Viewport::new(230, 264, scale).unwrap());
+        let tree = ui.tree_mut();
+        let root = tree.root();
+        let page = BoxStyle {
+            direction: Direction::Column,
+            padding: Insets::all(12.0),
+            gap: 7.0,
+            background: PAPER,
+            ..BoxStyle::default()
+        };
+        tree.set_style(root, page).unwrap();
+        let mut field = |text: &str, options: Field| {
+            let text = app.signal(text.to_owned());
+            let field = Look::default().field(tree, root, "A field", &text, options);
+            field.unwrap()
+        };
+        let search = Field {
+            placeholder: "Search".into(),
+            ..Field::default()
+        };
+        let secret = Field {
+            is_password: true,
+            ..Field::default()
+        };
+        field("", search.clone());
+        let mixed = field("Mixed مرحبا بالعالم and more", Field::default());
+        let chinese = field("一段", Field::default());
+        let long = "The end of a line that is too long for its field";
+        let long = field(long, Field::default());
+        field("قائمة التسوق", Field::default());
+        field("secret", secret);
+        let disabled = field("Nobody can change this", search);
+        tree.set_disabled(disabled, true).unwrap();
+        ui.input(Input::Active(true));
+        for (name, focused, part) in [
+            // To the inside of the Arabic word, so that it has two parts on the screen.
+            ("selected", mixed, 3..14),
+            ("composing", chinese, 3..3),
+            ("long", long, 100..100),
+        ] {
+            let tree = ui.tree_mut();
+            tree.focus(Some(focused)).unwrap();
+            tree.select(focused, part).unwrap();
+            if name == "composing" {
+                ui.input(Input::Compose(Composition {
+                    text: "ni hao".to_owned(),
+                    cursor: Some((3, 6)),
+                    ..Composition::default()
+                }));
+            }
+            ui.draw().unwrap();
+            assert_matches(&format!("field-{name}-{scale:.1}"), ui.picture());
+        }
+    }
 }

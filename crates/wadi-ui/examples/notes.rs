@@ -7,7 +7,8 @@
 //!
 //! Everything works with the pointer and with the keyboard: Tab goes from one thing to the next, and
 //! Enter and the space bar use it. In the list, the arrow keys open another note, and Delete
-//! removes the one that is open. Ctrl+N adds one from everywhere. The menu of the page changes the
+//! removes the one that is open. Ctrl+N adds one from everywhere, and its title can be written at
+//! once. Ctrl+F looks for a word, and Escape shows all notes again. The menu of the page changes the
 //! text or removes the note, and a right click on a note does too. Whoever rests on the button for a
 //! new note sees its shortcut. Notes fade and grow when they come, shrink when they go, and the
 //! others make room. If there are more than fit, the list scrolls.
@@ -15,16 +16,18 @@
 //! For the picture it also presses the button for a new note, and prints what that updates and
 //! how much of the picture it draws again.
 
+use std::cell::Cell;
 use std::error::Error;
 use std::fs::File;
 use std::io::BufWriter;
+use std::rc::Rc;
 use std::time::Duration;
 
 use wadi_ui::{
     Align, App, BoxStyle, Button, Color, Cursor, Curve, Derived, Direction, ElementId, Event,
-    FocusRing, Headless, Image, Input, Insets, Key, KeyCode, Length, Look, Menu, Modifiers, Motion,
-    PopupOptions, Property, Reply, Role, Shortcut, Signal, TextStyle, Tree, TreeError, Viewport,
-    Window, WindowOptions,
+    Field, FocusRing, Headless, Image, Input, Insets, Key, KeyCode, Length, Look, Menu, Modifiers,
+    Motion, PopupOptions, Property, Reply, Role, Shortcut, Signal, TextStyle, Tree, TreeError,
+    Viewport, Window, WindowOptions,
 };
 
 const SIZE: (u32, u32) = (560, 360);
@@ -51,17 +54,37 @@ const NOTES: [(&str, &str); 3] = [
     ("今天的笔记", "学习十个新的汉字，然后去公园散步。"),
 ];
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 struct Note {
     id: usize,
-    title: String,
+    /// Somebody can write it, and everything that shows it follows.
+    title: Signal<String>,
     content: String,
+}
+
+/// Nothing else about a note changes without its signal.
+impl PartialEq for Note {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Note {
+    fn contains(&self, word: &str) -> bool {
+        let is_in = |text: &String| text.to_lowercase().contains(word);
+        self.title.with(is_in) || is_in(&self.content)
+    }
 }
 
 /// The state of the app. A clone is the same state.
 #[derive(Clone)]
 struct Notes {
+    app: App,
     all: Signal<Vec<Note>>,
+    /// What somebody looks for.
+    search: Signal<String>,
+    /// The next title that appears is there to be written.
+    is_new: Rc<Cell<bool>>,
     /// The id of the note that is open.
     open: Signal<Option<usize>>,
     /// The id of the next note.
@@ -73,6 +96,9 @@ struct Notes {
 impl Notes {
     fn new(app: &App) -> Self {
         let notes = Self {
+            app: app.clone(),
+            search: app.signal(String::new()),
+            is_new: Rc::default(),
             all: app.signal(Vec::new()),
             open: app.signal(Some(1)),
             next: app.signal(0),
@@ -88,14 +114,30 @@ impl Notes {
     fn add(&self, title: &str, content: &str) -> usize {
         let id = self.next.get();
         self.next.set(id + 1);
-        let (title, content) = (title.into(), content.into());
+        let (title, content) = (self.app.signal(title.into()), content.into());
         self.all.update(|all| all.push(Note { id, title, content }));
         id
     }
 
-    /// What the button does. Writing comes later.
+    /// What the button does.
     fn add_and_open(&self) {
-        self.open.set(Some(self.add("Ideas", "Paint the door")));
+        self.search.set(String::new());
+        self.is_new.set(true);
+        self.open
+            .set(Some(self.add("", "Only the title can be written yet.")));
+    }
+
+    /// The notes with the word that somebody looks for.
+    fn found(&self) -> Derived<Vec<Note>> {
+        let (all, search) = (self.all.clone(), self.search.clone());
+        self.app.derived(move || {
+            let word = search.with(|word| word.trim().to_lowercase());
+            let found = |all: &Vec<Note>| {
+                let found = all.iter().filter(|note| note.contains(&word));
+                found.cloned().collect()
+            };
+            all.with(found)
+        })
     }
 
     /// If the note is open, the next one opens.
@@ -115,7 +157,8 @@ impl Notes {
             .all
             .with(|all| all.iter().find(|note| note.id == id).cloned());
         if let Some(note) = note {
-            self.open.set(Some(self.add(&note.title, &note.content)));
+            self.open
+                .set(Some(self.add(&note.title.get(), &note.content)));
         }
     }
 
@@ -259,6 +302,7 @@ fn sidebar(
             right: 12.0,
             ..Insets::default()
         },
+        gap: 8.0,
         shrink: 0.0,
         ..BoxStyle::default()
     };
@@ -278,8 +322,27 @@ fn sidebar(
     tree.set(new_note, Property::Gap, 5.0)?;
     let add = notes.clone();
     tree.on_click(new_note, move || add.add_and_open())?;
+    let options = Field {
+        placeholder: "Search".into(),
+        ..Field::default()
+    };
+    let search = look().field(tree, head, "Search", &notes.search, options)?;
+    let word = notes.search.clone();
+    tree.on_event(search, move |event| match event {
+        Event::KeyDown(press) if press.key.code == KeyCode::Escape => {
+            word.set(String::new());
+            Reply::Stop
+        }
+        _ => Reply::Pass,
+    })?;
     if let Some(window) = window {
         look().tooltip(tree, window, new_note, "Ctrl+N")?;
+        look().tooltip(tree, window, search, "Ctrl+F")?;
+        let window = window.clone();
+        tree.on_shortcut(Shortcut::new(Modifiers::CTRL, 'f'), move || {
+            // It is there as long as the window is.
+            let _ = window.tree(|tree| tree.focus(Some(search)));
+        });
     }
 
     // It takes the rest of the window, and scrolls if the notes do not fit.
@@ -295,16 +358,16 @@ fn sidebar(
     };
     let list = tree.add(area, list)?;
     tree.set_role(list, Role::List)?;
-    let all = notes.all.map(Vec::clone);
+    let found = notes.found();
+    let shown = found.clone();
     let (these, window) = (notes.clone(), window.cloned());
     tree.bind_long_list(
         list,
-        all,
+        move || shown.get(),
         |note| note.id,
         move |tree, row, note| entry(tree, row, note, &these, window.as_ref()),
     )?;
-    let all = notes.all.map(Vec::clone);
-    tree.choose_with_keys(list, all, |note| note.id, &notes.open)?;
+    tree.choose_with_keys(list, move || found.get(), |note| note.id, &notes.open)?;
     let these = notes.clone();
     tree.on_event(list, move |event| match event {
         Event::KeyDown(press) if press.key.code == KeyCode::Delete => {
@@ -347,7 +410,7 @@ fn entry(
     tree.set_style(row, style)?;
     tree.set_role(row, Role::ListItem)?;
     tree.set_cursor(row, Some(Cursor::Pointer))?;
-    let id = note.with(|note| note.id);
+    let (id, title) = note.with(|note| (note.id, note.title.clone()));
     // Not to the side, because the list cuts off what does not fit.
     tree.enter_from(row, Property::Opacity, 0.0, COME_AND_GO)?;
     tree.enter_from(row, Property::Scale, 0.9, COME_AND_GO)?;
@@ -379,8 +442,11 @@ fn entry(
         max_lines: Some(1),
         ..style
     };
-    let title = tree.add_label(row, "", one_line(text(13.0, TEXT)))?;
-    tree.bind(title, Property::Text, note.map(|note| note.title.clone()))?;
+    let label = tree.add_label(row, "", one_line(text(13.0, TEXT)))?;
+    tree.bind(label, Property::Text, move || match title.get() {
+        title if title.is_empty() => "New note".to_owned(),
+        title => title,
+    })?;
     let content = tree.add_label(row, "", one_line(text(11.0, FAINT)))?;
     tree.bind(
         content,
@@ -419,13 +485,6 @@ fn page(
         let id = open.get();
         all.with(|all| all.iter().find(|note| Some(note.id) == id).cloned())
     });
-    let part = |part: fn(&Note) -> &String| {
-        note.map(move |note| note.as_ref().map(part).cloned().unwrap_or_default())
-    };
-    let heading = TextStyle {
-        weight: 700,
-        ..text(22.0, ACCENT)
-    };
     let head = BoxStyle {
         align: Align::Center,
         gap: 12.0,
@@ -433,9 +492,24 @@ fn page(
         ..BoxStyle::default()
     };
     let head = tree.add(page, head)?;
-    let title = tree.add_label(head, "", heading)?;
-    tree.set(title, Property::Grow, 1.0)?;
-    tree.bind(title, Property::Text, part(|note| &note.title))?;
+    // Each note has a field of its own, so nothing of one can be undone in another.
+    let place = BoxStyle {
+        grow: 1.0,
+        ..BoxStyle::default()
+    };
+    let place = tree.add(head, place)?;
+    let shown = note.clone();
+    let is_new = Rc::clone(&notes.is_new);
+    tree.bind_list(
+        place,
+        move || shown.get().into_iter().collect(),
+        |note| note.id,
+        move |tree, row, note| {
+            tree.set(row, Property::Grow, 1.0)?;
+            let title = note.with(|note| note.title.clone());
+            heading(tree, row, &title, is_new.replace(false))
+        },
+    )?;
     let more = look().button(tree, head, "More")?;
     let exists = note.clone();
     tree.bind(more, Property::Disabled, move || {
@@ -453,7 +527,9 @@ fn page(
         }
     })?;
     let content = tree.add_label(page, "", text(14.0, TEXT))?;
-    tree.bind(content, Property::Text, part(|note| &note.content))?;
+    let shown = |note: &Option<Note>| note.as_ref().map(|note| note.content.clone());
+    let shown = note.map(move |note| shown(note).unwrap_or_default());
+    tree.bind(content, Property::Text, shown)?;
     let size = notes.size.map(|size| *size as f32);
     tree.bind(content, Property::FontSize, size)?;
     let weight = notes.bold.map(|bold| if *bold { 700 } else { 400 });
@@ -475,6 +551,32 @@ fn page(
     look().slider(tree, settings, "Size", &notes.size, 10.0..=24.0)?;
     tree.add_label(settings, "Bold", text(12.0, TEXT))?;
     look().switch(tree, settings, "Bold", &notes.bold)?;
+    Ok(())
+}
+
+/// The title of a note. It looks like a heading until somebody writes.
+fn heading(
+    tree: &mut Tree,
+    parent: ElementId,
+    title: &Signal<String>,
+    is_new: bool,
+) -> Result<(), TreeError> {
+    let style = TextStyle {
+        weight: 700,
+        ..text(22.0, ACCENT)
+    };
+    let options = Field {
+        placeholder: "Title".into(),
+        placeholder_color: FAINT,
+        selection_color: Color { a: 70, ..ACCENT },
+        ..Field::default()
+    };
+    let field = tree.add_field(parent, title, style, options)?;
+    tree.set_name(field, Some("Title"))?;
+    tree.set(field, Property::Grow, 1.0)?;
+    if is_new {
+        tree.focus(Some(field))?;
+    }
     Ok(())
 }
 

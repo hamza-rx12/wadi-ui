@@ -14,9 +14,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use wadi_ui::{
-    App, BoxStyle, Button, Color, Cursor, Curve, Derived, Direction, ElementId, Event, Headless,
-    Input, Key, KeyCode, Length, Look, Modifiers, Motion, Property, Reply, Scroll, Shadow,
-    Shortcut, States, TextStyle, Tree, TreeError, Viewport,
+    Align, App, BoxStyle, Button, Clipboard, Color, Cursor, Curve, Derived, Direction, ElementId,
+    Event, Field, Headless, Input, Key, KeyCode, Length, Look, Modifiers, Motion, Property, Reply,
+    Role, Scroll, Shadow, Shortcut, States, TextStyle, Tree, TreeError, Viewport,
 };
 
 const RED: Color = Color::rgb(214, 74, 58);
@@ -1208,4 +1208,41 @@ fn what_can_be_seen_is_what_the_pointer_finds() {
         }
     }
     assert!(compared > seeds as usize * 25, "only {compared} pixels");
+}
+
+#[test]
+fn a_field_shows_the_focus_with_its_border() {
+    let (app, mut ui) = window(1.0);
+    let text = app.signal("one two".to_owned());
+    let look = Look::default();
+    let tree = ui.tree_mut();
+    let root = tree.root();
+    tree.set(root, Property::Align, Align::Start).unwrap();
+    let field = look.field(tree, root, "Title", &text, Field::default());
+    let field = field.unwrap();
+    assert_eq!(tree.role(field), Ok(Role::TextField));
+    assert_eq!(tree.name(field), Ok(Some("Title")));
+    ui.draw().unwrap();
+    let border = |ui: &Headless| ui.tree().style(field).unwrap().border_color;
+    assert_eq!(border(&ui), look.track);
+    ui.input(Input::Active(true));
+    ui.input(Input::PointerMove { x: 30.0, y: 10.0 });
+    for _ in 0..2 {
+        ui.input(Input::ButtonDown(Button::Primary, ui.now()));
+        ui.input(Input::ButtonUp(Button::Primary));
+    }
+    ui.draw().unwrap();
+    assert_eq!(border(&ui), look.accent);
+    assert_eq!(ui.cursor(), Cursor::Text);
+    // Tests of applications can look at what was copied, and paste something else.
+    assert_eq!(ui.clipboard(Clipboard::Selected), "one");
+    assert_eq!(ui.clipboard(Clipboard::Copied), "");
+    ui.set_clipboard(Clipboard::Copied, "three\n");
+    ui.input(Input::Modifiers(Modifiers::CTRL));
+    for letter in ['v', 'a', 'x'] {
+        let (code, latin) = (KeyCode::Character(letter), Some(letter));
+        ui.input(Input::KeyDown(Key { code, latin }));
+    }
+    assert_eq!(ui.clipboard(Clipboard::Copied), "three two");
+    assert_eq!(text.get(), "");
 }

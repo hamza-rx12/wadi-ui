@@ -1,4 +1,4 @@
-//! A button, a switch, a slider and a scrollbar.
+//! A button, a switch, a slider, a text field and a scrollbar.
 //!
 //! They use nothing that an application could not use too, so they are also examples of how to
 //! make others.
@@ -8,9 +8,9 @@ use std::ops::RangeInclusive;
 use std::time::Duration;
 
 use wadi_ui_core::{
-    Align, BoxStyle, Button, Color, Cursor, Direction, ElementId, Event, Insets, Justify, KeyCode,
-    Length, Modifiers, Motion, Offset, Property, Reply, Role, Scrolled, Shadow, Signal, States,
-    TextStyle, Tree, TreeError,
+    Align, BoxStyle, Button, Color, Cursor, Direction, ElementId, Event, Field, Insets, Justify,
+    KeyCode, Length, Modifiers, Motion, Offset, Property, Reply, Role, Scrolled, Shadow, Signal,
+    States, TextStyle, Tree, TreeError,
 };
 
 /// The diameter of the round part of a slider.
@@ -46,15 +46,15 @@ pub struct Look {
     pub on_accent: Color,
     /// Whatever is turned off.
     pub track: Color,
-    /// The radius of the corners of a button and of a menu.
+    /// The radius of the corners of a button, a field and a menu.
     pub radius: f32,
-    /// Menus. A tooltip has it as the colour of its text.
+    /// Menus and fields. A tooltip has it as the colour of its text.
     pub surface: Color,
     /// What is on top of that. A tooltip has it behind its text.
     pub on_surface: Color,
     /// The shadow of a menu.
     pub shadow: Shadow,
-    /// The label of a button. Menus and tooltips use it too, but with a normal weight. The
+    /// The label of a button. Menus, fields and tooltips use it too, but with a normal weight. The
     /// colour is one of those above.
     pub text: TextStyle,
     /// How a switch gets to its other side.
@@ -245,6 +245,57 @@ impl Look {
                 Reply::Stop
             })
         })
+    }
+
+    /// Adds a line of text to write. The name is for people who do not see it. The colours in the
+    /// options have no effect, because they follow from this look.
+    ///
+    /// See [`Tree::add_field`] for what happens with the keys.
+    pub fn field(
+        &self,
+        tree: &mut Tree,
+        parent: ElementId,
+        name: &str,
+        text: &Signal<String>,
+        options: Field,
+    ) -> Result<ElementId, TreeError> {
+        let style = TextStyle {
+            color: self.on_surface,
+            weight: 400,
+            ..self.text.clone()
+        };
+        let faded = |color: Color, a: u8| Color { a, ..color };
+        let options = Field {
+            placeholder_color: faded(self.on_surface, 140),
+            selection_color: faded(self.accent, 80),
+            ..options
+        };
+        let field = tree.add_field(parent, text, style, options)?;
+        let mut set_up = || {
+            tree.set_name(field, Some(name))?;
+            let style = BoxStyle {
+                padding: Insets::symmetric(9.0, 5.0),
+                border: 1.0,
+                radius: self.radius,
+                background: self.surface,
+                ..BoxStyle::default()
+            };
+            tree.set_style(field, style)?;
+            let states = tree.states(field)?;
+            let opacity = states.map(|states| if states.disabled { 0.45 } else { 1.0 });
+            tree.bind(field, Property::Opacity, opacity)?;
+            let (rest, over, focused) = (self.track, self.on_surface, self.accent);
+            let border = states.map(move |states| match states.focused {
+                true => focused,
+                false => react(rest, over, states),
+            });
+            tree.bind(field, Property::BorderColor, border)
+        };
+        if let Err(error) = set_up() {
+            tree.remove(field)?;
+            return Err(error);
+        }
+        Ok(field)
     }
 
     /// Adds a bar that shows where an element is scrolled to, and that can be dragged. Put it beside
