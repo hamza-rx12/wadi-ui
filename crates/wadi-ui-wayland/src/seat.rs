@@ -120,6 +120,9 @@ impl Seats {
         for method in self.methods() {
             method.tell(on, input);
         }
+        for board in self.keyboards().filter(|board| board.on == Some(on)) {
+            board.keys.compose.set_use(input.is_some());
+        }
     }
 
     /// Changes the shape of every pointer over a surface.

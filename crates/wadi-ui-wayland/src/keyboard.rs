@@ -1,11 +1,12 @@
 //! What the keys of a keyboard mean, and when a held one counts again.
 
+use std::ffi::OsString;
 use std::fs::File;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::FileExt;
 use std::time::{Duration, Instant};
 
-use wadi_ui_core::{Input, Key, KeyCode, Modifiers};
+use wadi_ui_core::{Composition, Input, Key, KeyCode, Modifiers};
 use xkbcommon::xkb::{self, Keycode, Keymap, Keysym};
 
 /// Wayland counts keys from 0, and keymaps count the same keys from 8.
@@ -81,6 +82,10 @@ impl Layouts {
         }
     }
 
+    fn symbol(&self, key: u32) -> Keysym {
+        self.state.key_get_one_sym(keycode(key))
+    }
+
     pub(crate) fn repeats(&self, key: u32) -> bool {
         self.keymap.key_repeats(keycode(key))
     }
@@ -120,6 +125,92 @@ fn code(symbol: Keysym) -> KeyCode {
             }
         }
     }
+}
+
+/// Several keys that make one character, such as a dead key for an accent and then a letter. Which ones
+/// do is a file of the system, or of the person.
+#[derive(Default)]
+pub(crate) struct Compose {
+    /// Only a field knows what to do with it. Elsewhere, such keys would only be late.
+    is_used: bool,
+    /// Read with the first key that needs it, because most people have none. It is empty if there is
+    /// no such file.
+    state: Option<Option<xkb::compose::State>>,
+}
+
+/// What a key means after the keys before it.
+#[derive(Debug, PartialEq)]
+enum Meaning {
+    /// Only what it says.
+    Itself,
+    /// Nothing yet, or never.
+    Nothing,
+    Text(String),
+}
+
+impl Compose {
+    pub(crate) fn set_use(&mut self, is_used: bool) {
+        if !is_used {
+            self.stop();
+        }
+        self.is_used = is_used;
+    }
+
+    fn stop(&mut self) {
+        if let Some(Some(state)) = &mut self.state {
+            state.reset();
+        }
+    }
+
+    fn feed(&mut self, symbol: Keysym) -> Meaning {
+        if !self.is_used || (self.state.is_none() && !begins(symbol)) {
+            return Meaning::Itself;
+        }
+        let Some(state) = self.state.get_or_insert_with(read_table) else {
+            return Meaning::Itself;
+        };
+        let was_composing = state.status() == xkb::compose::Status::Composing;
+        if state.feed(symbol) == xkb::compose::FeedResult::Ignored {
+            // Shift and the like.
+            return Meaning::Itself;
+        }
+        match state.status() {
+            xkb::compose::Status::Nothing => Meaning::Itself,
+            xkb::compose::Status::Composing => Meaning::Nothing,
+            xkb::compose::Status::Composed => {
+                let text = state.utf8().unwrap_or_default();
+                state.reset();
+                Meaning::Text(text)
+            }
+            xkb::compose::Status::Cancelled => {
+                state.reset();
+                // These only take back the accent. A letter that has none is still a letter.
+                let takes_back = matches!(symbol, Keysym::BackSpace | Keysym::Escape);
+                match was_composing && takes_back {
+                    true => Meaning::Nothing,
+                    false => Meaning::Itself,
+                }
+            }
+        }
+    }
+}
+
+/// Whether other keys can follow this one. A file could name any key, but none does.
+fn begins(symbol: Keysym) -> bool {
+    symbol == Keysym::Multi_key || (0xfe50..=0xfe93).contains(&symbol.raw())
+}
+
+fn read_table() -> Option<xkb::compose::State> {
+    let is_set = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+    let mut names = ["LC_ALL", "LC_CTYPE", "LANG"].into_iter();
+    let locale = names.find_map(is_set).unwrap_or(OsString::from("C"));
+    let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+    let flags = xkb::compose::COMPILE_NO_FLAGS;
+    let table = xkb::compose::Table::new_from_locale(&context, &locale, flags).ok()?;
+    Some(xkb::compose::State::new(
+        &table,
+        xkb::compose::STATE_NO_FLAGS,
+    ))
 }
 
 /// When a held key counts as pressed again. It never looks at a clock.
@@ -175,6 +266,7 @@ impl Repeat {
 pub(crate) struct Keys {
     pub(crate) layouts: Option<Layouts>,
     pub(crate) repeat: Repeat,
+    pub(crate) compose: Compose,
     /// The keys that went down while one of our surfaces had the keyboard. Others go up without
     /// anybody hearing of it.
     down: Vec<u32>,
@@ -199,7 +291,40 @@ impl Keys {
         if self.layouts.as_ref().is_some_and(|all| all.repeats(key)) {
             self.repeat.press(key, now);
         }
-        Some(Input::KeyDown(self.key(key)))
+        Some(self.typed(key))
+    }
+
+    /// What a key that went down means together with the ones before it.
+    fn typed(&mut self, key: u32) -> Input {
+        let plain = self.key(key);
+        let layouts = self.layouts.as_ref();
+        let is_text = |layouts: &&Layouts| {
+            let Modifiers {
+                ctrl, alt, logo, ..
+            } = layouts.modifiers();
+            !(ctrl || alt || logo)
+        };
+        let Some(symbol) = layouts.filter(is_text).map(|all| all.symbol(key)) else {
+            return Input::KeyDown(plain);
+        };
+        let text = match self.compose.feed(symbol) {
+            Meaning::Itself => return Input::KeyDown(plain),
+            Meaning::Nothing => String::new(),
+            Meaning::Text(text) => text,
+        };
+        let mut letters = text.chars();
+        let code = match (letters.next(), letters.next()) {
+            (None, _) => KeyCode::Other,
+            (Some(letter), None) => KeyCode::Character(letter),
+            _ => {
+                return Input::Compose(Composition {
+                    enter: text,
+                    ..Composition::default()
+                });
+            }
+        };
+        let latin = plain.latin.filter(|_| code != KeyCode::Other);
+        Input::KeyDown(Key { code, latin })
     }
 
     pub(crate) fn release(&mut self, key: u32) -> Option<Input> {
@@ -223,6 +348,7 @@ impl Keys {
     /// The surface lost the keyboard.
     pub(crate) fn leave(&mut self) {
         self.repeat.stop();
+        self.compose.set_use(false);
         self.down.clear();
     }
 }
@@ -270,6 +396,125 @@ mod tests {
         layouts.update(0, 0, 0, 2);
         assert_eq!(layouts.key(keymap::N), character('b', 'b'));
         assert!(layouts.repeats(keymap::N) && !layouts.repeats(keymap::SHIFT));
+    }
+
+    /// A keyboard on which somebody writes, with a few accents instead of those of the system.
+    fn writing() -> Keys {
+        let table = r#"
+            <dead_acute> <e> : "é" eacute
+            <dead_acute> <dead_acute> : "´" acute
+            <dead_acute> <space> : "'" apostrophe
+            <dead_acute> <a> <n> : "a\314\201n"
+        "#;
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let table = xkb::compose::Table::new_from_buffer(
+            &context,
+            table,
+            "C",
+            xkb::compose::FORMAT_TEXT_V1,
+            xkb::compose::COMPILE_NO_FLAGS,
+        );
+        let state = xkb::compose::State::new(&table.unwrap(), xkb::compose::STATE_NO_FLAGS);
+        Keys {
+            layouts: Layouts::parse(keymap::KEYMAP.to_owned()),
+            compose: Compose {
+                is_used: true,
+                state: Some(Some(state)),
+            },
+            ..Keys::default()
+        }
+    }
+
+    #[test]
+    fn an_accent_waits_for_its_letter() {
+        use keymap::{A, ACUTE, BACKSPACE, E, LEFT, N, SHIFT, SPACE, V};
+        let nothing = Key {
+            code: KeyCode::Other,
+            latin: None,
+        };
+        let key = |code| Key { code, latin: None };
+        let mut keys = writing();
+        let now = Instant::now();
+        let mut press = |key| {
+            let input = keys.press(key, now);
+            keys.release(key);
+            match input {
+                Some(Input::KeyDown(key)) => key,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(press(E), character('e', 'e'));
+        assert_eq!(press(ACUTE), nothing);
+        assert_eq!(press(E), character('é', 'e'));
+        assert_eq!(press(E), character('e', 'e'));
+        // Shift does not end it.
+        assert_eq!(press(ACUTE), nothing);
+        assert_eq!(press(SHIFT), nothing);
+        assert_eq!(press(E), character('é', 'e'));
+        assert_eq!(press(ACUTE), nothing);
+        assert_eq!(press(ACUTE).code, KeyCode::Character('´'));
+        assert_eq!(press(ACUTE), nothing);
+        assert_eq!(press(SPACE).code, KeyCode::Character('\''));
+        // There is no such letter, but nobody wants to type it twice.
+        assert_eq!(press(ACUTE), nothing);
+        assert_eq!(press(V), character('v', 'v'));
+        assert_eq!(press(ACUTE), nothing);
+        assert_eq!(press(LEFT), key(KeyCode::Left));
+        // This only takes back the accent.
+        assert_eq!(press(ACUTE), nothing);
+        assert_eq!(press(BACKSPACE), nothing);
+        assert_eq!(press(BACKSPACE), key(KeyCode::Backspace));
+        assert_eq!(press(E), character('e', 'e'));
+
+        // One key for a letter that no code point has.
+        let mut keys = writing();
+        keys.press(ACUTE, now);
+        keys.press(A, now);
+        let input = keys.press(N, now);
+        let enter = "a\u{301}n".to_owned();
+        let what = Composition {
+            enter,
+            ..Composition::default()
+        };
+        assert_eq!(input, Some(Input::Compose(what)));
+    }
+
+    #[test]
+    fn accents_only_wait_in_a_field() {
+        use keymap::{ACUTE, E};
+        let now = Instant::now();
+        let e = Some(Input::KeyDown(character('e', 'e')));
+        for act in [
+            (|keys| keys.compose.set_use(false)) as fn(&mut Keys),
+            |keys| {
+                // Somebody types elsewhere, and comes back.
+                keys.leave();
+                keys.compose.set_use(true);
+            },
+        ] {
+            let mut keys = writing();
+            keys.press(ACUTE, now);
+            act(&mut keys);
+            assert_eq!(keys.press(E, now), e);
+        }
+        // Shortcuts neither wait nor end anything.
+        let mut keys = writing();
+        keys.press(ACUTE, now);
+        let update = |keys: &mut Keys, mask| {
+            let layouts = keys.layouts.as_mut().unwrap();
+            layouts.update(mask, 0, 0, 0);
+        };
+        update(&mut keys, keymap::CTRL_MASK);
+        assert_eq!(keys.press(E, now), e);
+        keys.release(E);
+        update(&mut keys, 0);
+        let accent = Some(Input::KeyDown(character('é', 'e')));
+        assert_eq!(keys.press(E, now), accent);
+        // Most people have no such key, so nothing is read for them.
+        let mut keys = writing();
+        keys.compose.state = None;
+        assert_eq!(keys.press(E, now), e);
+        assert!(keys.compose.state.is_none());
     }
 
     #[test]
