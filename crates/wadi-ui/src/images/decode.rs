@@ -7,12 +7,16 @@ use std::time::{Duration, Instant};
 
 use ImageError::{Invalid, Read as Unreadable, Timeout, TooLarge};
 use rustix::fs::{Mode, OFlags, open};
-use wadi_ui_core::{Fit, Image, ImageError, MAX_PIXELS, Raster, Samples, Source};
+use wadi_ui_core::{Fit, Image, ImageError, Raster, Samples, Source};
 
 use super::Size;
 
-const MAX_FILE: u64 = 32 * 1024 * 1024;
-const MAX_AREA: u64 = 16 * 1024 * 1024;
+const MAX_FILE: u64 = 128 * 1024 * 1024;
+/// The longest side that a JPEG can have. Most pictures are read row by row, so a large one costs
+/// time and not memory.
+const MAX_SIDE: u32 = 65_535;
+/// What a decoder may keep in memory besides the result. Only some kinds of files need much.
+const MAX_MEMORY: u64 = 96 * 1024 * 1024;
 const TIME: Duration = Duration::from_secs(5);
 
 type Result<T> = std::result::Result<T, ImageError>;
@@ -36,7 +40,7 @@ impl Task<'_> {
         if w == 0 || h == 0 {
             return Err(Invalid);
         }
-        if w.max(h) > MAX_PIXELS || u64::from(w) * u64::from(h) > MAX_AREA {
+        if w.max(h) > MAX_SIDE {
             return Err(TooLarge);
         }
         let x = f64::from(self.target.0) / f64::from(w);
@@ -46,6 +50,14 @@ impl Task<'_> {
             Fit::Cover => x.max(y),
         })
     }
+}
+
+/// Whether a decoder may keep a picture in memory, with this many bytes for each pixel.
+fn allow((w, h): Size, bytes: usize) -> Result<()> {
+    if u64::from(w) * u64::from(h) * bytes as u64 > MAX_MEMORY {
+        return Err(TooLarge);
+    }
+    Ok(())
 }
 
 /// Bound the read even for a growing file. Check cancellation between chunks,
@@ -143,6 +155,7 @@ impl Task<'_> {
         }
         let picture = if reader.info().interlaced {
             // Adam7 revisits rows. Only this form needs a whole source buffer.
+            allow(size, channels)?;
             let mut data = vec![0; reader.output_buffer_size().ok_or(TooLarge)?];
             reader.next_frame(&mut data).map_err(|_| Invalid)?;
             reader.finish().map_err(|_| Invalid)?;
@@ -165,7 +178,7 @@ impl Task<'_> {
     fn jpeg(&self, input: impl Read) -> Result<Raster> {
         use jpeg_decoder::{CodingProcess, PixelFormat};
         let mut decoder = jpeg_decoder::Decoder::new(input);
-        decoder.set_max_decoding_buffer_size((MAX_AREA * 4) as usize);
+        decoder.set_max_decoding_buffer_size(MAX_MEMORY as usize);
         decoder.read_info().map_err(|_| Invalid)?;
         let info = decoder.info().ok_or(Invalid)?;
         if info.coding_process == CodingProcess::Lossless {
@@ -178,11 +191,16 @@ impl Task<'_> {
         };
         let size = (u32::from(info.width), u32::from(info.height));
         let scale = self.scale(size)?;
+        if info.coding_process == CodingProcess::DctProgressive {
+            // Every pass over the picture adds to numbers of two bytes for all of it.
+            allow(size, channels * 2)?;
+        }
         // The decoder stops when either dimension reaches its request.
         // Ask with the longer side only, also for a very narrow crop.
         let long = info.width.max(info.height);
         let want = wadi_ui_core::jpeg_extent(long, scale);
         let (w, h) = decoder.scale(want, want).map_err(|_| Invalid)?;
+        allow((w.into(), h.into()), channels)?;
         let bytes = decoder.decode().map_err(|_| Invalid)?;
         self.bytes((w.into(), h.into()), channels, &bytes)
     }

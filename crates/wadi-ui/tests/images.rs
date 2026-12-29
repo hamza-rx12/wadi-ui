@@ -342,3 +342,55 @@ fn a_file_that_failed_takes_no_room_and_gets_another_chance() {
     std::fs::remove_file(path).unwrap();
     assert_eq!(ui.tree().image_status(new), Ok(ImageStatus::Ready));
 }
+
+/// A camera takes 24 million pixels or more, and only the picture on the screen needs memory. A
+/// file that needs much memory while it is read is refused before.
+#[test]
+fn a_file_is_too_large_if_it_needs_too_much_memory() {
+    let app = App::without_system_fonts();
+    let mut ui = Headless::new(&app, Viewport::new(30, 20, 1.0).unwrap());
+    let path = std::env::temp_dir().join(format!("wadi-large-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    let mut try_file = |name: &str, bytes: &[u8]| {
+        let file = path.join(name);
+        std::fs::write(&file, bytes).unwrap();
+        // Very narrow, so that this is quick also without optimisation.
+        let narrow = BoxStyle {
+            width: Length::Px(1.0),
+            ..square(20.0)
+        };
+        let tree = ui.tree_mut();
+        let image = Image::file(file).cover();
+        let id = tree.add_image(tree.root(), image, narrow).unwrap();
+        finish(&app, &mut ui);
+        ui.tree().image_status(id).unwrap()
+    };
+
+    let (width, height) = (9000, 2000);
+    let mut photo = Vec::new();
+    let mut encoder = png::Encoder::new(&mut photo, width, height);
+    encoder.set_color(png::ColorType::Grayscale);
+    let mut writer = encoder.write_header().unwrap();
+    let rows = vec![200; width as usize * height as usize];
+    writer.write_image_data(&rows).unwrap();
+    writer.finish().unwrap();
+    assert_eq!(try_file("photo", &photo), ImageStatus::Ready);
+
+    let too_large = ImageStatus::Failed(ImageError::TooLarge);
+    // 9000 pixels wide and high, with rows that come in several passes.
+    let interlaced = b"\x89PNG\r\n\x1a\n\
+        \x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x23\x28\x00\x00\x23\x28\x08\x06\x00\x00\x01\x1a\
+        \xd2\x42\x2c\x00\x00\x00\x00\x49\x44\x41\x54\x35\xaf\x06\x1e";
+    assert_eq!(try_file("interlaced", interlaced), too_large);
+
+    let mut jpeg = std::fs::read(file("orange.jpg")).unwrap();
+    let start = jpeg.windows(2).position(|two| two == [0xFF, 0xC0]);
+    let start = start.unwrap();
+    let side = 9000_u16.to_be_bytes();
+    jpeg[start + 5..start + 7].copy_from_slice(&side);
+    jpeg[start + 7..start + 9].copy_from_slice(&side);
+    // Progressive.
+    jpeg[start + 1] = 0xC2;
+    assert_eq!(try_file("progressive", &jpeg), too_large);
+    std::fs::remove_dir_all(path).unwrap();
+}
