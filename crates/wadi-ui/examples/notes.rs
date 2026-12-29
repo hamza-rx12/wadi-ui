@@ -9,7 +9,7 @@
 //! Enter and the space bar use it, and Delete removes the note that has the focus. Ctrl+N adds
 //! one from everywhere. The menu of the page changes the text or removes the note, and a right
 //! click on a note does too. Whoever rests on the button for a new note sees its shortcut. Notes
-//! slide in and out, and the others make room.
+//! fade and grow when they come, shrink when they go, and the others make room.
 //!
 //! For the picture it also presses the button for a new note, and prints what that updates and
 //! how much of the picture it draws again.
@@ -22,8 +22,8 @@ use std::time::Duration;
 use wadi_ui::{
     Align, App, BoxStyle, Button, Color, Cursor, Curve, Derived, Direction, ElementId, Event,
     FocusRing, Headless, Image, Input, Insets, Key, KeyCode, Length, Look, Menu, Modifiers, Motion,
-    Offset, PopupOptions, Property, Reply, Role, Shortcut, Signal, TextStyle, Tree, TreeError,
-    Viewport, Window, WindowOptions,
+    PopupOptions, Property, Reply, Role, Shortcut, Signal, TextStyle, Tree, TreeError, Viewport,
+    Window, WindowOptions,
 };
 
 const SIZE: (u32, u32) = (560, 360);
@@ -37,7 +37,7 @@ const ACCENT: Color = Color::rgb(196, 98, 45);
 const HOVER: Color = Color::rgb(245, 243, 238);
 
 /// How a note comes and goes, and how the others make room.
-const SLIDE: Motion = Motion::over(Duration::from_millis(180), Curve::EaseOut);
+const COME_AND_GO: Motion = Motion::over(Duration::from_millis(180), Curve::EaseOut);
 const MAKE_ROOM: Motion = Motion::spring(Duration::from_millis(300), 0.0);
 
 const NOTES: [(&str, &str); 3] = [
@@ -312,14 +312,14 @@ fn entry(
     tree.set_focusable(row, true)?;
     tree.set_cursor(row, Some(Cursor::Pointer))?;
     let id = note.with(|note| note.id);
-    let aside = Offset::new(-24.0, 0.0);
     // The first ones are there when the window opens.
     if id >= NOTES.len() {
-        tree.enter_from(row, Property::Opacity, 0.0, SLIDE)?;
-        tree.enter_from(row, Property::Offset, aside, SLIDE)?;
+        tree.enter_from(row, Property::Opacity, 0.0, COME_AND_GO)?;
+        tree.enter_from(row, Property::Scale, 0.9, COME_AND_GO)?;
     }
-    tree.leave_to(row, Property::Opacity, 0.0, SLIDE)?;
-    tree.leave_to(row, Property::Offset, aside, SLIDE)?;
+    // Not to the side, because the list cuts off what does not fit.
+    tree.leave_to(row, Property::Opacity, 0.0, COME_AND_GO)?;
+    tree.leave_to(row, Property::Scale, 0.9, COME_AND_GO)?;
     tree.animate_place(row, MAKE_ROOM)?;
     let open = notes.open.clone();
     tree.bind(row, Property::BorderColor, move || {
