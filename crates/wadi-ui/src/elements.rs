@@ -261,7 +261,6 @@ impl Look {
         let place = tree.scrolled(area)?;
         // Where somebody put the thumb. The number makes the same place something new after each press.
         let wanted = tree.runtime().signal(None::<(f32, u32)>);
-        let is_held = tree.runtime().signal(false);
         let bar = BoxStyle {
             width: Length::Px(BESIDE_THUMB.0 + THUMB.0 + BESIDE_THUMB.1),
             shrink: 0.0,
@@ -291,18 +290,11 @@ impl Look {
             )?;
             let opacity = place.map(|place| if place.page < 1.0 { 1.0 } else { 0.0 });
             tree.bind(knob, Property::Opacity, opacity)?;
-            let (now, held) = (place.clone(), is_held.clone());
-            let there = wanted.clone();
-            tree.bind(knob, Property::Offset, move || {
-                let place = now.get();
-                // A long list finds a place only by whole pixels. The thumb stays under the pointer.
-                let there = there.get().filter(|_| held.get());
-                let position = there.map_or(place.position, |(position, _)| position);
-                Offset {
-                    x: 0.0,
-                    y: position * (place.height - thumb(&place)),
-                }
-            })?;
+            let offset = place.map(|place| Offset {
+                x: 0.0,
+                y: place.position * (place.height - thumb(place)),
+            });
+            tree.bind(knob, Property::Offset, offset)?;
             let states = tree.states(bar)?;
             let (rest, over) = (self.track, self.on_surface);
             let color = states.map(move |states| react(rest, over, states));
@@ -320,13 +312,9 @@ impl Look {
                         let is_on_thumb = (0.0..=height).contains(&from_top);
                         grip.set(Some(if is_on_thumb { from_top } else { height / 2.0 }));
                         presses.set(presses.get().wrapping_add(1));
-                        is_held.set(true);
                     }
                     Event::Move(_) if grip.get().is_some() => {}
-                    Event::Release(Button::Primary, _) | Event::Cancel => {
-                        grip.set(None);
-                        is_held.set(false);
-                    }
+                    Event::Release(Button::Primary, _) | Event::Cancel => grip.set(None),
                     _ => return Reply::Pass,
                 }
                 if let (Some(grip), Event::Press(_, at) | Event::Move(at)) = (grip.get(), event) {

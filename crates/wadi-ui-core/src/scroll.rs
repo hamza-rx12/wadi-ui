@@ -269,14 +269,8 @@ impl Scroller {
         let start = if self.is_coasting { self.at() } else { self.to };
         let to_top = pixels::top(top - window.border);
         let to_bottom = pixels::rest(bottom, window.height - window.border);
-        // Whatever is higher than the page can fill it, but not be there completely.
-        let (first, last) = (to_top.min(to_bottom), to_top.max(to_bottom));
-        let is_high = bottom - top > window.page();
-        let to = if is_high && start < first {
-            to_top
-        } else {
-            start.clamp(first, last)
-        };
+        // Whatever is higher than the page shows the end that is nearer, or stays if it fills the page.
+        let to = start.clamp(to_top.min(to_bottom), to_top.max(to_bottom));
         if to != start {
             self.go(now, to, how);
         }
