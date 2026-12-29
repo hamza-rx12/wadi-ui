@@ -13,7 +13,7 @@ kept outside of this repository.
 | U06 | Pointer, keyboard and focus | Done |
 | U07 | Popups, menus, tooltips and monitors | Done |
 | U08 | Images and icons | Done |
-| U09 | Animation | Ready for review |
+| U09 | Animation | Done |
 
 U10 to U15 follow: lists, text fields, the GPU, desktop
 windows, accessibility and the first release.
