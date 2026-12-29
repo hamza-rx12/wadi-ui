@@ -288,6 +288,7 @@ impl Tree {
             Some(glide) if motion != Motion::NONE => glide.motion = motion,
             Some(_) => {
                 *glide = None;
+                self.motions.gliders.retain(|glider| *glider != element);
                 self.mark(element, Affects::Paint);
             }
             None if motion == Motion::NONE => {}
@@ -650,5 +651,27 @@ impl Tree {
         while let Some(id) = self.motions.leavers.pop_front() {
             self.finish(id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Fonts, Runtime, View, Viewport};
+
+    #[test]
+    fn gliding_can_be_turned_off_and_on_again() {
+        let viewport = Viewport::new(100, 100, 1.0).unwrap();
+        let mut view = View::new(viewport, &Runtime::new());
+        let tree = view.tree_mut();
+        let card = tree.add(tree.root(), BoxStyle::default()).unwrap();
+        let quick = Motion::spring(Duration::from_millis(100), 0.0);
+        for _ in 0..10 {
+            tree.animate_place(card, quick).unwrap();
+            tree.animate_place(card, Motion::NONE).unwrap();
+        }
+        tree.animate_place(card, quick).unwrap();
+        view.frame(Duration::ZERO, &mut Fonts::without_system());
+        assert_eq!(view.tree().motions.gliders, [card]);
     }
 }
