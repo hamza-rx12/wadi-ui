@@ -1047,6 +1047,85 @@ fn a_row_that_is_held_stays() {
 }
 
 #[test]
+fn nothing_flies_past_its_end() {
+    // A page that loses its lower half while it glides.
+    for wait in 1..8 {
+        let mut stage = Stage::new(200, 200, 1.0);
+        let (_, parts) = page(&mut stage);
+        stage.draw();
+        stage.input(Input::PointerMove { x: 9.0, y: 9.0 });
+        stage.wheel(13.0);
+        (0..wait).for_each(|_| stage.draw());
+        for part in &parts[5..] {
+            stage.tree().remove(*part).unwrap();
+        }
+        while {
+            stage.draw();
+            stage.view.is_moving()
+        } {
+            assert!(stage.top(parts[4]) >= 100.0, "{wait}");
+        }
+        assert_eq!(stage.top(parts[4]), 100.0);
+    }
+    // A list that finds its end while it glides.
+    let mut stage = Stage::new(200, 200, 1.0);
+    let all = stage.runtime.signal(plain(1000));
+    let (list, built) = list(&mut stage, &all, BoxStyle::default());
+    stage.input(Input::PointerMove { x: 9.0, y: 9.0 });
+    stage.tree().scroll_to(list, 0.95).unwrap();
+    stage.rest();
+    stage.wheel(30.0);
+    while {
+        stage.draw();
+        stage.view.is_moving()
+    } {
+        let last = built.rows.borrow().get(&999).copied();
+        assert!(last.is_none_or(|last| stage.top(last) >= 180.0));
+    }
+    assert_eq!(stage.top(built.row(999)), 180.0);
+}
+
+#[test]
+fn a_quick_wheel_stops_at_the_end() {
+    for steps in [20.0, 50.0, 100.0, 400.0, 1000.0, 30_000.0] {
+        for (from, to) in [(0.0, 1.0), (0.9, 1.0), (1.0, 0.0), (0.1, 0.0)] {
+            let mut stage = Stage::new(200, 200, 1.0);
+            let all = stage.runtime.signal(plain(1000));
+            let (list, _) = list(&mut stage, &all, BoxStyle::default());
+            let place = stage.tree().scrolled(list).unwrap();
+            stage.input(Input::PointerMove { x: 9.0, y: 9.0 });
+            stage.tree().scroll_to(list, from).unwrap();
+            stage.rest();
+            stage.wheel(if from < to { steps } else { -steps });
+            let mut before = place.get().position;
+            while {
+                stage.draw();
+                stage.view.is_moving()
+            } {
+                let now = place.get().position;
+                let is_back = if from < to {
+                    now < before
+                } else {
+                    now > before
+                };
+                // Heights are not known yet there, so a little is fine.
+                assert!(
+                    !is_back || (now - before).abs() < 0.002,
+                    "{steps} {from}: {before} {now}"
+                );
+                before = now;
+            }
+            // 19,800 pixels in all.
+            let can_reach = steps * 60.0 > (from - to).abs() * 19_800.0 + 500.0;
+            assert!(
+                !can_reach || place.get().position == to,
+                "{steps} {from}: {before}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_row_can_replace_the_list() {
     let mut stage = Stage::new(200, 200, 1.0);
     let all = stage.runtime.signal(plain(50));

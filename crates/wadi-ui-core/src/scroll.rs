@@ -251,15 +251,13 @@ impl Scroller {
     /// Stays inside of its limits, which can be new.
     fn limit(&mut self, now: Duration, limits: (Option<f64>, Option<f64>)) {
         self.limits = limits;
-        let at = self.limited(self.at());
-        if self.moving.is_none() {
+        let (at, to) = (self.limited(self.at()), self.limited(self.to));
+        // What is too fast to stop at the end stops there anyway.
+        let is_beyond = at != self.at() && (self.is_coasting || at == to);
+        if self.moving.is_none() || is_beyond {
             self.jump(at);
-        } else if self.is_coasting {
-            if at != self.at() {
-                self.jump(at);
-            }
-        } else if self.limited(self.to) != self.to {
-            self.go(now, self.to, STRIDE);
+        } else if !self.is_coasting && to != self.to {
+            self.go(now, to, STRIDE);
         }
     }
 

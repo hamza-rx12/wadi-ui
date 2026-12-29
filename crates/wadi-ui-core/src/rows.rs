@@ -470,10 +470,11 @@ impl Rows {
         let (above, below) = (first.y - top, top - self.bottom(last));
         let far = 2.0 * window.page();
         let typical = self.typical();
-        if above > far {
+        // Beyond the first row and the last one there is nothing to catch up with.
+        if above > far && first.number > 0 {
             let number = first.number.saturating_sub((above / typical) as usize);
             self.anchor_at(number, top);
-        } else if below > far {
+        } else if below > far && last.number + 1 < self.count {
             let number = last.number + 1 + ((below - self.gap) / typical) as usize;
             self.anchor_at(number.min(self.count - 1), top);
         }
