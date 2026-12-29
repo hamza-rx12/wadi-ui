@@ -465,3 +465,8 @@ Measured in turns with U09, medians of 3 rounds, and of 4 for the memory:
 - The window of the notes example is above the limit of 12 MiB, and U10 adds 0.15 MiB to that. Up to
   1.9 MiB of it are pages of font files, as in U09.
 - Everything costs 1 to 4 % more, because each element is asked whether it scrolls.
+- After the review, in turns with the state before it, scrolling takes the same time. The processor ran at
+  2 GHz then, so each frame took twice as long as in the table: 1.9 ms for 4 pixels, 3.0 ms anywhere.
+  The notes window took 12.15 MiB, and 11.99 with U09.
+- About 70 faults were put into the scrolling code on purpose. The tests missed 23 at first. Four of
+  these were in code that changed nothing, which is gone. Better tests notice the other 19.
