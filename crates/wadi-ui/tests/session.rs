@@ -347,8 +347,8 @@ fn long_list(tree: &mut Tree) -> ElementId {
     list
 }
 
-/// Scrolls with a virtual wheel and touchpad.
-fn scroll_a_list(app: &App, open: impl Fn(&dyn Fn(&mut Tree)) -> Window) {
+/// Scrolls with a virtual wheel and touchpad. Not every compositor says when fingers are lifted.
+fn scroll_a_list(app: &App, has_lift: bool, open: impl Fn(&dyn Fn(&mut Tree)) -> Window) {
     let list = Cell::new(None);
     let window = open(&|tree| list.set(Some(long_list(tree))));
     // The same list without a screen, which gets the same input.
@@ -365,6 +365,9 @@ fn scroll_a_list(app: &App, open: impl Fn(&dyn Fn(&mut Tree)) -> Window) {
     let mut devices = Devices::new();
     devices.send(&format!("move {} {} 1280 720", left + 40, top + 40));
     ui.input(Input::PointerMove { x: 40.0, y: 40.0 });
+    let list = list.get().unwrap();
+    let states = window.tree(|tree| tree.states(list)).unwrap();
+    until(app, "the pointer in the list", || states.get().hovered);
     devices.send("wheel 3");
     ui.input(Input::Scroll(Scroll {
         steps_y: 3.0,
@@ -377,7 +380,6 @@ fn scroll_a_list(app: &App, open: impl Fn(&dyn Fn(&mut Tree)) -> Window) {
         Screen::new().find(&ui).is_some()
     });
 
-    let list = list.get().unwrap();
     let place = window.tree(|tree| tree.scrolled(list)).unwrap();
     let start = place.get().position;
     // Fingers that rest before they are lifted.
@@ -397,7 +399,9 @@ fn scroll_a_list(app: &App, open: impl Fn(&dyn Fn(&mut Tree)) -> Window) {
     devices.send("fingers 20");
     let second = Duration::from_secs(1);
     let far = lifted + 3.0 * (after - start);
-    until(app, "the list goes on", || place.get().position > far);
+    if has_lift {
+        until(app, "the list goes on", || place.get().position > far);
+    }
     let mut last = 0.0;
     until(app, "the list stops", || {
         work(app, second / 5);
@@ -1017,7 +1021,8 @@ fn windows_on_a_real_compositor() {
     let layouts = if has_monitors { 2 } else { 1 };
     use_controls(&app, layouts, |build| show("controls", build));
     println!("a list with 100,000 rows");
-    scroll_a_list(&app, |build| show("list", build));
+    // Inside of another compositor, Wadi hides that the device is a touchpad.
+    scroll_a_list(&app, compositor != "wadi", |build| show("list", build));
 
     println!("popups");
     let blank = |title: &str| show(title, &|_| {});

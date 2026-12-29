@@ -528,6 +528,8 @@ the tables of Unicode, and from `resvg`.
 - A long list has one column. There are no tables, trees or grids.
 - Only one row at a time can be chosen with the keys, and typing letters does not search.
 - A scrollbar is always there if there is something to scroll. It does not fade away.
+- Content goes on after the fingers only if the compositor says that it was a touchpad, and when they were
+  lifted. Wadi in a window of another compositor does not. Its own touchpad was not tested.
 - In an element that clips and does not scroll, Tab can still reach what is hidden, and then no ring shows.
 - `Tree::set_outline` has straight sides only.
 - Photos of phones can lie on their side, because the direction in EXIF is ignored. So are colour
