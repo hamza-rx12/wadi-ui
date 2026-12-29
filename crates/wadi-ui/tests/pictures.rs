@@ -15,9 +15,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use wadi_ui::{
-    Align, App, BoxStyle, Button, Color, Counters, Curve, Direction, Headless, Input, Insets,
-    Justify, Length, Motion, Offset, Picture, Property, Shadow, TextAlign, TextStyle, Tree,
-    TreeError, Viewport,
+    Align, App, BoxStyle, Button, Color, Counters, Curve, Direction, FocusRing, Headless, Input,
+    Insets, Justify, Key, KeyCode, Length, Motion, Offset, Picture, Property, Shadow, TextAlign,
+    TextStyle, Tree, TreeError, Viewport,
 };
 
 const PAPER: Color = Color::rgb(244, 241, 234);
@@ -736,6 +736,15 @@ fn cards_on_their_way() {
     tree.set(cards[4], Property::Scale, 1.4).unwrap();
     tree.set(cards[5], Property::Opacity, 0.1).unwrap();
     tree.remove(cards[6]).unwrap();
+    let ring = FocusRing {
+        color: RED,
+        ..FocusRing::default()
+    };
+    tree.set_focus_ring(Some(ring));
+    tree.set_focusable(cards[4], true).unwrap();
+    ui.input(Input::Active(true));
+    let (code, latin) = (KeyCode::Tab, None);
+    ui.input(Input::KeyDown(Key { code, latin }));
     ui.draw().unwrap();
     for _ in 0..4 {
         ui.advance(Duration::from_millis(25));

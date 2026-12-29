@@ -398,6 +398,81 @@ fn a_removed_element_is_gone_for_the_application_but_not_for_the_eye() {
     assert!(!stage.view.is_moving());
 }
 
+/// What the application gave to an element ends with it, and not when it cannot be seen any more.
+#[test]
+fn functions_of_a_removed_element_are_dropped_at_once() {
+    let runtime = Runtime::new();
+    let mut stage = Stage::with(&runtime);
+    let card = stage.add(20.0, 20.0);
+    let tree = stage.view.tree_mut();
+    let inner = tree.add(card, boxed(5.0, 5.0)).unwrap();
+    let held = Rc::new(());
+    for element in [card, inner] {
+        let [one, two] = [(); 2].map(|()| Rc::clone(&held));
+        let color = move || match Rc::strong_count(&one) {
+            0 => BLUE,
+            _ => RED,
+        };
+        tree.bind(element, Property::Background, color).unwrap();
+        tree.on_click(element, move || drop(Rc::clone(&two)))
+            .unwrap();
+    }
+    tree.leave_to(card, Property::Opacity, 0.0, LINEAR).unwrap();
+    stage.after(ms(0));
+    assert_eq!(Rc::strong_count(&held), 5);
+    stage.tree().remove(card).unwrap();
+    assert_eq!((Rc::strong_count(&held), stage.tree().len()), (1, 3));
+}
+
+#[test]
+fn a_new_scale_ends_what_was_leaving() {
+    let mut stage = Stage::new();
+    let card = stage.add(20.0, 20.0);
+    stage
+        .tree()
+        .leave_to(card, Property::Opacity, 0.0, LINEAR)
+        .unwrap();
+    stage.after(ms(0));
+    stage.tree().remove(card).unwrap();
+    stage.after(ms(0));
+    stage.after(ms(50));
+    assert_eq!(stage.tree().len(), 2);
+    // Its place was in pixels of the old scale.
+    stage
+        .view
+        .set_viewport(Viewport::new(200, 200, 2.0).unwrap());
+    let frame = stage.view.frame(stage.now, &mut stage.fonts).unwrap();
+    assert!(frame.commands.is_empty());
+    assert_eq!(stage.tree().len(), 1);
+    assert!(!stage.after(ms(16)) && !stage.view.is_moving());
+}
+
+#[test]
+fn a_group_knows_what_leaves_in_it() {
+    let mut stage = Stage::new();
+    let group = BoxStyle {
+        opacity: 0.5,
+        ..BoxStyle::default()
+    };
+    let tree = stage.tree();
+    let group = tree.add(tree.root(), group).unwrap();
+    let card = tree.add(group, boxed(20.0, 20.0)).unwrap();
+    let there = Offset::new(40.0, 0.0);
+    tree.leave_to(card, Property::Offset, there, LINEAR)
+        .unwrap();
+    stage.after(ms(0));
+    stage.tree().remove(card).unwrap();
+    stage.after(ms(0));
+    stage.now += ms(100);
+    let frame = stage.view.frame(stage.now, &mut stage.fonts).unwrap();
+    let bounds = |at: usize| {
+        let bounds = frame.commands[at].bounds;
+        (bounds.left, bounds.right)
+    };
+    // The group, the card, and the end of the group.
+    assert_eq!([bounds(0), bounds(1), bounds(2)], [(20, 40); 3]);
+}
+
 #[test]
 fn an_element_can_leave_while_it_still_arrives() {
     let mut stage = Stage::new();
@@ -494,10 +569,13 @@ fn neighbours_glide_to_their_new_place() {
     stage.after(ms(100));
     assert_eq!(stage.at(rows[1]), (0.0, 10.0));
     assert_eq!(stage.at(rows[2]), (0.0, 30.0));
-    // Another one goes. The way starts where it is now.
+    // Another one goes. The way starts where it is now, and as fast as it is. It went 1 pixel in 10 ms.
+    // From rest it would be 1.5 for the 30 that are left.
     stage.tree().remove(rows[1]).unwrap();
-    stage.after(ms(1));
-    assert!(stage.at(rows[2]).1 > 29.0, "{:?}", stage.at(rows[2]));
+    stage.after(ms(0));
+    stage.after(ms(10));
+    let (_, y) = stage.at(rows[2]);
+    assert!((y - 29.0).abs() < 0.1, "{y}");
     stage.rest();
     assert_eq!(stage.at(rows[2]), (0.0, 0.0));
     assert_eq!(stage.view.counters().layouts, layouts + 2);

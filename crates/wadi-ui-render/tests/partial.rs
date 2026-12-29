@@ -16,13 +16,13 @@ mod styles;
 use std::time::Duration;
 use wadi_ui_core::{Image, ImageLoad};
 
-use motions::move_somehow;
+use motions::{move_somehow, random_motion};
 use random::Random;
 use styles::{random_style, random_text};
 use wadi_ui_core::{
     Areas, BoxShape, BoxStyle, ClipShape, Color, Command, ElementId, Fonts, Frame, Input, Key,
-    KeyCode, MAX_DEPTH, Margin, PixelRect, Runtime, Shadow, Shape, TextStyle, Tree, TreeError,
-    View, Viewport,
+    KeyCode, Length, MAX_DEPTH, Margin, Offset, PixelRect, Property, Runtime, Shadow, Shape,
+    TextStyle, Tree, TreeError, View, Viewport,
 };
 use wadi_ui_render::{Painter, PixelOrder};
 
@@ -293,6 +293,114 @@ fn a_glyph_with_colours_can_be_drawn_from_its_middle() {
     }
 }
 
+/// The same is true for places in a stretched picture, and along edges that are not between pixels.
+#[test]
+fn what_is_scaled_or_turned_can_be_drawn_from_its_middle() {
+    let mut fonts = test_fonts();
+    let mut painter = Painter::new();
+    for seed in 0..60 {
+        let mut random = Random(seed);
+        let mut view = View::new(Viewport::new(60, 60, 1.25).unwrap(), &Runtime::new());
+        let tree = view.tree_mut();
+        let style = BoxStyle {
+            width: Length::Px(15.0 + random.below(20) as f32),
+            height: Length::Px(15.0 + random.below(20) as f32),
+            shrink: 0.0,
+            background: Color::rgba(0, 18, 0, 128),
+            border: 2.0,
+            border_color: Color::rgb(51, 0, 90),
+            radius: 7.0,
+            offset: Offset::new(12.0, 10.0),
+            scale: random.pick(&[1.0, 1.0, 0.83, 1.31]),
+            rotation: random.pick(&[0.0, 90.0, 7.5, -131.0]),
+            ..BoxStyle::default()
+        };
+        let image = Image::rgba(1, 1, vec![255; 4]).unwrap();
+        match seed % 2 {
+            0 => tree.add_image(tree.root(), image, style).unwrap(),
+            _ => tree.add(tree.root(), style).unwrap(),
+        };
+        let mut load = pictures();
+        let mut time = Duration::ZERO;
+        // Until the picture is there.
+        while seed % 2 == 0 && time < Duration::from_secs(1) {
+            time += Duration::from_millis(100);
+            let _ = view.frame_with_images(time, &mut fonts, &mut load);
+        }
+        view.set_viewport(Viewport::new(61, 60, 1.25).unwrap());
+        let frame = view.frame_with_images(time, &mut fonts, &mut load);
+        let frame = frame.unwrap();
+        let mut full = vec![0; frame.width as usize * frame.height as usize * 4];
+        painter
+            .paint(&frame, frame.changed, PixelOrder::Rgba, &mut full)
+            .unwrap();
+        assert!(full.iter().any(|byte| *byte > 0));
+        for left in 0..frame.width as i32 {
+            let mut areas = Areas::new();
+            areas.add(PixelRect {
+                left,
+                top: 0,
+                right: frame.width as i32,
+                bottom: frame.height as i32,
+            });
+            let mut pixels = full.clone();
+            painter
+                .paint(&frame, &areas, PixelOrder::Rgba, &mut pixels)
+                .unwrap();
+            if let Some(difference) = difference(&pixels, &full, frame.width) {
+                panic!("seed {seed}, from {left}: {difference}");
+            }
+        }
+    }
+}
+
+/// `vello_cpu` can draw a faint pixel beside an edge that is almost upright. It would stay behind.
+#[test]
+fn nothing_is_drawn_outside_of_the_bounds_of_what_is_turned() {
+    let mut fonts = test_fonts();
+    let mut painter = Painter::new();
+    let mut view = View::new(Viewport::new(180, 160, 1.6).unwrap(), &Runtime::new());
+    let tree = view.tree_mut();
+    let style = BoxStyle {
+        width: Length::Px(150.0),
+        height: Length::Px(110.0),
+        shrink: 0.0,
+        background: Color::rgb(0, 200, 0),
+        border: 1.0,
+        border_color: Color::rgb(255, 0, 0),
+        radius: 3.0,
+        offset: Offset::new(15.0, 25.0),
+        ..BoxStyle::default()
+    };
+    let turned = tree.add(tree.root(), style).unwrap();
+    for step in 0..100 {
+        let rotation = 90.0 - step as f32 * 0.0009;
+        let tree = view.tree_mut();
+        tree.set(turned, Property::Rotation, rotation).unwrap();
+        let Some(frame) = view.frame(Duration::ZERO, &mut fonts) else {
+            continue;
+        };
+        let bounds = frame.commands[0].bounds;
+        let whole = Areas::whole(frame.width, frame.height);
+        let mut pixels = vec![0; frame.width as usize * frame.height as usize * 4];
+        painter
+            .paint(&frame, &whole, PixelOrder::Rgba, &mut pixels)
+            .unwrap();
+        for (at, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (
+                at as i32 % frame.width as i32,
+                at as i32 / frame.width as i32,
+            );
+            let is_inside = (bounds.left..bounds.right).contains(&x)
+                && (bounds.top..bounds.bottom).contains(&y);
+            assert!(
+                is_inside || *pixel == [0; 4],
+                "{rotation}: {pixel:?} at {x}, {y}"
+            );
+        }
+    }
+}
+
 /// `vello_cpu` panics when a round clip and something in it go on far behind the picture.
 #[test]
 fn clips_can_reach_over_the_picture() {
@@ -495,6 +603,11 @@ fn change(tree: &mut Tree, alive: &mut Vec<ElementId>, random: &mut Random) {
         8 | 9 => tree.set_style(element, random_style(random)).unwrap(),
         _ if element == root => {}
         _ => {
+            if random.below(2) == 0 {
+                let motion = random_motion(random);
+                tree.leave_to(element, Property::Scale, 0.3, motion)
+                    .unwrap();
+            }
             tree.remove(element).unwrap();
             alive.retain(|id| tree.contains(*id));
         }
