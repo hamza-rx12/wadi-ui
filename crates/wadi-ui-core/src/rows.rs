@@ -757,3 +757,54 @@ impl Tree {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::LARGE;
+    use crate::{
+        BoxStyle, Derived, ElementId, Fonts, Input, Length, Property, Runtime, Scroll, Tree, View,
+        Viewport,
+    };
+
+    #[test]
+    fn coordinates_stay_small_enough_for_the_layout() {
+        let mut view = View::new(Viewport::new(200, 1000, 1.0).unwrap(), &Runtime::new());
+        let mut fonts = Fonts::without_system();
+        let tree = view.tree_mut();
+        let style = BoxStyle {
+            grow: 1.0,
+            ..BoxStyle::default()
+        };
+        let list = tree.add(tree.root(), style).unwrap();
+        let row = |tree: &mut Tree, row: ElementId, _: &Derived<usize>| {
+            tree.set(row, Property::Height, Length::Px(900.0))
+        };
+        let numbers: std::rc::Rc<[usize]> = (0..5000).collect();
+        tree.bind_long_list(list, move || numbers.clone(), |number| *number, row)
+            .unwrap();
+        view.frame(Duration::ZERO, &mut fonts).unwrap();
+        view.input(Input::PointerMove { x: 9.0, y: 9.0 });
+        let mut was_reset = false;
+        let mut last = 0.0;
+        // Twice as far as the limit. Each time less than two pages, because more is a jump.
+        for _ in 0..1200 {
+            let y = 1800.0;
+            view.input(Input::Scroll(Scroll {
+                y,
+                ..Scroll::default()
+            }));
+            assert!(view.next_call(true).is_none());
+            view.tree_mut().update();
+            while view.arrange(Duration::ZERO, &mut fonts) {
+                view.tree_mut().update();
+            }
+            let at = view.tree().element(list).unwrap().scroller().unwrap().at();
+            assert!(at.abs() < LARGE + 1800.0, "{at}");
+            was_reset |= at < last;
+            last = at;
+        }
+        assert!(was_reset);
+    }
+}

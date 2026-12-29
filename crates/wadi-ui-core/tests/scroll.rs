@@ -824,6 +824,8 @@ fn a_row_scrolls_too() {
     tree.set_scrollable(area, true).unwrap();
     let column = BoxStyle {
         direction: Direction::Column,
+        width: Length::Px(200.0),
+        shrink: 0.0,
         ..BoxStyle::default()
     };
     let column = tree.add(area, column).unwrap();
@@ -932,14 +934,246 @@ fn fingers_that_rest_or_come_back_stop_it() {
     stage.input(Input::ScrollEnd(ms(1025)));
     stage.draw();
     assert!(!stage.view.is_moving());
-    // Neither do others if nothing may move.
+}
+
+#[test]
+fn low_rows_after_high_ones_come_in_few_rounds() {
+    let mut stage = Stage::new(200, 330, 1.0);
+    let heights = std::iter::repeat_n(900.0, 60).chain(std::iter::repeat_n(1.0, 3000));
+    let all = stage.runtime.signal(items(heights));
+    let (list, built) = list(&mut stage, &all, BoxStyle::default());
+    // So it expects others to be high too.
+    for row in 0..60 {
+        stage.tree().show_row(list, row).unwrap();
+        stage.draw();
+    }
+    // More than 24 rounds for one frame would fail here.
+    stage.tree().show_row(list, 2000).unwrap();
+    stage.draw();
+    assert_eq!(stage.top(built.row(1999)), 329.0 - 1.0);
+}
+
+#[test]
+fn a_position_is_found_whatever_the_heights_are() {
+    let mut stage = Stage::new(200, 300, 1.0);
+    let random = &mut Random(4);
+    // Whole parts of the list are high or low, so an estimate can be far off.
+    let heights = (0..60_000).map(|row| match row / 5000 % 3 {
+        0 => 2.0,
+        1 => 500.0,
+        _ => random.pick(&[4.0, 30.0, 170.0]),
+    });
+    let all = stage.runtime.signal(items(heights));
+    let (list, _) = list(&mut stage, &all, BoxStyle::default());
+    let place = stage.tree().scrolled(list).unwrap();
+    stage.draw();
+    for step in 0..100 {
+        let position = (step * 37 % 100) as f32 / 100.0 + 0.003;
+        stage.tree().scroll_to(list, position).unwrap();
+        // An application shows a frame after some of these rounds, and goes on with the next one.
+        let mut rounds = 0;
+        while stage.view.arrange(stage.now, &mut stage.fonts) {
+            stage.view.tree_mut().update();
+            rounds += 1;
+            assert!(rounds < 45, "{position}");
+        }
+        let found = place.get().position;
+        assert!((found - position).abs() < 0.0001, "{found}, not {position}");
+    }
+}
+
+#[test]
+fn a_row_can_replace_the_list() {
+    let mut stage = Stage::new(200, 200, 1.0);
+    let all = stage.runtime.signal(plain(50));
+    let tree = stage.view.tree_mut();
+    let style = BoxStyle {
+        grow: 1.0,
+        ..BoxStyle::default()
+    };
+    let list = tree.add(tree.root(), style).unwrap();
+    let others = all.map(Vec::clone);
+    let others = Rc::new(others);
+    let row = move |tree: &mut Tree, row, item: &Derived<Item>| {
+        if item.with(|item| item.id) == 3 {
+            let others = Rc::clone(&others);
+            let high = |tree: &mut Tree, row, _: &Derived<Item>| {
+                tree.set(row, Property::Height, Length::Px(50.0))
+            };
+            return tree.bind_long_list(list, move || others(), |item| item.id, high);
+        }
+        tree.set(row, Property::Height, Length::Px(20.0))
+    };
+    tree.bind_long_list(list, all.map(Vec::clone), |item| item.id, row)
+        .unwrap();
+    stage.rest();
+    assert_eq!(tops(&stage, list)[..5], [0.0, 50.0, 100.0, 150.0, 200.0]);
+    assert_eq!(stage.view.tree().children(list).unwrap().len(), 6);
+}
+
+#[test]
+fn nothing_glides_if_motion_is_reduced() {
+    let mut stage = Stage::new(200, 200, 1.0);
+    let (_, parts) = page(&mut stage);
+    // It can be turned off while something moves.
+    stage.wheel(1.0);
+    stage.draw();
+    stage.draw();
+    assert!(stage.view.is_moving());
     stage.runtime.reduce_motion(true);
-    stage.wheel(-1.0);
     stage.draw();
     assert!(!stage.view.is_moving());
-    assert_eq!(stage.top(parts[9]), 160.0);
-    fling(&mut stage, 50);
+    assert_eq!(stage.top(parts[0]), -60.0);
+    stage.wheel(1.0);
+    stage.draw();
     assert!(!stage.view.is_moving());
+    assert_eq!(stage.top(parts[0]), -120.0);
+    // Fingers move it, and nothing follows when they are lifted.
+    for time in 1..=6 {
+        stage.fingers(9.0, ms(time * 8));
+    }
+    stage.input(Input::ScrollEnd(ms(50)));
+    stage.draw();
+    assert!(!stage.view.is_moving());
+    assert_eq!(stage.top(parts[0]), -174.0);
+    // What gets the focus is there at once too.
+    stage.tree().set_focusable(parts[6], true).unwrap();
+    stage.key(KeyCode::Tab);
+    stage.draw();
+    assert!(!stage.view.is_moving());
+    assert_eq!(stage.top(parts[6]), 96.0);
+}
+
+#[test]
+fn only_the_last_movements_of_fingers_count() {
+    let far = |before: &[(u64, f32)], by: f32| {
+        let mut stage = Stage::new(200, 200, 1.0);
+        let all = stage.runtime.signal(plain(1000));
+        let (_, built) = list(&mut stage, &all, BoxStyle::default());
+        stage.draw();
+        stage.input(Input::PointerMove { x: 9.0, y: 9.0 });
+        for (time, by) in before {
+            stage.fingers(*by, ms(*time));
+        }
+        for time in 0..=5 {
+            stage.fingers(by, ms(1000 + time * 8));
+        }
+        stage.draw();
+        let place = |stage: &Stage| {
+            let rows = built.rows.borrow();
+            let row = |id: &u32| rows.get(id).filter(|row| stage.view.tree().contains(**row));
+            let first = (0..1000).find(|id| row(id).is_some()).unwrap();
+            first as f32 * 20.0 - stage.top(rows[&first])
+        };
+        let start = place(&stage);
+        stage.input(Input::ScrollEnd(ms(1045)));
+        stage.rest();
+        place(&stage) - start
+    };
+    let way = far(&[], 9.0);
+    assert!((way - 1125.0 * 0.325).abs() < 1.5, "{way}");
+    // Slow ones before, without a pause that is long enough to forget them all.
+    let slow: Vec<_> = (0..50).map(|step| (500 + step * 10, 0.1)).collect();
+    assert!(far(&slow, 9.0) > way / 3.0);
+    // Nobody can follow what is faster than 8000 pixels in a second.
+    let way = far(&[], 300.0);
+    assert!((way - 8000.0 * 0.325).abs() < 1.5, "{way}");
+}
+
+#[test]
+fn movements_that_waited_count_as_the_last_of_them() {
+    let mut stage = Stage::new(200, 200, 1.0);
+    let (_, parts) = page(&mut stage);
+    for time in [8, 24, 40] {
+        // The second one comes before anybody asked for the first one.
+        for time in [time, time + 8] {
+            stage.view.input(Input::Scroll(Scroll {
+                y: 9.0,
+                time: ms(time),
+                ..Scroll::default()
+            }));
+        }
+        while let Some(call) = stage.view.next_call(true) {
+            let answer = call.run();
+            stage.view.answer(answer);
+        }
+    }
+    // 47 ms after the last one, and 55 ms after the one before.
+    stage.input(Input::ScrollEnd(ms(95)));
+    stage.rest();
+    let way = -stage.top(parts[0]) - 54.0;
+    assert!((way - 1125.0 * 0.325).abs() < 1.5, "{way}");
+}
+
+#[test]
+fn a_wheel_stops_what_goes_on_alone() {
+    let mut stage = Stage::new(200, 200, 1.0);
+    let (_, parts) = page(&mut stage);
+    for time in 1..=6 {
+        stage.fingers(9.0, ms(time * 8));
+    }
+    stage.input(Input::ScrollEnd(ms(50)));
+    stage.draw();
+    stage.draw();
+    let top = stage.top(parts[0]);
+    assert!(top < -54.0 && stage.view.is_moving());
+    stage.wheel(1.0);
+    stage.rest();
+    assert!((stage.top(parts[0]) - (top - 60.0)).abs() <= 1.0);
+}
+
+#[test]
+fn everything_around_the_focus_scrolls() {
+    let mut stage = Stage::new(200, 200, 1.0);
+    let (_, parts) = page(&mut stage);
+    let tree = stage.view.tree_mut();
+    let inner = parts[5];
+    tree.set_scrollable(inner, true).unwrap();
+    tree.set(inner, Property::Direction, Direction::Column)
+        .unwrap();
+    let part = BoxStyle {
+        height: Length::Px(50.0),
+        ..BoxStyle::default()
+    };
+    let last = (0..6).map(|_| tree.add(inner, part).unwrap()).last();
+    let last = last.unwrap();
+    stage.draw();
+    stage.tree().set_focusable(last, true).unwrap();
+    stage.key(KeyCode::Tab);
+    stage.rest();
+    // At the end of the inner one, whose end is at the end of the outer one.
+    assert_eq!(stage.top(last) - stage.top(inner), 50.0);
+    let bottom = stage.top(last) + 50.0;
+    assert!((190.0..=200.0).contains(&bottom), "{bottom}");
+}
+
+#[test]
+fn what_is_higher_than_the_area_shows_its_nearest_end() {
+    let mut stage = Stage::new(200, 200, 1.0);
+    let (_, parts) = page(&mut stage);
+    let high = parts[4];
+    stage
+        .tree()
+        .set(high, Property::Height, Length::Px(500.0))
+        .unwrap();
+    stage.draw();
+    stage.tree().scroll_into_view(high).unwrap();
+    stage.rest();
+    let start = stage.top(high);
+    assert!((0.0..10.0).contains(&start), "from above: {start}");
+    // Whoever is inside of it stays there.
+    stage.wheel(2.0);
+    stage.rest();
+    let inside = stage.top(high);
+    stage.tree().scroll_into_view(high).unwrap();
+    stage.rest();
+    assert_eq!(stage.top(high), inside);
+    stage.wheel(100.0);
+    stage.rest();
+    stage.tree().scroll_into_view(high).unwrap();
+    stage.rest();
+    let end = stage.top(high) + 500.0;
+    assert!((190.0..=200.0).contains(&end), "from below: {end}");
 }
 
 #[test]
@@ -996,6 +1230,12 @@ fn keys_scroll_what_has_the_focus() {
     assert_eq!(press(KeyCode::End), 800.0);
     assert_eq!(press(KeyCode::PageUp), 620.0);
     assert_eq!(press(KeyCode::Home), 0.0);
+    // Keys that mean something else leave it alone.
+    stage.input(Input::Modifiers(Modifiers::CTRL));
+    stage.key(KeyCode::End);
+    stage.input(Input::Modifiers(Modifiers::NONE));
+    stage.rest();
+    assert_eq!(stage.top(parts[0]), 0.0);
     // Held keys go on.
     stage.input(Input::KeyRepeat(Key {
         code: KeyCode::Down,
@@ -1177,23 +1417,24 @@ fn rows_that_fail_leave_an_empty_place() {
     stage.fingers(20.0, Duration::ZERO);
     stage.rest();
     assert!(stage.tree().take_errors().is_empty());
-    // Two with the same key: the second one stays away.
-    all.update(|all| all[5].id = 4);
+    // Two with the same key: the second one stays away. The bad one is not there now.
+    all.update(|all| (all[3].id, all[5].id) = (99, 4));
     stage.rest();
     let errors = stage.tree().take_errors();
-    let is_same = |e: &wadi_ui_core::BindingError| {
-        matches!(
-            e.failure,
-            Failure::Refused(TreeError::SameKey | TreeError::InvalidStyle { .. })
-        )
+    let has = |error: &TreeError| {
+        let mut all = errors.iter();
+        all.any(|e| matches!(&e.failure, Failure::Refused(found) if found == error))
     };
-    assert!(
-        !errors.is_empty() && errors.iter().all(is_same),
-        "{errors:?}"
-    );
+    assert!(has(&TreeError::SameKey), "{errors:?}");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let expected = [-20.0, 0.0, 20.0, 40.0, 60.0, 100.0];
+    assert_eq!(tops(&stage, list)[..6], expected);
+    // All get another chance when the items change.
     all.set(plain(30));
     stage.rest();
-    stage.tree().take_errors();
+    let errors = stage.tree().take_errors();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(tops(&stage, list)[..5], [-20.0, 0.0, 20.0, 60.0, 80.0]);
     // A panic leaves a list that goes on.
     panics.set(true);
     stage.tree().scroll_to(list, 1.0).unwrap();
@@ -1233,33 +1474,4 @@ fn a_list_can_get_other_rows_or_none() {
     stage.tree().remove(list).unwrap();
     stage.rest();
     assert_eq!(stage.view.tree().len(), 1);
-}
-
-#[test]
-fn a_row_can_replace_the_list() {
-    let mut stage = Stage::new(200, 200, 1.0);
-    let all = stage.runtime.signal(plain(50));
-    let tree = stage.view.tree_mut();
-    let style = BoxStyle {
-        grow: 1.0,
-        ..BoxStyle::default()
-    };
-    let list = tree.add(tree.root(), style).unwrap();
-    let others = all.map(Vec::clone);
-    let others = Rc::new(others);
-    let row = move |tree: &mut Tree, row, item: &Derived<Item>| {
-        if item.with(|item| item.id) == 3 {
-            let others = Rc::clone(&others);
-            let high = |tree: &mut Tree, row, _: &Derived<Item>| {
-                tree.set(row, Property::Height, Length::Px(50.0))
-            };
-            return tree.bind_long_list(list, move || others(), |item| item.id, high);
-        }
-        tree.set(row, Property::Height, Length::Px(20.0))
-    };
-    tree.bind_long_list(list, all.map(Vec::clone), |item| item.id, row)
-        .unwrap();
-    stage.rest();
-    assert_eq!(tops(&stage, list)[..5], [0.0, 50.0, 100.0, 150.0, 200.0]);
-    assert_eq!(stage.view.tree().children(list).unwrap().len(), 6);
 }

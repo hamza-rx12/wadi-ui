@@ -470,7 +470,7 @@ impl Tree {
             return;
         };
         let (now, stride) = (self.motions.now, self.stride());
-        let last = std::mem::replace(&mut self.scrolls.fingers, (!is_wheel).then_some(id));
+        self.scrolls.fingers = (!is_wheel).then_some(id);
         let Ok(scroller) = self.scroller_mut(id) else {
             return;
         };
@@ -484,9 +484,6 @@ impl Tree {
             let to = start + f64::from(by * STEP) * scroller.scale;
             scroller.go(now, to, stride);
         } else {
-            if last != Some(id) {
-                scroller.fingers.clear();
-            }
             scroller.follow(scroll.time, by);
         }
         self.scrolls.is_moving |= is_wheel;
