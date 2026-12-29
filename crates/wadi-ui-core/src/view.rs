@@ -13,9 +13,9 @@ use crate::layout;
 use crate::pixels::{self, ChildSpans, MAX_PIXELS, Margin, Span, Viewport};
 use crate::state::Runtime;
 use crate::tree::{Element, Tree};
-use crate::{Color, Image, ImageError, ImageLoad, ImageStatus, Shadow};
+use crate::{Color, Image, ImageError, ImageLoad, ImageStatus, Raster, Shadow};
 
-type Waiting = std::sync::Weak<std::sync::OnceLock<Result<crate::Raster, ImageError>>>;
+type Waiting = std::sync::Weak<std::sync::OnceLock<Result<Raster, ImageError>>>;
 type Load<'a> = dyn FnMut(&Image, (u32, u32)) -> ImageLoad + 'a;
 
 /// How long [`View::show_changes`] colours an area, and with what.
@@ -362,8 +362,7 @@ impl View {
             let element = self.tree.elements.get_mut(id);
             let picture = element.and_then(Element::picture_mut);
             if let Some(picture) = picture.filter(|picture| picture.seen != self.collected) {
-                picture.status = ImageStatus::Hidden;
-                picture.load = None;
+                picture.release();
             }
         }
         self.ask_again(load);
@@ -625,25 +624,30 @@ impl Collector<'_> {
             let raster = match load.get() {
                 Some(Ok(data)) => {
                     picture.status = ImageStatus::Ready;
-                    Some(data.clone())
+                    picture.shown = Some(data.clone());
+                    picture.shown.clone()
                 }
                 Some(Err(error)) => {
                     if *error == ImageError::NoRoom {
                         self.refused.push((id, size));
                     }
                     picture.status = ImageStatus::Failed(*error);
+                    picture.shown = None;
                     None
                 }
                 None => {
                     self.waiting.push(Arc::downgrade(&load));
                     picture.status = ImageStatus::Loading;
-                    None
+                    picture.shown.clone()
                 }
             };
             self.images.push(id);
             picture.seen = self.collected;
             picture.load = Some(load);
             let tint = raster.as_ref().and(picture.image.tint);
+            // It has another size for a moment, until the new one is there.
+            let place = |raster: &Raster| pixels::centred(raster.size(), rect);
+            let rect = raster.as_ref().map_or(rect, place);
             covered = self.push(id, hint, Shape::Image { rect, raster, tint }, visible);
         }
         let mut children = ChildSpans::new((x, y), (inner_x, inner_y));

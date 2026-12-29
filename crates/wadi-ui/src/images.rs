@@ -37,6 +37,14 @@ struct Entry {
     bytes: usize,
 }
 
+impl Entry {
+    /// Whether an element waits for it, or its pixels are in a window.
+    fn is_used(&self) -> bool {
+        let is_shown = |load: &Decoded| load.as_ref().is_ok_and(Raster::is_shared);
+        Arc::strong_count(&self.load) > 1 || self.load.get().is_some_and(is_shown)
+    }
+}
+
 #[derive(Default)]
 struct State {
     entries: HashMap<Key, Entry>,
@@ -124,7 +132,7 @@ impl State {
             return true;
         }
         let entries = self.entries.iter();
-        let unused = entries.filter(|(_, entry)| Arc::strong_count(&entry.load) == 1);
+        let unused = entries.filter(|(_, entry)| !entry.is_used());
         let mut unused: Vec<_> = unused
             .map(|(key, entry)| (entry.used, entry.bytes, key.clone()))
             .collect();
@@ -153,7 +161,7 @@ impl State {
         // Who still shows a failure does not try again with every frame. A new one does.
         self.entries.retain(|_, entry| {
             let has_failed = matches!(entry.load.get(), Some(Err(_)));
-            !has_failed || Arc::strong_count(&entry.load) > 1
+            !has_failed || entry.is_used()
         });
         if let Some(entry) = self.entries.get_mut(&key) {
             entry.used = self.clock;

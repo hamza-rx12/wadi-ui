@@ -133,7 +133,8 @@ impl Image {
 pub enum ImageStatus {
     /// No pixels needed.
     Hidden,
-    /// The placeholder is shown.
+    /// The pixels are not there yet. A placeholder is shown, or the same picture as large as
+    /// before if only the size changed.
     Loading,
     /// The image is shown.
     Ready,
@@ -175,23 +176,37 @@ impl std::error::Error for ImageError {}
 
 /// An immutable picture in the painter's native storage. The core only compares identity.
 #[derive(Clone, Debug)]
-pub struct Raster(Arc<dyn Any + Send + Sync>);
+pub struct Raster {
+    size: (u32, u32),
+    pixels: Arc<dyn Any + Send + Sync>,
+}
 
 impl Raster {
     /// Shares one allocation between commands, views and the cache.
-    pub fn new<T: Any + Send + Sync>(pixels: T) -> Self {
-        Self(Arc::new(pixels))
+    pub fn new<T: Any + Send + Sync>(size: (u32, u32), pixels: T) -> Self {
+        let pixels = Arc::new(pixels);
+        Self { size, pixels }
+    }
+
+    /// Width and height in physical pixels.
+    pub(crate) fn size(&self) -> (u32, u32) {
+        self.size
     }
 
     /// Returns the pixels if this painter understands their format.
     pub fn pixels<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
-        self.0.clone().downcast().ok()
+        self.pixels.clone().downcast().ok()
+    }
+
+    /// Whether somebody else has the same pixels, such as a window that still shows them.
+    pub fn is_shared(&self) -> bool {
+        Arc::strong_count(&self.pixels) > 1
     }
 }
 
 impl PartialEq for Raster {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.pixels, &other.pixels)
     }
 }
 
@@ -204,8 +219,19 @@ pub(crate) struct Picture {
     /// Whoever holds this keeps the pixels in the cache.
     pub(crate) load: Option<ImageLoad>,
     pub(crate) status: ImageStatus,
+    /// What was shown last. It stays until the pixels for a new size are there.
+    pub(crate) shown: Option<Raster>,
     /// The number of the last frame that it was a part of.
     pub(crate) seen: u64,
+}
+
+impl Picture {
+    /// Lets go of the pixels.
+    pub(crate) fn release(&mut self) {
+        self.status = ImageStatus::Hidden;
+        self.load = None;
+        self.shown = None;
+    }
 }
 
 impl Tree {
@@ -223,6 +249,7 @@ impl Tree {
             image,
             load: None,
             status: ImageStatus::Hidden,
+            shown: None,
             seen: 0,
         }));
         Ok(id)
@@ -247,9 +274,11 @@ impl Tree {
             .as_mut()
             .ok_or(TreeError::NotAnImage)?;
         if picture.image != image {
+            // With another colour it needs the same pixels.
+            if picture.image.key() != image.key() {
+                picture.release();
+            }
             picture.image = image;
-            picture.load = None;
-            picture.status = ImageStatus::Hidden;
             self.mark(id, Property::Image.definition().affects);
         }
         Ok(())

@@ -315,6 +315,61 @@ impl ChildSpans {
     }
 }
 
+/// Where something of this size is, in the middle of a box that can be smaller.
+pub(crate) fn centred(size: (u32, u32), inside: PixelRect) -> PixelRect {
+    let middle =
+        |start: i32, end: i32, side: u32| start + (end - start - side as i32).div_euclid(2);
+    let left = middle(inside.left, inside.right, size.0);
+    let top = middle(inside.top, inside.bottom, size.1);
+    PixelRect {
+        left,
+        top,
+        right: left.saturating_add(size.0 as i32),
+        bottom: top.saturating_add(size.1 as i32),
+    }
+}
+
+/// Part of a source axis contributing to one output pixel. Shrinking averages
+/// all covered pixels. Enlarging blends the two nearest pixel centres.
+#[derive(Clone, Copy, Debug)]
+pub struct Samples {
+    start: f64,
+    end: f64,
+}
+
+impl Samples {
+    /// Maps one axis, centring both the crop and any transparent margins.
+    pub fn axis(source: u32, target: u32, scale: f64) -> impl Iterator<Item = Option<Self>> {
+        let source = f64::from(source);
+        let extent = (source * scale).round().max(1.);
+        let step = source / extent;
+        let width = step.max(1.);
+        let first = ((f64::from(target) - extent) * 0.5).floor();
+        (0..target).map(move |i| {
+            let at = f64::from(i) - first;
+            let centre = (at + 0.5) * step;
+            (0.0..extent).contains(&at).then(|| Self {
+                start: (centre - width * 0.5).max(0.),
+                end: (centre + width * 0.5).min(source),
+            })
+        })
+    }
+
+    /// Source indices in order and how much each one contributes.
+    pub fn weights(self) -> impl Iterator<Item = (usize, f32)> {
+        let parts = self.start.floor() as usize..self.end.ceil() as usize;
+        parts.map(move |i| {
+            let overlap = self.end.min(i as f64 + 1.) - self.start.max(i as f64);
+            (i, (overlap / (self.end - self.start)) as f32)
+        })
+    }
+}
+
+/// Smallest whole extent that can be reduced to the requested size.
+pub fn jpeg_extent(source: u16, scale: f64) -> u16 {
+    (f64::from(source) * scale).ceil().max(1.0) as u16
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,45 +452,4 @@ mod tests {
         // Alone it would have ended one pixel earlier.
         assert_eq!(round(child.end.exact), 12);
     }
-}
-
-/// Part of a source axis contributing to one output pixel. Shrinking averages
-/// all covered pixels. Enlarging blends the two nearest pixel centres.
-#[derive(Clone, Copy, Debug)]
-pub struct Samples {
-    start: f64,
-    end: f64,
-}
-
-impl Samples {
-    /// Maps one axis, centring both the crop and any transparent margins.
-    pub fn axis(source: u32, target: u32, scale: f64) -> impl Iterator<Item = Option<Self>> {
-        let source = f64::from(source);
-        let extent = (source * scale).round().max(1.);
-        let step = source / extent;
-        let width = step.max(1.);
-        let first = ((f64::from(target) - extent) * 0.5).floor();
-        (0..target).map(move |i| {
-            let at = f64::from(i) - first;
-            let centre = (at + 0.5) * step;
-            (0.0..extent).contains(&at).then(|| Self {
-                start: (centre - width * 0.5).max(0.),
-                end: (centre + width * 0.5).min(source),
-            })
-        })
-    }
-
-    /// Source indices in order and how much each one contributes.
-    pub fn weights(self) -> impl Iterator<Item = (usize, f32)> {
-        let parts = self.start.floor() as usize..self.end.ceil() as usize;
-        parts.map(move |i| {
-            let overlap = self.end.min(i as f64 + 1.) - self.start.max(i as f64);
-            (i, (overlap / (self.end - self.start)) as f32)
-        })
-    }
-}
-
-/// Smallest whole extent that can be reduced to the requested size.
-pub fn jpeg_extent(source: u16, scale: f64) -> u16 {
-    (f64::from(source) * scale).ceil().max(1.0) as u16
 }

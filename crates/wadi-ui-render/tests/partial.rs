@@ -26,10 +26,14 @@ use wadi_ui_render::{Painter, PixelOrder};
 const SCALES: [f64; 3] = [1.0, 1.25, 1.6];
 const STEPS: usize = 150;
 
+/// Every third size never loads. So a picture that had another size before keeps it.
 fn pictures() -> impl FnMut(&Image, (u32, u32)) -> ImageLoad {
     let mut cache = std::collections::HashMap::new();
     move |_, size| {
         let load = cache.entry(size).or_insert_with(ImageLoad::default);
+        if (size.0 + size.1).is_multiple_of(3) {
+            return load.clone();
+        }
         load.get_or_init(|| {
             let count = size.0 as usize * size.1 as usize;
             let bytes = (0..count).flat_map(|at| [70, at as u8, 150, 255]).collect();

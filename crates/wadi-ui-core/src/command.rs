@@ -148,7 +148,7 @@ pub enum Shape {
     Box(BoxShape),
     /// A picture at its final size, or a placeholder.
     Image {
-        /// The inside of the border.
+        /// Where all of its pixels are, or the inside of the border for a placeholder.
         rect: PixelRect,
         /// The pixels, if available.
         raster: Option<crate::Raster>,

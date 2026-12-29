@@ -129,12 +129,8 @@ pub fn raster(
         alpha_type: vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied,
         may_have_transparency: true,
     };
-    Ok(wadi_ui_core::Raster::new(Pixmap::from_parts(
-        bytes,
-        width as u16,
-        height as u16,
-        metadata,
-    )))
+    let pixels = Pixmap::from_parts(bytes, width as u16, height as u16, metadata);
+    Ok(wadi_ui_core::Raster::new((width, height), pixels))
 }
 
 /// Draws frames on the CPU, on the calling thread.

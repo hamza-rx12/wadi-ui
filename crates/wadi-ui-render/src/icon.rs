@@ -152,7 +152,7 @@ pub fn icon(xml: &str, (w, h): (u32, u32), fit: Fit) -> Result<Raster, ImageErro
     let mut pixels = Pixmap::new(w as u16, h as u16);
     ctx.flush();
     ctx.render(&mut pixels, &mut Resources::new());
-    Ok(Raster::new(pixels))
+    Ok(Raster::new((w, h), pixels))
 }
 
 fn number(node: Node<'_, '_>, name: &str, default: f64) -> Result<f64, ImageError> {

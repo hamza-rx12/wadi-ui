@@ -394,3 +394,39 @@ fn a_file_is_too_large_if_it_needs_too_much_memory() {
     assert_eq!(try_file("progressive", &jpeg), too_large);
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn a_picture_stays_while_the_one_for_a_new_size_loads() {
+    let app = App::without_system_fonts();
+    let mut ui = ui(&app);
+    let id = put(&mut ui, color(200));
+    finish(&app, &mut ui);
+    let red = Some([200, 0, 0, 255]);
+    ui.tree_mut().set_style(id, square(15.0)).unwrap();
+    ui.draw().unwrap();
+    assert_eq!(ui.tree().image_status(id), Ok(ImageStatus::Loading));
+    // As large as before, in the middle.
+    let nothing = Some([0; 4]);
+    let seen = [1, 2, 11, 12].map(|x| ui.picture().pixel(x, x));
+    assert_eq!(seen, [nothing, red, red, nothing]);
+    // Both sizes count while both are in memory.
+    assert_eq!(app.image_stats().bytes, 4 * (10 * 10 + 15 * 15));
+    finish(&app, &mut ui);
+    assert_eq!(ui.tree().image_status(id), Ok(ImageStatus::Ready));
+
+    // Another picture has nothing to show yet.
+    ui.tree_mut().set(id, Property::Image, color(90)).unwrap();
+    ui.draw().unwrap();
+    assert_eq!(ui.picture().pixel(7, 7).unwrap()[3], 48);
+    finish(&app, &mut ui);
+    assert_eq!(ui.picture().pixel(7, 7), Some([90, 0, 0, 255]));
+
+    // Without room for both, the old one goes first.
+    app.set_image_limit(4 * 15 * 15).unwrap();
+    ui.tree_mut().set_style(id, square(14.0)).unwrap();
+    ui.draw().unwrap();
+    assert_eq!(ui.picture().pixel(7, 7).unwrap()[3], 48);
+    assert_eq!(app.image_stats().bytes, 4 * 14 * 14);
+    finish(&app, &mut ui);
+    assert_eq!(ui.picture().pixel(7, 7), Some([90, 0, 0, 255]));
+}
