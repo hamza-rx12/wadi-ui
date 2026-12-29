@@ -983,6 +983,39 @@ fn a_position_is_found_whatever_the_heights_are() {
 }
 
 #[test]
+fn a_row_that_is_held_stays() {
+    let mut stage = Stage::new(200, 200, 1.0);
+    let all = stage.runtime.signal(plain(1000));
+    let (_, built) = list(&mut stage, &all, BoxStyle::default());
+    stage.draw();
+    let row = built.row(2);
+    let presses = Rc::new(RefCell::new(Vec::new()));
+    let known = Rc::clone(&presses);
+    let note = move |event: &Event| {
+        if let Event::Press(..) | Event::Release(..) | Event::Cancel = event {
+            known.borrow_mut().push(*event);
+        }
+        Reply::Pass
+    };
+    stage.tree().on_event(row, note).unwrap();
+    stage.input(Input::PointerMove { x: 9.0, y: 45.0 });
+    stage.input(Input::ButtonDown(Button::Primary));
+    stage.fingers(5000.0, Duration::ZERO);
+    stage.rest();
+    assert!(stage.view.tree().contains(row));
+    assert_eq!(stage.top(built.row(250)), 0.0);
+    // So it learns that the button is up, and can go.
+    stage.input(Input::ButtonUp(Button::Primary));
+    assert!(matches!(
+        presses.borrow()[..],
+        [Event::Press(..), Event::Release(..)]
+    ));
+    stage.fingers(1.0, Duration::ZERO);
+    stage.rest();
+    assert!(!stage.view.tree().contains(row));
+}
+
+#[test]
 fn a_row_can_replace_the_list() {
     let mut stage = Stage::new(200, 200, 1.0);
     let all = stage.runtime.signal(plain(50));
@@ -1037,6 +1070,7 @@ fn nothing_glides_if_motion_is_reduced() {
     assert!(!stage.view.is_moving());
     assert_eq!(stage.top(parts[0]), -174.0);
     // What gets the focus is there at once too.
+    stage.input(Input::PointerLeave);
     stage.tree().set_focusable(parts[6], true).unwrap();
     stage.key(KeyCode::Tab);
     stage.draw();
@@ -1117,9 +1151,13 @@ fn a_wheel_stops_what_goes_on_alone() {
     stage.draw();
     let top = stage.top(parts[0]);
     assert!(top < -54.0 && stage.view.is_moving());
+    // Two steps are two steps, also if the second one comes while the first one glides.
+    stage.wheel(1.0);
+    stage.draw();
+    stage.draw();
     stage.wheel(1.0);
     stage.rest();
-    assert!((stage.top(parts[0]) - (top - 60.0)).abs() <= 1.0);
+    assert!((stage.top(parts[0]) - (top - 120.0)).abs() <= 1.0);
 }
 
 #[test]

@@ -474,7 +474,7 @@ impl Rows {
             let number = first.number.saturating_sub((above / typical) as usize);
             self.anchor_at(number, top);
         } else if below > far {
-            let number = last.number.saturating_add((below / typical) as usize);
+            let number = last.number + 1 + ((below - self.gap) / typical) as usize;
             self.anchor_at(number.min(self.count - 1), top);
         }
     }
