@@ -510,3 +510,18 @@ fn a_keyboard_can_come_later_than_the_focus() {
     form.session.settle();
     form.expect("ab你", "");
 }
+
+/// Somebody starts an input method while the field is in use already, also with everything selected so
+/// that nothing on the screen changes.
+#[test]
+fn an_input_method_can_start_later() {
+    let mut form = Form::new(["ab", ""], Field::default());
+    form.ctrl(keymap::A);
+    form.session.compositor.desk.unfocus();
+    form.session.settle();
+    form.session.compositor.desk.focus(0);
+    form.session.settle();
+    let method = &form.session.compositor.desk.writing.method;
+    assert_eq!(method.log.last().copied(), Some("on"));
+    assert_eq!(method.field.text, Some(("ab".to_owned(), 2, 0)));
+}

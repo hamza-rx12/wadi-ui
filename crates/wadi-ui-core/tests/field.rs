@@ -1668,3 +1668,77 @@ fn random_edits_never_leave_the_cursor_inside_a_character() {
         }
     }
 }
+
+/// A list builds its rows while it is watched. Fields in them read their text then.
+#[test]
+fn a_letter_does_not_build_the_rows_around_a_field_again() {
+    let mut desk = Desk::new("");
+    let built = Rc::new(Cell::new(0));
+    let texts: Vec<_> = (0..3).map(|n| desk.runtime.signal(n.to_string())).collect();
+    let fields = Rc::new(RefCell::new(Vec::new()));
+    let (count, all, found) = (Rc::clone(&built), texts.clone(), Rc::clone(&fields));
+    let tree = desk.tree();
+    let root = tree.root();
+    let list = tree.add(root, BoxStyle::default()).unwrap();
+    let build = move |tree: &mut Tree, row, item: &wadi_ui_core::Derived<usize>| {
+        count.set(count.get() + 1);
+        let text = &all[item.get()];
+        let field = tree.add_field(row, text, TextStyle::default(), Field::default())?;
+        tree.focus(Some(field))?;
+        tree.select(field, 0..1)?;
+        found.borrow_mut().push(field);
+        Ok(())
+    };
+    tree.bind_list(list, || vec![0, 1, 2], |n| *n, build)
+        .unwrap();
+    desk.draw();
+    assert_eq!(built.get(), 3);
+    let before = desk.view.counters();
+    desk.write("ab");
+    desk.draw();
+    assert_eq!(texts[2].get(), "ab");
+    assert_eq!(built.get(), 3);
+    // Each letter tells the field about its own text, and nothing else.
+    let after = desk.view.counters();
+    assert!(after.bindings - before.bindings <= 2);
+    assert_eq!(after.layouts, before.layouts);
+}
+
+#[test]
+fn a_style_without_sense_does_no_harm() {
+    let strange = [0.0, -5.0, 1e-30, 1e30, f32::MAX, f32::INFINITY, f32::NAN];
+    for scale in [0.1, 1.0, 8.0] {
+        for size in strange {
+            for length in strange {
+                let mut desk = Desk::with("ab مرحبا", 50.0, scale, Field::default());
+                let field = desk.field;
+                let style = TextStyle {
+                    size,
+                    ..TextStyle::default()
+                };
+                // Some of these are refused, and then the old style stays.
+                let _ = desk.tree().set_text_style(field, style);
+                let style = BoxStyle {
+                    padding: Insets::all(length),
+                    border: length,
+                    ..BoxStyle::default()
+                };
+                let _ = desk.tree().set_style(field, style);
+                desk.draw();
+                desk.press("left");
+                desk.press("shift+home");
+                desk.write("c");
+                desk.point((15.0, 15.0));
+                desk.down();
+                desk.up();
+                desk.compose("ni|");
+                desk.draw();
+                desk.view.text_input();
+                desk.press("ctrl+a");
+                desk.press("delete");
+                desk.draw();
+                assert_eq!(desk.text.get(), "");
+            }
+        }
+    }
+}

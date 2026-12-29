@@ -604,6 +604,11 @@ impl Desk {
         self.write_into(Some(&wl));
     }
 
+    /// The input method is gone.
+    pub fn unfocus(&mut self) {
+        self.write_into(None);
+    }
+
     /// Only the keyboard.
     pub fn hand_over(&mut self, index: usize, held: &[u32]) {
         let serial = self.serial();
