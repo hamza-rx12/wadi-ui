@@ -353,17 +353,44 @@ fn an_svg_file_cannot_ask_for_too_much() {
     }
 
     // Another file is not opened, although it is there.
-    let blue = file("blue.png");
+    let other = std::env::temp_dir().join(format!("wadi-other-{}.svg", std::process::id()));
+    let square =
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><path d="M0 0H1V1H0"/></svg>"#;
+    std::fs::write(&other, square).unwrap();
     let image = format!(
         r#"<image href="{}" width="16" height="16"/>"#,
-        blue.display()
+        other.display()
     );
     let xml = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">{image}<path d="M0 0H1V1"/></svg>"#
     );
     put(&mut ui, Image::svg(xml, color));
     finish(&app, &mut ui);
+    std::fs::remove_file(other).unwrap();
     assert_eq!(ui.picture().pixel(5, 5), Some([0; 4]));
+}
+
+#[test]
+fn a_wide_icon_keeps_its_shape_in_the_middle() {
+    let app = App::without_system_fonts();
+    let mut ui = Headless::new(&app, Viewport::new(18, 9, 1.0).unwrap());
+    let part = |x, color| format!(r#"<rect x="{x}" width="3" height="3" fill="{color}"/>"#);
+    let parts = part(0, "#f00") + &part(3, "#0f0") + &part(6, "#00f");
+    let xml = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 3">{parts}</svg>"#);
+    let path = std::env::temp_dir().join(format!("wadi-wide-{}.svg", std::process::id()));
+    std::fs::write(&path, xml).unwrap();
+    for image in [Image::file(&path), Image::file(&path).cover()] {
+        let tree = ui.tree_mut();
+        tree.add_image(tree.root(), image, square(9.0)).unwrap();
+    }
+    finish(&app, &mut ui);
+    std::fs::remove_file(path).unwrap();
+    let seen = |places: [(u32, u32); 5]| places.map(|(x, y)| ui.picture().pixel(x, y).unwrap());
+    let (red, green, blue) = ([255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255]);
+    let whole = seen([(1, 4), (4, 4), (7, 4), (4, 1), (4, 7)]);
+    assert_eq!(whole, [red, green, blue, [0; 4], [0; 4]]);
+    let cut = seen([(10, 1), (16, 1), (13, 4), (10, 7), (16, 7)]);
+    assert_eq!(cut, [green; 5]);
 }
 
 /// One pixel, which is enough to tell pictures apart.
@@ -694,9 +721,10 @@ fn the_picture_that_was_not_used_for_longest_goes_first() {
         app.image_stats().decoded
     };
     assert_eq!([0, 1, 2].map(&mut decoded), [1, 2, 3]);
-    // The first one is used again, so the second one makes room for the fourth.
-    assert_eq!([0, 3, 0].map(&mut decoded), [3, 4, 4]);
-    assert_eq!([1].map(&mut decoded), [5]);
+    // The first one is used again, but it is on the screen while the second one goes.
+    assert_eq!([0, 3].map(&mut decoded), [3, 4]);
+    // So only here the third one goes because the first one was used later.
+    assert_eq!([1, 0, 2].map(&mut decoded), [5, 5, 6]);
     // Nobody sees any of them.
     ui.tree_mut().set(id, Property::Opacity, 0.0).unwrap();
     ui.draw().unwrap();
@@ -721,11 +749,11 @@ fn an_outline_cuts_the_picture_also_at_the_end_of_the_window() {
     let slanted = [(0.3, 0.0), (1.0, 0.0), (0.7, 1.0), (0.0, 1.0)];
     for width in 5..40 {
         // The picture ends with the window, or after it.
-        for over in [0.0, 3.0] {
+        for (over, radius) in [(0.0, 0.0), (3.0, 0.0), (30.0, 0.0), (3.0, 4.0)] {
             let viewport = Viewport::new(width, 20, 1.6).unwrap();
             let mut ui = Headless::new(&app, viewport);
             let style = BoxStyle {
-                radius: 4.0,
+                radius,
                 shrink: 0.0,
                 ..square(width as f32 + over)
             };
@@ -747,6 +775,9 @@ fn an_outline_cuts_the_picture_also_at_the_end_of_the_window() {
         let result = ui.tree_mut().set_outline(id, &[wrong, (0.0, 1.0)]);
         assert!(matches!(result, Err(TreeError::InvalidStyle { .. })));
     }
+    let corners = [(0.5, 0.5); 5000];
+    assert!(ui.tree_mut().set_outline(id, &corners[..4096]).is_ok());
+    assert!(ui.tree_mut().set_outline(id, &corners).is_err());
 }
 
 /// Such as a label over a picture.
@@ -789,11 +820,15 @@ fn only_real_files_of_a_sensible_size_are_read() {
     std::fs::copy(file("blue.png"), &large).unwrap();
     let options = std::fs::File::options().write(true).open(&large);
     options.unwrap().set_len(200 << 20).unwrap();
+    // It could be an SVG.
+    let text = path.join("text");
+    std::fs::write(&text, "<svg>".repeat(300_000)).unwrap();
     let cases = [
         (path.clone(), ImageError::Read),
         (pipe, ImageError::Read),
         (large, ImageError::TooLarge),
         (file("cmyk.jpg"), ImageError::Invalid),
+        (text, ImageError::TooLarge),
     ];
     let id = put(&mut ui, color(1));
     for (name, error) in cases {

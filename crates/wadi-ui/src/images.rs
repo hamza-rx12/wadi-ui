@@ -300,14 +300,17 @@ mod tests {
         let all = [1, 2].map(|red| Image::rgba(1, 1, vec![red; 4]).unwrap());
         let loads = [&all[0], &all[1]].map(|image| images.lock().request(image, (3, 3)));
         let loads = Mutex::new(Vec::from(loads));
-        let (queue, asks) = (images.clone(), all[0].key());
-        queue.work(&Waker::new().unwrap(), |image, size, cancelled| {
-            assert!(!cancelled());
+        let (seen, asks) = (Mutex::new(Vec::new()), all[0].key());
+        images.work(&Waker::new().unwrap(), |image, size, cancelled| {
+            let before = cancelled();
             loads.lock().unwrap().remove(0);
             // The other one is finished before it notices.
-            assert!(image.key() != asks || cancelled());
+            let after = image.key() == asks && cancelled();
+            seen.lock().unwrap().push((before, after));
             decode::read(image, size, &|| false)
         });
+        // A panic in there would only cost the picture.
+        assert_eq!(seen.into_inner().unwrap(), [(false, true), (false, false)]);
         let state = images.lock();
         assert_eq!((state.stats.started, state.stats.decoded), (2, 0));
         assert_eq!((state.entries.len(), state.stats.bytes), (0, 0));
@@ -327,6 +330,22 @@ mod tests {
         drop(images.lock().request(&image, (3, 3)));
         assert!(images.lock().make_room(0));
         assert!(images.lock().jobs.is_empty());
+    }
+
+    /// Such as those of an element that was just removed.
+    #[test]
+    fn pixels_in_a_window_keep_their_room() {
+        let images = Images::default();
+        let image = Image::rgba(1, 1, vec![1; 4]).unwrap();
+        let load = images.lock().request(&image, (3, 3));
+        images.work(&Waker::new().unwrap(), decode::read);
+        let shown = load.get().unwrap().clone().unwrap();
+        drop(load);
+        assert!(!images.lock().make_room(0));
+        assert_eq!(images.lock().stats.bytes, 36);
+        drop(shown);
+        assert!(images.lock().make_room(0));
+        assert_eq!(images.lock().stats.bytes, 0);
     }
 
     #[test]

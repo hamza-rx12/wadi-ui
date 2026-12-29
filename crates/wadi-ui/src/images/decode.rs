@@ -116,6 +116,8 @@ pub(super) fn read(image: &Image, target: Size, cancelled: &dyn Fn() -> bool) ->
             } else if start.starts_with(&[255, 216]) {
                 task.jpeg(input)
             } else if start.contains(&b'<') {
+                // One byte more is enough to see that it is too long.
+                let mut input = input.take(svg::MAX_TEXT as u64 + 1);
                 let mut xml = String::new();
                 input.read_to_string(&mut xml).map_err(|_| Invalid)?;
                 svg::draw(&xml, target, image.fit)
@@ -282,5 +284,24 @@ fn horizontal(bytes: &[u8], channels: usize, x: &[Option<Samples>], out: &mut [P
                 weight,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_that_takes_too_long_is_given_up() {
+        let mut task = Task {
+            target: (3, 3),
+            fit: Fit::Contain,
+            end: Instant::now() + 60 * TIME,
+            cancelled: &|| false,
+        };
+        assert!(task.bytes((1, 1), 4, &[0; 4]).is_ok());
+        task.end = Instant::now();
+        let result = task.bytes((1, 1), 4, &[0; 4]);
+        assert!(matches!(result, Err(Timeout)));
     }
 }

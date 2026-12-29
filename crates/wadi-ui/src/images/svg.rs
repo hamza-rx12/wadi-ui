@@ -15,7 +15,7 @@ use super::Size;
 use super::decode::{Result, allow};
 
 /// The longest text of a file, and how long it may get when each reference is replaced by a copy.
-const MAX_TEXT: usize = 1024 * 1024;
+pub(super) const MAX_TEXT: usize = 1024 * 1024;
 const MAX_COPIES: usize = 4 * MAX_TEXT;
 /// How many elements may be inside of each other, also through references. Each needs some stack.
 const MAX_DEPTH: usize = 64;
@@ -54,7 +54,7 @@ pub(super) fn draw(xml: &str, target: Size, fit: Fit) -> Result<Raster> {
         ..Default::default()
     };
     let document = Document::parse_with_options(xml, options).map_err(|_| Invalid)?;
-    References::new(&document)?.expand(document.root_element(), 0)?;
+    check(&document)?;
     // An icon cannot open other files.
     let options = Options {
         image_href_resolver: ImageHrefResolver {
@@ -87,6 +87,12 @@ pub(super) fn draw(xml: &str, target: Size, fit: Fit) -> Result<Raster> {
     );
     resvg::render(&tree, place, &mut pixels.as_mut());
     wadi_ui_render::raster(target, pixels.take())
+}
+
+/// Whether `usvg` can read it in a short time.
+fn check(document: &Document) -> Result<()> {
+    let mut references = References::new(document)?;
+    references.expand(document.root_element(), 0).map(|_| ())
 }
 
 /// What a file becomes when each reference is replaced by a copy.
@@ -335,6 +341,46 @@ impl Work {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Behind it are other limits, but they come too late.
+    #[test]
+    fn a_file_is_refused_before_anything_is_made_of_it() {
+        let result = |inside: &str| {
+            let xml = format!(r#"<svg xmlns="{SVG}">{inside}</svg>"#);
+            check(&Document::parse(&xml).unwrap())
+        };
+        let nested = |depth: usize| "<g>".repeat(depth) + &"</g>".repeat(depth);
+        // Each uses the one before, and is itself inside of nothing.
+        let chain = |length: usize| -> String {
+            let link = |n| format!(r##"<g id="a{}"><use href="#a{n}"/></g>"##, n + 1);
+            (0..length).map(link).collect()
+        };
+        let copies = |levels: usize| -> String {
+            let inside = |n| format!(r##"<use href="#a{n}"/>"##).repeat(10);
+            let level = |n| format!(r#"<g id="a{}">{}</g>"#, n + 1, inside(n));
+            (0..levels).map(level).collect()
+        };
+        for good in [
+            nested(MAX_DEPTH),
+            chain(MAX_DEPTH / 2),
+            copies(3),
+            "<style>.a{font-size:12px}</style>".into(),
+            r#"<path id="p99999999" class="a99999999" data-x="99999999" d="M0 0a8 8 0 018 8"/>"#
+                .into(),
+        ] {
+            assert_eq!(result(&good), Ok(()), "{good}");
+        }
+        for bad in [
+            nested(MAX_DEPTH + 1),
+            chain(MAX_DEPTH),
+            copies(7),
+            "<style>rect{font-size:1e38px}</style>".into(),
+            r#"<path d="M0 0a1e38 8 0 0 0 5 5"/>"#.into(),
+            r#"<rect rx="1e38"/>"#.into(),
+        ] {
+            assert_eq!(result(&bad), Err(TooLarge), "{bad}");
+        }
+    }
 
     #[test]
     fn huge_numbers_are_found_and_names_are_not_numbers() {
