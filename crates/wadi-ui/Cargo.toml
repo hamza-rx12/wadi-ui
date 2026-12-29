@@ -47,5 +47,9 @@ harness = false
 name = "scroll"
 harness = false
 
+[[bench]]
+name = "typing"
+harness = false
+
 [lints]
 workspace = true

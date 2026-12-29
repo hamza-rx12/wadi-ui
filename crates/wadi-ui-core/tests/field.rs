@@ -918,7 +918,8 @@ fn the_pointer_selects() {
     desk.input(Input::ButtonUp(Button::Middle));
     desk.expect("two three|one two three");
     assert_eq!(desk.view.tree().focused(), Some(desk.field));
-    // It selects nothing on its way.
+    // It selects nothing on its way, also if there is nothing to paste.
+    desk.selected = None;
     desk.input(Input::ButtonDown(Button::Middle, desk.now));
     desk.point(end);
     desk.input(Input::ButtonUp(Button::Middle));
