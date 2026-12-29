@@ -157,20 +157,33 @@ impl Seats {
         self.keyboards().filter_map(repeat).collect()
     }
 
-    fn seat(&mut self, wl: &WlSeat, more: impl FnOnce() -> (Devices, Option<Method>)) -> &mut Seat {
-        let known = self.seats.iter().position(|seat| seat.wl == *wl);
-        let at = known.unwrap_or_else(|| {
-            let (devices, method) = more();
-            self.seats.push(Seat {
-                wl: wl.clone(),
-                devices,
-                method,
-                pointer: None,
-                keyboard: None,
-            });
-            self.seats.len() - 1
+    fn seat(&mut self, wl: &WlSeat) -> Option<&mut Seat> {
+        self.seats.iter_mut().find(|seat| seat.wl == *wl)
+    }
+}
+
+impl State {
+    /// The seats that were there before this program.
+    pub(crate) fn add_seats(&mut self, queue: &QueueHandle<Self>) {
+        for wl in self.seats.known.seats() {
+            self.add_seat(queue, wl);
+        }
+    }
+
+    /// A compositor may only say once which window has the focus, so this does not wait for a
+    /// keyboard. An input method does not need one either.
+    fn add_seat(&mut self, queue: &QueueHandle<Self>, wl: WlSeat) {
+        if self.seats.seat(&wl).is_some() {
+            return;
+        }
+        let writing = self.writing.as_ref();
+        self.seats.seats.push(Seat {
+            devices: self.clipboards.devices(queue, &wl),
+            method: writing.map(|all| Method::new(all, queue, &wl)),
+            wl,
+            pointer: None,
+            keyboard: None,
         });
-        &mut self.seats[at]
     }
 }
 
@@ -184,7 +197,9 @@ impl SeatHandler for State {
         &mut self.seats.known
     }
 
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlSeat) {}
+    fn new_seat(&mut self, _: &Connection, queue: &QueueHandle<Self>, wl: WlSeat) {
+        self.add_seat(queue, wl);
+    }
 
     fn new_capability(
         &mut self,
@@ -193,11 +208,6 @@ impl SeatHandler for State {
         wl: WlSeat,
         capability: Capability,
     ) {
-        let more = || {
-            let writing = self.writing.as_ref();
-            let method = writing.map(|all| Method::new(all, queue, &wl));
-            (self.clipboards.devices(queue, &wl), method)
-        };
         match capability {
             Capability::Pointer => {
                 let surface = self.seats.compositor.create_surface(queue);
@@ -206,18 +216,22 @@ impl SeatHandler for State {
                 let known = &mut self.seats.known;
                 let pointer =
                     known.get_pointer_with_theme::<_, ()>(queue, &wl, shm, surface, theme);
-                self.seats.seat(&wl, more).pointer = pointer.ok().map(|pointer| Mouse {
-                    pointer,
-                    on: None,
-                    cursor: None,
-                });
+                if let Some(seat) = self.seats.seat(&wl) {
+                    seat.pointer = pointer.ok().map(|pointer| Mouse {
+                        pointer,
+                        on: None,
+                        cursor: None,
+                    });
+                }
             }
             Capability::Keyboard => {
-                self.seats.seat(&wl, more).keyboard = Some(Keyboard {
-                    wl: wl.get_keyboard(queue, Typed),
-                    keys: Keys::default(),
-                    on: None,
-                });
+                if let Some(seat) = self.seats.seat(&wl) {
+                    seat.keyboard = Some(Keyboard {
+                        wl: wl.get_keyboard(queue, Typed),
+                        keys: Keys::default(),
+                        on: None,
+                    });
+                }
             }
             _ => {}
         }
@@ -230,8 +244,7 @@ impl SeatHandler for State {
         wl: WlSeat,
         capability: Capability,
     ) {
-        let mut seats = self.seats.seats.iter_mut();
-        let Some(seat) = seats.find(|seat| seat.wl == wl) else {
+        let Some(seat) = self.seats.seat(&wl) else {
             return;
         };
         let event = match capability {

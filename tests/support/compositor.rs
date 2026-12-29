@@ -83,6 +83,8 @@ pub struct Offer {
     pub fractional: bool,
     /// Somebody with a pointer and a keyboard.
     pub seat: bool,
+    /// A pointer and a keyboard. Without them the seat is empty.
+    pub devices: bool,
     /// The compositor knows the shapes of pointers by name.
     pub shapes: bool,
     /// It can blur what is behind a window.
@@ -97,6 +99,7 @@ pub const EVERYTHING: Offer = Offer {
     windows: 6,
     fractional: true,
     seat: true,
+    devices: true,
     shapes: true,
     blur: true,
     writing: true,
@@ -128,6 +131,7 @@ pub struct Desk {
     pub requests: usize,
     serial: u32,
     seats: Vec<WlSeat>,
+    devices: Capability,
     pub pointers: Vec<WlPointer>,
     pub keyboards: Vec<WlKeyboard>,
     /// The shapes that windows chose for the pointer.
@@ -274,6 +278,10 @@ impl Compositor {
             requests: 0,
             serial: 0,
             seats: Vec::new(),
+            devices: match offer.devices {
+                true => Capability::Pointer | Capability::Keyboard,
+                false => Capability::empty(),
+            },
             pointers: Vec::new(),
             keyboards: Vec::new(),
             cursors: Vec::new(),
@@ -586,11 +594,22 @@ impl Desk {
 
     /// Gives the keyboard to a surface. Some keys can be held already.
     pub fn type_into(&mut self, index: usize, held: &[u32]) {
+        self.focus(index);
+        self.hand_over(index, held);
+    }
+
+    /// Only says that input methods write into this surface now. There may be no keyboard.
+    pub fn focus(&mut self, index: usize) {
+        let wl = self.surfaces[index].wl.clone();
+        self.write_into(Some(&wl));
+    }
+
+    /// Only the keyboard.
+    pub fn hand_over(&mut self, index: usize, held: &[u32]) {
         let serial = self.serial();
         let held = held.iter().flat_map(|key| key.to_ne_bytes()).collect();
         let wl = self.surfaces[index].wl.clone();
         self.keyboard().enter(serial, &wl, held);
-        self.write_into(Some(&wl));
         self.typed = Some(wl);
         self.modifiers(0, 0);
     }
@@ -829,7 +848,7 @@ impl GlobalDispatch<WlSeat, ()> for Desk {
         init: &mut DataInit<'_, Self>,
     ) {
         let seat = init.init(resource, ());
-        seat.capabilities(Capability::Pointer | Capability::Keyboard);
+        seat.capabilities(desk.devices);
         desk.seats.push(seat);
     }
 }

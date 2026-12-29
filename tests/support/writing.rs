@@ -58,7 +58,7 @@ pub struct Writing {
 #[derive(Default)]
 pub struct Method {
     pub wl: Option<ZwpTextInputV3>,
-    on: Option<WlSurface>,
+    pub on: Option<WlSurface>,
     /// So many messages came from the window.
     pub messages: u32,
     pub field: Field,

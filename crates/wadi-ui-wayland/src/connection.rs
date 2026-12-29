@@ -148,6 +148,7 @@ impl Wayland {
             state,
             next: 0,
         };
+        wayland.state.add_seats(&handle);
         // Until here, only their number is known.
         wayland.queue.roundtrip(&mut wayland.state).map_err(lost)?;
         Ok(wayland)

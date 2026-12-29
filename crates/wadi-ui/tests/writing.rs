@@ -14,7 +14,7 @@ use std::io::{Read, Write};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use compositor::{EVERYTHING, Offer, keymap};
+use compositor::{Capability, EVERYTHING, Offer, keymap};
 use session::{Session, options};
 use wadi_ui::{BoxStyle, Direction, ElementId, Field, Insets, Property, Signal, TextStyle, Window};
 
@@ -60,7 +60,10 @@ impl Form {
             fields
         });
         session.settle();
-        session.compositor.desk.type_into(0, &[]);
+        match offer.devices {
+            true => session.compositor.desk.type_into(0, &[]),
+            false => session.compositor.desk.focus(0),
+        }
         session.settle();
         Self {
             session,
@@ -487,4 +490,23 @@ fn an_accent_waits_for_its_letter_but_not_for_a_click() {
     click(&mut form, 45.0);
     form.press(&[E, ACUTE, E]);
     form.expect("é", "eé");
+}
+
+/// A compositor says only once that a window has the focus. There may be no keyboard yet.
+#[test]
+fn a_keyboard_can_come_later_than_the_focus() {
+    let offer = Offer {
+        devices: false,
+        ..EVERYTHING
+    };
+    let mut form = Form::on(offer, ["ab", ""], Field::default());
+    let desk = &mut form.session.compositor.desk;
+    assert!(desk.keyboards.is_empty() && desk.writing.method.on.is_some());
+    desk.plug(Capability::Pointer | Capability::Keyboard);
+    form.session.settle();
+    form.session.compositor.desk.hand_over(0, &[]);
+    form.session.settle();
+    form.session.compositor.desk.compose(Some("你"), None, 0);
+    form.session.settle();
+    form.expect("ab你", "");
 }
