@@ -13,6 +13,9 @@ use crate::{ElementId, TreeError};
 
 /// So far one step of a wheel goes, and one press of an arrow key, in logical pixels.
 const STEP: f32 = 60.0;
+
+/// No device goes so far at once. Places and row numbers are exact up to here.
+const FARTHEST: f32 = 1e9;
 const LINE: f32 = 40.0;
 
 /// This much of the page stays in sight when the next one comes.
@@ -458,6 +461,7 @@ impl Tree {
         if !by.is_finite() {
             return;
         }
+        let by = by.clamp(-FARTHEST, FARTHEST);
         let Some(id) = self.that_can_go(path, by.into()) else {
             return;
         };

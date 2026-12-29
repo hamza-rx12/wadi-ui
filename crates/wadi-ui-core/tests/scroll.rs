@@ -1047,6 +1047,48 @@ fn a_row_that_is_held_stays() {
 }
 
 #[test]
+fn no_distance_is_too_far() {
+    let far = [f32::MAX, 1e18, 1e10, f32::INFINITY, f32::NAN];
+    for by in far.into_iter().flat_map(|by| [by, -by]) {
+        for has_steps in [false, true] {
+            for is_list in [false, true] {
+                let mut stage = Stage::new(200, 200, 1.0);
+                let all = stage.runtime.signal(plain(100_000));
+                let (area, _) = match is_list {
+                    true => list(&mut stage, &all, BoxStyle::default()),
+                    false => (page(&mut stage).0, Built::default()),
+                };
+                let place = stage.tree().scrolled(area).unwrap();
+                stage.draw();
+                stage.input(Input::PointerMove { x: 9.0, y: 9.0 });
+                // From the start and from the middle.
+                for position in [0.0, 0.5] {
+                    stage.tree().scroll_to(area, position).unwrap();
+                    stage.rest();
+                    match has_steps {
+                        true => stage.wheel(by),
+                        false => {
+                            stage.fingers(by, ms(8));
+                            stage.fingers(by, ms(16));
+                            stage.input(Input::ScrollEnd(ms(17)));
+                        }
+                    }
+                    stage.rest();
+                    let at = place.get().position;
+                    let to = match by {
+                        by if !by.is_finite() => position,
+                        by if by > 0.0 => 1.0,
+                        _ => 0.0,
+                    };
+                    let context = format!("{by} {has_steps} {is_list} {position}");
+                    assert!((at - to).abs() < 0.001, "{at}, not {to}: {context}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn nothing_flies_past_its_end() {
     // A page that loses its lower half while it glides.
     for wait in 1..8 {
