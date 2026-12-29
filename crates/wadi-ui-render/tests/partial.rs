@@ -133,7 +133,8 @@ fn writing_draws_all_that_it_changes() {
     });
     let sum = |part: usize| results.iter().map(|result| result[part]).sum::<u64>();
     let steps = (results.len() * STEPS) as u64;
-    assert!(sum(0) > steps / 2, "{} frames in {steps} steps", sum(0));
+    // Many keys change nothing, such as those that go beyond an end.
+    assert!(sum(0) > steps / 3, "{} frames in {steps} steps", sum(0));
     // The field is small, and mostly only a part of it changes.
     assert!(sum(2) < sum(3) / 5, "{} of {} pixels", sum(2), sum(3));
 }
