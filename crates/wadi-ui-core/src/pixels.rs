@@ -323,6 +323,10 @@ impl ChildSpans {
 /// The two spans of an element that is drawn somewhere else than where layout put it. `by` is not
 /// rounded.
 pub(crate) fn shifted((x, y): (Span, Span), by: (f64, f64)) -> (Span, Span) {
+    // Nearly always. Rounding takes longer than everything else here.
+    if by == (0.0, 0.0) {
+        return (x, y);
+    }
     (x.moved(round(by.0)), y.moved(round(by.1)))
 }
 

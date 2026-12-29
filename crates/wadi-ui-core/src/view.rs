@@ -531,6 +531,7 @@ impl Collector<'_> {
         if !element.is_transformed() {
             return self.visit_box(id, x, y, visible);
         }
+        // Nothing of it is left.
         if element.style.scale == 0.0 {
             return PixelRect::EMPTY;
         }
@@ -715,11 +716,15 @@ impl Collector<'_> {
             let rect = raster.as_ref().map_or(rect, place);
             covered = self.push(id, hint, Shape::Image { rect, raster, tint }, visible);
         }
+        let has_leaving = !self.elements.at(id.index()).leaving().is_empty();
         let mut children = ChildSpans::new((x, y), (inner_x, inner_y));
         let mut ring = None;
         let mut index = 0;
         while let Some(child) = self.elements.at(id.index()).children.get(index).copied() {
-            covered = covered.union(self.visit_leaving(id, index..index + 1, &children, visible));
+            if has_leaving {
+                let leaving = self.visit_leaving(id, index..index + 1, &children, visible);
+                covered = covered.union(leaving);
+            }
             let element = self.elements.at(child.index());
             let radius = element.style.radius;
             let place = children.next(element.place);
@@ -737,7 +742,10 @@ impl Collector<'_> {
             }
             index += 1;
         }
-        covered = covered.union(self.visit_leaving(id, index..usize::MAX, &children, visible));
+        if has_leaving {
+            let leaving = self.visit_leaving(id, index..usize::MAX, &children, visible);
+            covered = covered.union(leaving);
+        }
         // Over the neighbours, which can be close.
         if let Some((ring, transform)) = ring {
             let outer = std::mem::replace(&mut self.transform, transform);

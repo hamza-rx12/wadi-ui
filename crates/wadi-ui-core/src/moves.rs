@@ -142,7 +142,9 @@ impl Element {
 
     /// Whether it is drawn larger, smaller or turned.
     pub(crate) fn is_transformed(&self) -> bool {
-        self.style.scale != 1.0 || self.style.rotation % 360.0 != 0.0
+        let turned = self.style.rotation;
+        // Most are not, and `%` is slow.
+        self.style.scale != 1.0 || (turned != 0.0 && turned % 360.0 != 0.0)
     }
 
     /// The same as numbers. `middle` is that of its box.
@@ -180,8 +182,8 @@ impl Element {
 /// Motion. An application says once how something moves. After that no function of it runs until
 /// everything is where it should be.
 ///
-/// Time only goes on in frames that somebody can see. So a hidden window does not wake up, and what
-/// was on its way there is over when the window is shown again.
+/// Everything moves in frames that somebody can see, and never wakes a hidden window. What was on its
+/// way there is over when the window is shown again.
 ///
 /// ```
 /// # use std::time::Duration;
