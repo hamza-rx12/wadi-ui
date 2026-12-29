@@ -42,6 +42,10 @@ const MAX_BOUNCE: f32 = 0.8;
 /// That is less than a pixel for everything that fits on a screen.
 const SETTLED: f64 = 10.7;
 
+/// So many seconds after a new end was set, nothing is left of the old speed. Otherwise a slow motion
+/// after a quick one would go on the wrong way for long, and far.
+const CARRIED: f64 = 0.25;
+
 impl Motion {
     /// No motion: a new value is there at once.
     pub const NONE: Self = Self(Kind::Jump);
@@ -190,16 +194,17 @@ impl Motion {
                 let length = length.as_secs_f64();
                 let (part, way) = (time / length, to - from);
                 let (done, pace) = curve.at(part);
+                let (value, pace) = (from + way * done, way * pace / length);
+                let carried = CARRIED.min(length);
+                if speed == 0.0 || time >= carried {
+                    return (value, pace);
+                }
                 // Without this it would take the speed of the curve at once. What is added is 0 at
                 // both ends, and has no speed at the end.
-                let extra = match speed {
-                    0.0 => 0.0,
-                    _ => speed * length - way * curve.at(0.0).1,
-                };
-                let left = 1.0 - part;
-                let value = from + way * done + extra * part * left * left;
-                let pace = way * pace + extra * left * (1.0 - 3.0 * part);
-                (value, pace / length)
+                let extra = speed - way * curve.at(0.0).1 / length;
+                let (part, left) = (time / carried, 1.0 - time / carried);
+                let value = value + extra * time * left * left;
+                (value, pace + extra * left * (1.0 - 3.0 * part))
             }
             Kind::Spring { response, bounce } => {
                 // The exact answer for a weight on a spring with friction, so no step is too long.

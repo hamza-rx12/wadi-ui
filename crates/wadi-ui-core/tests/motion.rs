@@ -938,3 +938,32 @@ fn a_picture_gets_its_last_size_even_if_the_last_frame_changes_nothing() {
     assert!(!stage.view.is_moving());
     assert_eq!(asked.take(), [(20, 20), (20, 60)]);
 }
+
+#[test]
+fn a_slow_motion_after_a_quick_one_does_not_shoot_over_its_end() {
+    let mut stage = Stage::new();
+    let card = stage.add(20.0, 20.0);
+    let quick = Motion::over(ms(50), Curve::Linear);
+    let slow = Motion::over(ms(10_000), Curve::Linear);
+    stage.tree().animate(card, Property::Offset, quick).unwrap();
+    stage.after(ms(0));
+    stage
+        .tree()
+        .set(card, Property::Offset, Offset::new(100.0, 0.0))
+        .unwrap();
+    stage.after(ms(0));
+    stage.after(ms(25));
+    stage.tree().animate(card, Property::Offset, slow).unwrap();
+    stage
+        .tree()
+        .set(card, Property::Offset, Offset::default())
+        .unwrap();
+    let mut farthest = 0.0_f32;
+    while stage.view.is_moving() {
+        stage.after(ms(16));
+        farthest = farthest.max(stage.at(card).0);
+    }
+    // It was at 50, and had 50 to go.
+    assert!(farthest < 150.0, "{farthest}");
+    assert_eq!(stage.at(card), (0.0, 0.0));
+}
