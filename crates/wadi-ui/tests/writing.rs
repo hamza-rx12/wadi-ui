@@ -160,7 +160,10 @@ fn an_own_text_is_pasted_at_once() {
 #[test]
 fn a_text_from_another_application_comes_in_parts() {
     let mut form = Form::new(["ab", "other"], Field::default());
-    form.press(&[keymap::LEFT]);
+    // What we copied ourselves before does not count any more.
+    form.ctrl(keymap::A);
+    form.ctrl(keymap::C);
+    form.press(&[keymap::END, keymap::LEFT]);
     for from in [COPIED, SELECTED] {
         form.session.compositor.copy_elsewhere(from, &NAMES);
     }
@@ -271,6 +274,8 @@ fn an_input_method_writes_into_the_field_with_the_focus() {
     let method = &form.session.compositor.desk.writing.method;
     assert_eq!(method.field.text, Some(("一段".to_owned(), 3, 3)));
     assert!(method.field.cursor[0] < x);
+    // It was not the method that did this.
+    assert!(method.field.changed_by_others);
 
     let pictures = form.session.compositor.desk.surfaces[0].pictures;
     form.session.compositor.desk.compose(None, Some("ni"), 2);
@@ -286,6 +291,7 @@ fn an_input_method_writes_into_the_field_with_the_focus() {
     form.expect("一你段", "x");
     let method = &form.session.compositor.desk.writing.method;
     assert_eq!(method.field.text, Some(("一你段".to_owned(), 6, 6)));
+    assert!(!method.field.changed_by_others);
     assert_eq!(method.log, ["on"]);
 }
 
@@ -516,12 +522,75 @@ fn a_keyboard_can_come_later_than_the_focus() {
 #[test]
 fn an_input_method_can_start_later() {
     let mut form = Form::new(["ab", ""], Field::default());
-    form.ctrl(keymap::A);
+    // The one before ends while it writes.
+    form.session.compositor.desk.compose(None, Some("ni"), 2);
+    form.session.settle();
+    assert_eq!(form.shown(), "abni");
     form.session.compositor.desk.unfocus();
     form.session.settle();
+    assert_eq!(form.shown(), "ab");
+    form.ctrl(keymap::A);
     form.session.compositor.desk.focus(0);
     form.session.settle();
     let method = &form.session.compositor.desk.writing.method;
     assert_eq!(method.log.last().copied(), Some("on"));
     assert_eq!(method.field.text, Some(("ab".to_owned(), 2, 0)));
+}
+
+/// A message to the compositor ends at a zero, and an application can set any text.
+#[test]
+fn a_text_with_a_zero_does_no_harm() {
+    let mut form = Form::new(["a\0b", ""], Field::default());
+    let field = &form.session.compositor.desk.writing.method.field;
+    assert_eq!(field.text, Some(("a b".to_owned(), 3, 3)));
+    form.ctrl(keymap::A);
+    form.ctrl(keymap::C);
+    let desk = &mut form.session.compositor.desk;
+    let mut pipe = desk.paste_elsewhere(COPIED, "text/plain").unwrap();
+    form.session.settle();
+    let mut text = String::new();
+    pipe.read_to_string(&mut text).unwrap();
+    assert_eq!(text, "a\0b");
+}
+
+/// The other side can answer while nothing else happens, and it can read slowly.
+#[test]
+fn the_other_application_wakes_a_window_that_sleeps() {
+    let long = "a".repeat(200_000);
+    let mut form = Form::new([&long, ""], Field::default());
+    let soon = Duration::from_millis(30);
+    let second = Duration::from_secs(1);
+
+    form.ctrl(keymap::A);
+    let desk = &mut form.session.compositor.desk;
+    let mut pipe = desk.paste_elsewhere(SELECTED, "text/plain").unwrap();
+    form.session.settle();
+    let reader = std::thread::spawn(move || {
+        std::thread::sleep(soon);
+        let mut text = String::new();
+        pipe.read_to_string(&mut text).unwrap();
+        text.len()
+    });
+    let start = Instant::now();
+    while !reader.is_finished() {
+        form.session.app.turn(Some(second)).unwrap();
+        assert!(start.elapsed() < second);
+    }
+    assert_eq!(reader.join().unwrap(), long.len());
+
+    form.session.compositor.copy_elsewhere(COPIED, &NAMES);
+    form.focus(Some(1));
+    form.ctrl(keymap::V);
+    let (_, pipe) = form.session.compositor.desk.writing.copied.asked.remove(0);
+    let writer = std::thread::spawn(move || {
+        std::thread::sleep(soon);
+        std::fs::File::from(pipe).write_all(b"late").unwrap();
+    });
+    let start = Instant::now();
+    while form.texts[1].with(String::is_empty) {
+        form.session.app.turn(Some(second)).unwrap();
+        assert!(start.elapsed() < second);
+    }
+    writer.join().unwrap();
+    assert_eq!(form.texts[1].get(), "late");
 }

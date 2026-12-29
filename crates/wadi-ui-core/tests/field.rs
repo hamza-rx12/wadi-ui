@@ -916,6 +916,26 @@ fn the_pointer_selects() {
     desk.input(Input::ButtonUp(Button::Middle));
     desk.expect("two three|one two three");
     assert_eq!(desk.view.tree().focused(), Some(desk.field));
+    // It selects nothing on its way.
+    desk.input(Input::ButtonDown(Button::Middle, desk.now));
+    desk.point(end);
+    desk.input(Input::ButtonUp(Button::Middle));
+    assert!(!desk.state().contains('['), "{}", desk.state());
+
+    // A border and room around the text move all letters.
+    let mut desk = Desk::new("one two three");
+    let field = desk.field;
+    let style = BoxStyle {
+        border: 20.0,
+        padding: Insets::all(7.0),
+        ..*desk.view.tree().style(field).unwrap()
+    };
+    desk.tree().set_style(field, style).unwrap();
+    desk.draw();
+    let place = desk.beside("one t");
+    desk.point((place.0 + 27.0, place.1 + 27.0));
+    desk.down();
+    desk.expect("one t|wo three");
 }
 
 #[test]
@@ -967,6 +987,20 @@ fn a_long_line_follows_the_cursor() {
             }
         }
         assert_eq!(left_of_text(&mut desk), at_end);
+        // The line only moves if the cursor would leave.
+        desk.press("left");
+        desk.press("left");
+        assert_eq!(left_of_text(&mut desk), at_end);
+        desk.press("end");
+        // A shorter line leaves no room at its end.
+        let side = |desk: &mut Desk| {
+            let cursor = desk.cursor().unwrap();
+            [cursor.left, cursor.right]
+        };
+        let before = side(&mut desk);
+        desk.press("back");
+        assert_eq!(side(&mut desk), before);
+        desk.press("ctrl+z");
         // Without the focus, it shows the start.
         desk.tree().focus(None).unwrap();
         let away = left_of_text(&mut desk);
@@ -1766,4 +1800,81 @@ fn one_key_deletes_what_a_reader_sees_as_one() {
         desk.press("delete");
         desk.expect("a|b");
     }
+}
+
+/// One step takes back what somebody did in one go.
+#[test]
+fn a_step_is_a_word_or_what_was_done_at_one_place() {
+    let mut desk = Desk::new("");
+    desk.write("one two");
+    desk.press("ctrl+z");
+    desk.expect("one |");
+    desk.press("ctrl+z");
+    desk.expect("|");
+    // Whoever goes away and comes back begins something new.
+    desk.write("ab");
+    desk.press("left");
+    desk.press("right");
+    desk.write("c");
+    desk.press("ctrl+z");
+    desk.expect("ab|");
+    // Only so many steps are kept.
+    let mut desk = Desk::new("");
+    desk.write(&"a ".repeat(150));
+    for _ in 0..150 {
+        desk.press("ctrl+z");
+    }
+    desk.expect(&format!("{}|", "a ".repeat(50)));
+}
+
+/// An application can set what nobody could write. The cursor still gets past everything.
+#[test]
+fn the_cursor_gets_past_letters_that_are_not_shown() {
+    for text in [
+        "a\r\nb",
+        "\r\n",
+        "a\0\u{301}b",
+        "\r\nا\r\n",
+        "a\u{2028}\u{301}\r\n",
+    ] {
+        let mut desk = Desk::new(text);
+        let stops = characters(text);
+        for start in ["home", "end"] {
+            let mut seen = Vec::new();
+            for key in ["left", "right"] {
+                desk.press(start);
+                for _ in 0..stops.len() {
+                    seen.push(desk.view.tree().selection(desk.field).unwrap().start);
+                    desk.press(key);
+                }
+            }
+            assert!(
+                seen.iter().all(|at| stops.contains(at)),
+                "{text:?} {seen:?}"
+            );
+            let ends = [0, text.len()];
+            assert!(ends.iter().all(|at| seen.contains(at)), "{text:?} {seen:?}");
+        }
+    }
+}
+
+#[test]
+fn an_input_method_deletes_on_both_sides() {
+    let mut desk = Desk::new("abcdef");
+    let field = desk.field;
+    desk.tree().select(field, 3..3).unwrap();
+    let delete = |desk: &mut Desk, delete, enter: &str| {
+        desk.input(Input::Compose(Composition {
+            delete,
+            enter: enter.to_owned(),
+            ..Composition::default()
+        }));
+    };
+    delete(&mut desk, (1, 2), "");
+    desk.expect("ab|f");
+    delete(&mut desk, (0, 1), "x");
+    desk.expect("abx|");
+    // More than there is.
+    delete(&mut desk, (usize::MAX, usize::MAX), "");
+    desk.expect("|");
 }

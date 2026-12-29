@@ -487,6 +487,55 @@ mod tests {
         assert_eq!(all.pipes().count(), 0);
     }
 
+    /// Reads from the other end until this is over, and returns what a field would get.
+    fn here(all: &mut Clipboards, pipe: OwnedFd) -> Option<String> {
+        let runtime = wadi_ui_core::Runtime::new();
+        let viewport = wadi_ui_core::Viewport::new(10, 10, 1.0).unwrap();
+        let field = wadi_ui_core::View::new(viewport, &runtime).tree().root();
+        let way = Way::Here {
+            pipe: pipe.into(),
+            bytes: Vec::new(),
+            surface: SurfaceId(0),
+            field,
+        };
+        let start = Instant::now();
+        all.start(way, start);
+        loop {
+            let arrived = all.go_on(start).pop();
+            if all.transfers.is_empty() {
+                return arrived.map(|event| match event {
+                    Event::Input(_, Input::Paste(_, text)) => text,
+                    other => panic!("{other:?}"),
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn a_text_without_an_end_is_cut_off() {
+        let (read, mut write) = pipe().unwrap();
+        let endless = std::thread::spawn(move || {
+            let part = [b'a'; 4096];
+            let mut count = 0;
+            while count < 4 * MAX_PASTED && write.write_all(&part).is_ok() {
+                count += part.len();
+            }
+        });
+        let text = here(&mut empty(), read.into()).unwrap();
+        assert!((MAX_PASTED..MAX_PASTED + 5000).contains(&text.len()));
+        endless.join().unwrap();
+    }
+
+    #[test]
+    fn half_a_text_is_no_text() {
+        let (mut ours, mut theirs) = std::os::unix::net::UnixStream::pair().unwrap();
+        theirs.write_all(b"ha").unwrap();
+        // What nobody read when the other side ends makes this an error and not an end.
+        ours.write_all(b"x").unwrap();
+        drop(theirs);
+        assert_eq!(here(&mut empty(), ours.into()), None);
+    }
+
     #[test]
     fn bytes_become_text() {
         assert_eq!(decode("né 你".into()), "né 你");

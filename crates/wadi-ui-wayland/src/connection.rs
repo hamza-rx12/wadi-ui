@@ -53,7 +53,7 @@ use crate::{Monitor, MonitorId, PopupPlace, RoleEvent, SurfaceRole, WaylandError
 
 /// Names one surface of a connection. It is never used again after the surface is closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SurfaceId(u64);
+pub struct SurfaceId(pub(crate) u64);
 
 /// Something that the application has to know.
 #[derive(Clone, Debug, PartialEq)]
