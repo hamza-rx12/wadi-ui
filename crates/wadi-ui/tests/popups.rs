@@ -902,6 +902,8 @@ fn random_popups_break_no_rule() {
     for seed in 0..seeds {
         let mut random = Random(seed);
         let mut session = Session::new(EVERYTHING);
+        // A menu that scrolls to an entry would take longer than the session waits.
+        session.app.reduce_motion(true);
         let (window, mut button) = with_button(&mut session, 50.0, 40.0);
         session.compositor.desk.type_into(0, &[]);
         session.compositor.desk.is_hasty = true;
