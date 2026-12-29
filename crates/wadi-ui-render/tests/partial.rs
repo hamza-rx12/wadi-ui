@@ -334,6 +334,61 @@ fn clips_can_reach_over_the_picture() {
     assert_eq!([at(17, 25), at(20, 23), at(20, 26)], [[0; 4]; 3]);
 }
 
+/// The same with a polygon. A random search found this one.
+#[test]
+fn a_polygon_can_reach_over_the_picture() {
+    let rect = |left, top, right, bottom| PixelRect {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    let (outer, inner) = (rect(37, 11, 51, 19), rect(22, 14, 94, 29));
+    let corners = [
+        (0.5, 0.24),
+        (0.5, 0.39),
+        (0.5, 0.52),
+        (0.5, 0.01),
+        (1.0, 0.5),
+    ];
+    let red = Shape::Box(BoxShape {
+        rect: inner,
+        radius: 0.0,
+        background: Color::rgb(255, 0, 0),
+        border: 0,
+        border_color: Color::TRANSPARENT,
+    });
+    let whole = rect(0, 0, 39, 29);
+    let [outer_seen, inner_seen] = [outer, inner].map(|rect| rect.intersect(whole));
+    let clip = Shape::Clip(ClipShape {
+        rect: inner,
+        radius: 0.0,
+    });
+    let commands = [
+        Command::new(Shape::Outline(outer, corners.into()), outer_seen),
+        Command::new(clip, inner_seen),
+        Command::new(red, inner_seen),
+        Command::new(Shape::ClipEnd, inner_seen),
+        Command::new(Shape::ClipEnd, outer_seen),
+    ];
+    let changed = Areas::whole(39, 29);
+    let frame = Frame {
+        width: 39,
+        height: 29,
+        margin: Margin::default(),
+        radius: 0.0,
+        time: Duration::ZERO,
+        commands: &commands,
+        changed: &changed,
+    };
+    let mut pixels = vec![0; 39 * 29 * 4];
+    Painter::new()
+        .paint(&frame, &changed, PixelOrder::Rgba, &mut pixels)
+        .unwrap();
+    // The polygon starts behind the picture.
+    assert!(pixels.iter().all(|byte| *byte == 0));
+}
+
 /// Ink outside of its bounds would stay behind when the text changes.
 #[test]
 fn damaged_fonts_draw_nothing_outside_of_the_bounds() {

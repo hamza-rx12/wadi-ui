@@ -21,7 +21,8 @@ windows, accessibility and the first release.
 
 - Boxes with a size, padding, gap, background, border and round corners, placed by flexbox.
 - SVG icons in one colour or in their own, also in menus.
-- Pictures from files or RGBA, fitted or cropped to the box and clipped to its outline.
+- Pictures from PNG, JPEG and SVG files or from pixels, fitted or cropped to their box. They load on
+  another thread, and stay within a limit.
 - Labels in Latin, Arabic, Chinese and emoji, also mixed. They wrap, or end with an ellipsis
   after a number of lines. Family, size, weight, colour and alignment can be set.
 - State in signals and derived values. Bindings connect it to single properties, and lists follow
@@ -345,30 +346,35 @@ compositor is told where it really ends. Sizes, positions and the pointer count 
 
 ## Decisions in U08
 
-**A picture takes the size of its box.** The core asks for the exact number of physical pixels
-inside the border. Loading cannot move another element. It compares the identity of immutable
-pixels, so even a large image costs one comparison. The painter reads its native storage directly.
-A round corner and a polygon from `set_outline` clip the same area for painting and the pointer.
+**A picture takes the size of its box.** The core asks for exactly the physical pixels inside of the
+border. So a picture that arrives cannot move anything. A round corner and the polygon of
+`set_outline` cut it off for the painter and for the pointer.
 
-**One worker per application, only while there is a queue.** It opens regular files and
-decodes away from the loop. It publishes into a slot shared by all views of that picture
-and wakes the loop with the same event file as `App::receive`. The slot is visible before
-either drawing of a turn. A late answer has no access to elements. The worker checks for
-remaining owners at reads and rows. A closed window releases its requests immediately.
+**One thread for all pictures, only while there are any to load.** It reads the files away from the
+loop, and puts the pixels where all elements that show the picture find them. Then it wakes the loop
+like `App::receive` does. It never touches an element, so a picture can arrive after its element is
+gone. It stops early if nobody waits any more. A panic while decoding costs only this one picture.
 
-**Reserve before queueing.** The default is 16 MiB of target pixels across windows.
-`App::set_image_limit` changes it. Old unused pictures go first. An image that cannot fit
-shows a placeholder and `Tree::image_status` gives the reason. The key is the supplied path
-or identity of the app's pixels, fit and physical size. A file changed in place can keep
-showing its old content. Source pixels supplied by the app are outside the limit.
+**The room is taken before loading.** `App::set_image_limit` says how many bytes of finished pixels all
+windows may have. The default is 64 MiB, enough for one picture on a whole 5K monitor. If there is no
+room, pictures that nobody shows go, the one that was not used for longest first. What is on the
+screen always stays. Otherwise a grid that is a little too large would load its pictures again and
+again. A picture that found no room is asked for again when there is some.
 
-**Shrink before storing.** PNG rows feed a box filter, and JPEG first reduces by 2, 4 or 8
-in the decoder. Enlarging blends adjacent samples. Both filter premultiplied colours.
-Interlaced PNG requires a source buffer. Progressive JPEG needs coefficients and the JPEG
-decoder can start temporary component threads. The scratch space of one decode is separate
-from the cache. Files above 32 MiB, sources over 16 megapixels (16 × 1024²) or 16,384 on
-a side, animated PNG and lossless or CMYK JPEG are refused. The five second deadline is
-checked between reads and rows. It cannot interrupt a stalled kernel call.
+**The old picture stays until the new size is there.** Otherwise everything would flash while a window
+is resized. It stays in the middle and is not stretched, because a stretched one had other pixels in
+a partial drawing than in a complete one.
+
+**Made smaller while reading.** The rows of a PNG go directly into the filter. A JPEG is first made 2, 4 or
+8 times smaller by its decoder. That way a 4K picture for a small box never needs its 33 MB. Making
+smaller takes the average of all pixels, and making larger blends the nearest ones. Against
+ImageMagick the difference is 0.1 to 3 of 255 on average, depending on the picture.
+
+**The limit is memory, not pixels.** Decoding one picture may take 96 MiB on top. Interlaced PNG and
+progressive JPEG need most of the picture at once, so they are refused sooner: a progressive
+JPEG at about 16 megapixels. Others of 48 megapixels need 3 to 54 MiB. Files may have 128 MiB. A
+file gets five seconds, checked at each row, but a drive that does not answer cannot be stopped.
+Animated PNG, and JPEG that is lossless or CMYK, are refused.
 
 **One SVG mask for every tint.** The worker draws an icon at each physical size that is needed.
 Highlighting a menu entry only changes the colour in the painter. A submenu arrow uses the same path
@@ -411,7 +417,7 @@ the tables of Unicode, and from `resvg`.
 | `wayland-server` 0.31 | MIT | Only tests: a compositor in the same process | A real one, which is slower and does nothing wrong |
 | `png` 0.18 | MIT or Apache-2.0 | Emoji and PNG pictures | Already used by the painter |
 | `resvg` 0.49 | Apache-2.0 or MIT | SVG, without its features for text and pictures. From Linebender, like `vello_cpu`. Brings `usvg`, `roxmltree` and `tiny-skia` (BSD-3-Clause) | Our own parser, see above |
-| `jpeg-decoder` 0.3.2 | MIT or Apache-2.0 | JPEG at reduced size. Maintained by image-rs, 2025 release, 745 KB archive including tests, no extra dependencies without Rayon | `zune-jpeg` has no equivalent reduced decode here. `image` brings other operations too |
+| `jpeg-decoder` 0.3 | MIT or Apache-2.0 | JPEG at a reduced size. Its authors only fix it, and use `zune-jpeg` themselves | `zune-jpeg`, which always decodes the full size |
 
 ## Known gaps
 
@@ -421,6 +427,14 @@ the tables of Unicode, and from `resvg`.
 - A scroll event says how far. Nothing scrolls by itself yet (U10). So Tab can also reach a row that
   a clip hides, and then no ring shows.
 - `Tree::set_outline` has straight sides only.
+- Photos of phones can lie on their side, because the direction in EXIF is ignored. So are colour
+  profiles.
+- A picture file that is changed in place keeps its old pixels. A new name, or a new `Image::rgba`,
+  shows the new ones.
+- An application learns only from `Tree::image_status` that a picture has arrived or failed.
+- One drive that does not answer blocks all pictures that come after it.
+- Pixels that the application hands over itself are not part of the limit.
+- An SVG with a pattern is refused, and text in an SVG is missing.
 - GNOME draws no title bars for others. Windows have none there until desktop windows get them.
 - The first picture of a window has scale 1. Compositors tell the scale only after it is shown.
 - A new window size is drawn completely, and needs new memory for each step while it is dragged.

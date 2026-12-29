@@ -142,6 +142,30 @@ look.tooltip(tree, &window, button, "Ctrl+N")?;
 - `App::monitors` is a derived value. A binding that reads it follows what is plugged in. The handle of a
   monitor that is gone does no harm.
 
+## Pictures
+
+Since U08 an element can show a picture:
+
+```rust
+let photo = tree.add_image(root, Image::file("/home/me/cat.jpg").cover(), style)?;
+let icon = tree.add_image(root, Image::svg(TRASH, Color::rgb(200, 0, 0)), style)?;
+app.set_image_limit(32 * 1024 * 1024)?;
+```
+
+- The box decides the size, never the picture. So a picture that arrives moves nothing, and needs one frame
+  without layout.
+- `wadi-ui-core` asks for a picture in the physical pixels of its box, and only if it can be seen. A thread
+  reads the file, makes it that small right away, and wakes the loop. The thread ends when nothing is left
+  to do.
+- The same picture at the same size exists once in an `App`, in all of its windows. The colour of an icon is
+  not part of that: all colours share one picture.
+- What nobody shows stays until the room is needed. What somebody shows always stays. A new picture that
+  has no room is `ImageStatus::Failed` with `ImageError::NoRoom`, and comes when there is room.
+- While a new size loads, the old picture stays in the middle, without being stretched. Without an old one
+  the background shows.
+- A file that is damaged, or asks for too much memory or time, ends in an error that `Tree::image_status`
+  returns. It costs no other picture anything.
+
 ## From a change to pixels
 
 ```

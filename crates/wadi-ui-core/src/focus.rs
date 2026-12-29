@@ -172,10 +172,12 @@ impl Tree {
     }
 
     /// Says which part of an element the pointer can be on, if that is not the box with its
-    /// round corners. If the element clips, this also counts for what is inside.
+    /// round corners. If the element clips or shows a picture, this also counts for what is inside,
+    /// and cuts off what is drawn there.
     ///
     /// The corners are fractions of the width and height, so (1, 1) is the right end of the
-    /// bottom. None at all means the whole box again.
+    /// bottom. None at all means the whole box again. Fails if one is outside of the box, or if there
+    /// are more than 4096.
     pub fn set_outline(
         &mut self,
         element: ElementId,
