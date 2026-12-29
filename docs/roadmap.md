@@ -14,9 +14,9 @@ kept outside of this repository.
 | U07 | Popups, menus, tooltips and monitors | Done |
 | U08 | Images and icons | Done |
 | U09 | Animation | Done |
+| U10 | Scrolling and long lists | Ready for review |
 
-U10 to U15 follow: lists, text fields, the GPU, desktop
-windows, accessibility and the first release.
+U11 to U15 follow: text fields, the GPU, desktop windows, accessibility and the first release.
 
 ## What works now
 
@@ -43,6 +43,8 @@ windows, accessibility and the first release.
   the pointer and the keyboard, and tooltips.
 - Shadows, windows that draw their own frame, and a wish for blur behind them.
 - A list of the monitors that follows what is plugged in, and fullscreen on one of them.
+- Areas that scroll up and down by wheel, touchpad, keys and a scrollbar, and lists of any length that build
+  only the rows that can be seen. The keys choose a row, and other items leave the view where it is.
 - Adding, moving and removing at any time. An old handle never points to a newer element.
 - A role and a name on every element. They are stored and nothing reads them yet.
 - Pictures in memory at any size and scale, with a clock that only the test moves.
@@ -52,7 +54,8 @@ windows, accessibility and the first release.
 - Counters for layouts, placed elements, frames, shaped texts, bindings, marks and painted pixels.
   Tests count allocations themselves.
 
-Try it with `cargo run --example counter` and `cargo run --example notes`.
+Try it with `cargo run --example counter`, `cargo run --example notes` and
+`cargo run --release --example list`.
 
 ## Decisions in U01
 
@@ -438,11 +441,51 @@ shapes are cut at their bounds.
 **Pictures wait for the last size.** While any size moves, an element keeps the picture that it has. Otherwise
 each frame would load the file once more.
 
+## Decisions in U10
+
+**What scrolls is drawn higher up, and not laid out again.** An element knows by how many whole
+pixels its children are drawn higher. A scroll changes this number. So text stays sharp, and a page
+of text scrolls without a layout.
+
+**The place of a long list is a row and not a distance.** Nobody knows how high 100,000 rows are
+before they are built. So the list remembers one row that can be seen, and where it is. All others
+follow from it. If rows above get higher, come or go, nothing moves on the screen.
+
+**The scrollbar of a long list counts rows and not pixels.** Its position is the number of rows
+above the view, divided by those above and below. This is exact without knowing any height, so the
+thumb never jumps back. In a list with rows of very different heights, it moves faster over the low
+ones.
+
+**A place in the middle is searched for.** A thumb that is dragged to 70 % asks for a position, and
+which row is there depends on the heights of the rows around it. The list builds a page, looks where
+that is, and corrects it. In 400 jumps over 100,000 rows of mixed heights, 83 % took at most three
+rounds of building and layout, and 99 % at most eight. More than eight wait for the next frame.
+
+**A row that goes out of sight is removed.** It is not kept for another item, because then every row
+would have to forget what it was. What has to last belongs into the state of the application. A row
+with the focus, or with a button held on it, stays. Rows that scroll in or out do not play the
+motions for coming and going.
+
+**Fingers move the content directly, and it goes on when they are lifted.** The speed comes from the
+times of the last 100 ms of events, and falls to a third every 0.36 seconds. The place is computed
+from the time since the fingers were lifted, like any other motion. A wheel moves by 60 pixels for
+each step, in 150 ms.
+
+**The pixels that are there already are not moved.** That was tried: it copies the old picture and
+draws only the new strip. At 900x600 and scale 1.6 it takes 0.1 ms instead of 0.9 ms for each frame.
+But in 273 to 314 of 320 pictures some pixels differed from a new drawing. Most differed by 1 of 255
+in a slanted edge, because `vello_cpu` adds up along it from the first pixel. Scrolling needs 0.07 W
+more than the same input without scrolling, and this could save only a part of that. So the rule
+that a partial drawing has the pixels of a complete one stays.
+
+**Choosing rows with the keyboard is a function of its own.** `Tree::choose_with_keys` needs only a
+signal with the key of the chosen row. A list without it scrolls with the same keys.
+
 ## Dependencies
 
 All are maintained and under permissive licences, like everything they bring along. The
 library uses 121 crates of others. In U01 it was 27, and 82 before there were windows. The
-stripped notes example has 6.5 MiB, up from 5.2 in U07. Most of it comes from `parley`, with
+stripped notes example has 6.6 MiB, up from 5.2 in U07. Most of it comes from `parley`, with
 the tables of Unicode, and from `resvg`.
 
 | Crate | Licence | For | Instead of |
@@ -477,8 +520,13 @@ the tables of Unicode, and from `resvg`.
 - Touch, gestures, and drag and drop are missing. Dead keys and input methods come with text fields
   (U11).
 - Two seats, for two people at one computer, work like one: they share the focus and the states.
-- A scroll event says how far. Nothing scrolls by itself yet (U10). So Tab can also reach a row that
-  a clip hides, and then no ring shows.
+- Only up and down can be scrolled, not to the side.
+- In an area that is not a long list, content that gets higher above the view moves what is seen.
+- Shift+Tab into a long list goes to the last row that exists, and not to the last item.
+- A long list has one column. There are no tables, trees or grids.
+- Only one row at a time can be chosen with the keys, and typing letters does not search.
+- A scrollbar is always there if there is something to scroll. It does not fade away.
+- In an element that clips and does not scroll, Tab can still reach what is hidden, and then no ring shows.
 - `Tree::set_outline` has straight sides only.
 - Photos of phones can lie on their side, because the direction in EXIF is ignored. So are colour
   profiles.
@@ -497,8 +545,6 @@ the tables of Unicode, and from `resvg`.
   drawn too. That is never too little, but it can be more than needed.
 - An area that touches a text draws all glyphs of that text, also those outside of the area. A
   long text with a small change around it costs as much as the whole text.
-- There is no scrolling yet. It must report how far it reaches. A menu that is higher than the screen
-  is cut off until then.
 - Shadows are outside of a box, and each box has one. There is no shadow for a text.
 - Menus show no shortcuts or marks for what is turned on. A letter does not jump to an entry, and
   a menu does not open while the button that opens it is held.
@@ -534,8 +580,10 @@ the tables of Unicode, and from `resvg`.
   in a binding of another `App`: the binding runs once and never again.
 - Memory for elements is kept at its largest size until the view is dropped, and that for
   signals and bindings until the `App` is.
-- A change of a list copies its items and compares all of them, also if one changed. With 2000
-  numbers and one move this takes 0.24 ms at 2 GHz. Long lists come in U10.
+- After a change, `bind_list` copies the items and compares all of them, also if one changed. With
+  2000 numbers and one move this takes 0.24 ms at 2 GHz. `bind_long_list` copies only those that have a
+  row, but goes through the others to find where they are now. A filter that leaves 50,000 of 100,000 takes 2 ms
+  with its picture, at 4.1 GHz.
 - If each row reads which one is selected, a new selection runs the binding of every row. Only the
   two rows that look different are marked.
 - `Signal::update` copies the value, to notice if nothing changed.

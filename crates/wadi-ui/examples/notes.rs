@@ -5,11 +5,12 @@
 //! cargo run --example notes -- notes.png 1.6     # a picture of it
 //! ```
 //!
-//! Everything works with the pointer and with the keyboard: Tab goes from one thing to the next,
-//! Enter and the space bar use it, and Delete removes the note that has the focus. Ctrl+N adds
-//! one from everywhere. The menu of the page changes the text or removes the note, and a right
-//! click on a note does too. Whoever rests on the button for a new note sees its shortcut. Notes
-//! fade and grow when they come, shrink when they go, and the others make room.
+//! Everything works with the pointer and with the keyboard: Tab goes from one thing to the next, and
+//! Enter and the space bar use it. In the list, the arrow keys open another note, and Delete
+//! removes the one that is open. Ctrl+N adds one from everywhere. The menu of the page changes the
+//! text or removes the note, and a right click on a note does too. Whoever rests on the button for a
+//! new note sees its shortcut. Notes fade and grow when they come, shrink when they go, and the
+//! others make room. If there are more than fit, the list scrolls.
 //!
 //! For the picture it also presses the button for a new note, and prints what that updates and
 //! how much of the picture it draws again.
@@ -62,7 +63,7 @@ struct Note {
 struct Notes {
     all: Signal<Vec<Note>>,
     /// The id of the note that is open.
-    open: Signal<usize>,
+    open: Signal<Option<usize>>,
     /// The id of the next note.
     next: Signal<usize>,
     size: Signal<f64>,
@@ -73,7 +74,7 @@ impl Notes {
     fn new(app: &App) -> Self {
         let notes = Self {
             all: app.signal(Vec::new()),
-            open: app.signal(1),
+            open: app.signal(Some(1)),
             next: app.signal(0),
             size: app.signal(14.0),
             bold: app.signal(false),
@@ -94,11 +95,19 @@ impl Notes {
 
     /// What the button does. Writing comes later.
     fn add_and_open(&self) {
-        self.open.set(self.add("Ideas", "Paint the door"));
+        self.open.set(Some(self.add("Ideas", "Paint the door")));
     }
 
+    /// If the note is open, the next one opens.
     fn remove(&self, id: usize) {
+        let at = self
+            .all
+            .with(|all| all.iter().position(|note| note.id == id));
         self.all.update(|all| all.retain(|note| note.id != id));
+        if self.open.get() == Some(id) {
+            let next = |all: &Vec<Note>| all.get(at?).or(all.last()).map(|note| note.id);
+            self.open.set(self.all.with(next));
+        }
     }
 
     fn copy(&self, id: usize) {
@@ -106,7 +115,7 @@ impl Notes {
             .all
             .with(|all| all.iter().find(|note| note.id == id).cloned());
         if let Some(note) = note {
-            self.open.set(self.add(&note.title, &note.content));
+            self.open.set(Some(self.add(&note.title, &note.content)));
         }
     }
 
@@ -234,13 +243,27 @@ fn sidebar(
         width: Length::Px(180.0),
         shrink: 0.0,
         direction: Direction::Column,
-        padding: Insets::all(12.0),
+        // The scrollbar is where the space on the right would be.
+        padding: Insets {
+            right: 0.0,
+            ..Insets::all(12.0)
+        },
         gap: 8.0,
         background: SIDE,
         ..BoxStyle::default()
     };
     let side = tree.add(parent, side)?;
-    let new_note = look().button(tree, side, "New note")?;
+    let head = BoxStyle {
+        direction: Direction::Column,
+        padding: Insets {
+            right: 12.0,
+            ..Insets::default()
+        },
+        shrink: 0.0,
+        ..BoxStyle::default()
+    };
+    let head = tree.add(side, head)?;
+    let new_note = look().button(tree, head, "New note")?;
     let plus = r#"<svg viewBox="0 0 16 16"><path d="M7 2H9V7H14V9H9V14H7V9H2V7H7Z"/></svg>"#;
     let icon = tree.add_image(
         new_note,
@@ -259,24 +282,38 @@ fn sidebar(
         look().tooltip(tree, window, new_note, "Ctrl+N")?;
     }
 
-    // It takes the rest of the window and hides the notes that do not fit.
+    // It takes the rest of the window, and scrolls if the notes do not fit.
+    let area = BoxStyle {
+        grow: 1.0,
+        ..BoxStyle::default()
+    };
+    let area = tree.add(side, area)?;
     let list = BoxStyle {
         grow: 1.0,
-        clip: true,
-        direction: Direction::Column,
         gap: 6.0,
         ..BoxStyle::default()
     };
-    let list = tree.add(side, list)?;
+    let list = tree.add(area, list)?;
     tree.set_role(list, Role::List)?;
     let all = notes.all.map(Vec::clone);
-    let (notes, window) = (notes.clone(), window.cloned());
-    tree.bind_list(
+    let (these, window) = (notes.clone(), window.cloned());
+    tree.bind_long_list(
         list,
         all,
         |note| note.id,
-        move |tree, row, note| entry(tree, row, note, &notes, window.as_ref()),
-    )
+        move |tree, row, note| entry(tree, row, note, &these, window.as_ref()),
+    )?;
+    let all = notes.all.map(Vec::clone);
+    tree.choose_with_keys(list, all, |note| note.id, &notes.open)?;
+    let these = notes.clone();
+    tree.on_event(list, move |event| match event {
+        Event::KeyDown(press) if press.key.code == KeyCode::Delete => {
+            these.open.get().iter().for_each(|id| these.remove(*id));
+            Reply::Stop
+        }
+        _ => Reply::Pass,
+    })?;
+    look().scrollbar(tree, area, list).map(drop)
 }
 
 fn look() -> Look {
@@ -309,27 +346,23 @@ fn entry(
     };
     tree.set_style(row, style)?;
     tree.set_role(row, Role::ListItem)?;
-    tree.set_focusable(row, true)?;
     tree.set_cursor(row, Some(Cursor::Pointer))?;
     let id = note.with(|note| note.id);
-    // The first ones are there when the window opens.
-    if id >= NOTES.len() {
-        tree.enter_from(row, Property::Opacity, 0.0, COME_AND_GO)?;
-        tree.enter_from(row, Property::Scale, 0.9, COME_AND_GO)?;
-    }
     // Not to the side, because the list cuts off what does not fit.
+    tree.enter_from(row, Property::Opacity, 0.0, COME_AND_GO)?;
+    tree.enter_from(row, Property::Scale, 0.9, COME_AND_GO)?;
     tree.leave_to(row, Property::Opacity, 0.0, COME_AND_GO)?;
     tree.leave_to(row, Property::Scale, 0.9, COME_AND_GO)?;
     tree.animate_place(row, MAKE_ROOM)?;
     let open = notes.open.clone();
     tree.bind(row, Property::BorderColor, move || {
-        if open.get() == id { ACCENT } else { LINE }
+        if open.get() == Some(id) { ACCENT } else { LINE }
     })?;
     let states = tree.states(row)?;
     let background = states.map(|states| if states.hovered { HOVER } else { WINDOW });
     tree.bind(row, Property::Background, background)?;
     let open = notes.open.clone();
-    tree.on_click(row, move || open.set(id))?;
+    tree.on_click(row, move || open.set(Some(id)))?;
     let (notes, window) = (notes.clone(), window.cloned());
     tree.on_event(row, move |event| match event {
         Event::Press(Button::Secondary, at) => {
@@ -338,10 +371,6 @@ fn entry(
                 ..PopupOptions::beside(row)
             };
             show_menu(&notes, id, window.as_ref(), options);
-            Reply::Stop
-        }
-        Event::KeyDown(press) if press.key.code == KeyCode::Delete => {
-            notes.remove(id);
             Reply::Stop
         }
         _ => Reply::Pass,
@@ -388,7 +417,7 @@ fn page(
     let (all, open) = (notes.all.clone(), notes.open.clone());
     let note = app.derived(move || {
         let id = open.get();
-        all.with(|all| all.iter().find(|note| note.id == id).cloned())
+        all.with(|all| all.iter().find(|note| Some(note.id) == id).cloned())
     });
     let part = |part: fn(&Note) -> &String| {
         note.map(move |note| note.as_ref().map(part).cloned().unwrap_or_default())
@@ -419,7 +448,9 @@ fn page(
             gap: 4,
             ..PopupOptions::beside(more)
         };
-        show_menu(&these, these.open.get(), window.as_ref(), options);
+        if let Some(id) = these.open.get() {
+            show_menu(&these, id, window.as_ref(), options);
+        }
     })?;
     let content = tree.add_label(page, "", text(14.0, TEXT))?;
     tree.bind(content, Property::Text, part(|note| &note.content))?;

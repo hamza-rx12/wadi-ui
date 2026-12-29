@@ -193,6 +193,37 @@ app.reduce_motion(true); // everywhere, also for what is on its way
 - Opacity fades an element as one picture, so nothing shines through from behind its parts.
 - Time only comes with the frames of the compositor. In `Headless`, only `advance` moves it.
 
+## Scrolling and long lists
+
+Since U10 an element can scroll, and a list can have any number of items:
+
+```rust
+tree.set_scrollable(page, true)?;
+look.scrollbar(tree, frame, page)?; // beside it, in an element that holds both
+
+tree.bind_long_list(list, move || items.get(), |id| *id, |tree, row, id| {
+    tree.add_label(row, &name(id.get()), TextStyle::default()).map(drop)
+})?;
+tree.choose_with_keys(list, move || items.get(), |id| *id, &chosen)?;
+```
+
+- The children of an area that scrolls are as high as they like to be. What does not fit is cut off.
+- A wheel or touchpad scrolls the innermost area under the pointer that still can. Keys scroll what
+  has the focus. An application can answer the event itself with `Reply::Stop`.
+- When the focus moves by keyboard, everything around the new place scrolls so that it can be seen.
+- A long list builds the rows that can be seen and two more on each side. They exist only while they
+  are needed, so what should last belongs into signals. Rows may have any height, but only a whole
+  number of pixels.
+- `items` may be anything that turns into a slice, such as an `Rc<[usize]>`. Then a filter copies
+  nothing.
+- When the items change, the first row that can be seen stays where it is. If it is gone, the next
+  one takes its place. A list that shows its start goes on to show it.
+- Building rows needs their layout, and their layout can need other rows. So a frame repeats both
+  until nothing is missing, at most eight times. If that is not enough, it shows what there is, and
+  the next frame goes on.
+- `Tree::scrolled` is a derived value with the position and the part that can be seen.
+  `Property::ScrollPosition` goes the other way. The scrollbar uses only these two.
+
 ## From a change to pixels
 
 ```
@@ -205,6 +236,7 @@ Each step runs only for elements that carry its mark.
 |---|---|---|---|
 | Colour, radius, opacity | - | - | the element |
 | Offset, scale, rotation | - | - | the element, where it was and where it is |
+| Scroll position | - | -, except for new rows of a long list | what scrolls |
 | Size, padding, gap, clip | - | from the nearest part with a fixed size | what looks different |
 | Text, font | this label | from the nearest part with a fixed size | what looks different |
 | Order of children | - | from the nearest part with a fixed size | what looks different |
@@ -213,7 +245,6 @@ Each step runs only for elements that carry its mark.
 Since U04 the areas come from the result and not from the marks. The new list of draw commands
 is compared with the last one, and the places of all commands that are not in both are drawn
 again. So a mark that is missing or too much can cost time but cannot leave old pixels behind.
-Scrolling comes with its first user.
 
 ## Partial drawing
 

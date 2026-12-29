@@ -8,6 +8,7 @@ Reads one command from each line, and prints "ok" as soon as the compositor has 
     right 1 | 0             the right one
     wheel STEPS             towards the end of a page
     fingers PIXELS          on a touchpad, and then lifted
+    swipe PIXELS            the same, but the fingers stay there
     key CODE 1 | 0          a key goes down or up, as linux/input-event-codes.h counts them
     modifiers MASK LAYOUT   1 is Shift, 4 is Ctrl and 64 is Super, 0 is a Latin layout and 1 an Arabic one
 
@@ -109,12 +110,13 @@ def main():
             steps = int(words[0])
             wayland.send(POINTER, 5, WHEEL)
             wayland.send(POINTER, 7, now, VERTICAL, fixed(15 * steps), steps)
-        elif command == "fingers":
+        elif command in ("fingers", "swipe"):
             wayland.send(POINTER, 5, FINGER)
             wayland.send(POINTER, 3, now, VERTICAL, fixed(words[0]))
-            wayland.send(POINTER, 4)
-            wayland.send(POINTER, 5, FINGER)
-            wayland.send(POINTER, 6, now, VERTICAL)
+            if command == "fingers":
+                wayland.send(POINTER, 4)
+                wayland.send(POINTER, 5, FINGER)
+                wayland.send(POINTER, 6, now, VERTICAL)
         elif command == "key":
             wayland.send(KEYBOARD, 1, now, *map(int, words))
         elif command == "modifiers":
@@ -122,7 +124,7 @@ def main():
             wayland.send(KEYBOARD, 2, mask, 0, 0, layout)
         else:
             sys.exit(f"unknown command: {command}")
-        if command in ("move", "button", "right", "wheel", "fingers"):
+        if command in ("move", "button", "right", "wheel", "fingers", "swipe"):
             wayland.send(POINTER, 4)
         wayland.wait()
         print("ok", flush=True)
