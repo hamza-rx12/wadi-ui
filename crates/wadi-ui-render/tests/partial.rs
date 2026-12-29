@@ -21,7 +21,7 @@ use random::Random;
 use styles::{random_style, random_text};
 use wadi_ui_core::{
     Areas, BoxShape, BoxStyle, Button, ClipShape, Color, Command, Composition, Derived, ElementId,
-    Field, Fonts, Frame, Input, Key, KeyCode, Length, MAX_DEPTH, Margin, Modifiers, Offset,
+    Field, Fonts, Frame, Input, Insets, Key, KeyCode, Length, MAX_DEPTH, Margin, Modifiers, Offset,
     PixelRect, Property, Runtime, Scroll, Shadow, Shape, TextStyle, Tree, TreeError, View,
     Viewport,
 };
@@ -97,7 +97,14 @@ fn a_partial_picture_equals_a_full_one() {
         // Every combination of scale, number of buffers and background.
         let [scale, buffers] = [seed, seed / 3].map(|part| part as usize % 3);
         let order = [PixelOrder::Rgba, PixelOrder::Bgra][seed as usize / 18 % 2];
-        compare(seed, SCALES[scale], 1 + buffers, seed / 9 % 2 == 0, order)
+        compare(
+            seed,
+            SCALES[scale],
+            1 + buffers,
+            seed / 9 % 2 == 0,
+            order,
+            false,
+        )
     });
     // Some seeds hide everything early, so only all of them together say something.
     let sum = |part: usize| results.iter().map(|result| result[part]).sum::<u64>();
@@ -110,9 +117,60 @@ fn a_partial_picture_equals_a_full_one() {
     assert!(drawn < all * 9 / 10, "{drawn} of {all} pixels");
 }
 
+/// The test above has few fields, and most of them cannot be seen for long.
+#[test]
+fn writing_draws_all_that_it_changes() {
+    let results = each_seed(|seed| {
+        let scale = SCALES[seed as usize % 3];
+        compare(
+            seed,
+            scale,
+            1 + seed as usize / 3 % 3,
+            false,
+            PixelOrder::Rgba,
+            true,
+        )
+    });
+    let sum = |part: usize| results.iter().map(|result| result[part]).sum::<u64>();
+    let steps = (results.len() * STEPS) as u64;
+    assert!(sum(0) > steps / 2, "{} frames in {steps} steps", sum(0));
+    // The field is small, and mostly only a part of it changes.
+    assert!(sum(2) < sum(3) / 5, "{} of {} pixels", sum(2), sum(3));
+}
+
+/// A field that can be seen, with room for a few letters.
+fn add_visible_field(tree: &mut Tree, random: &mut Random) -> ElementId {
+    let (text, style) = random_text(random);
+    let text = tree.runtime().signal(text.to_owned());
+    let options = Field {
+        placeholder: random_text(random).0.into(),
+        is_password: random.below(4) == 0,
+        ..Field::default()
+    };
+    let field = tree.add_field(tree.root(), &text, style, options).unwrap();
+    let style = BoxStyle {
+        width: Length::Px(random.pick(&[40.0, 90.5, 150.0])),
+        padding: Insets::all(random.pick(&[0.0, 3.3, 6.0])),
+        border: random.pick(&[0.0, 1.0]),
+        radius: random.pick(&[0.0, 5.0]),
+        background: Color::rgb(250, 240, 230),
+        shrink: 0.0,
+        ..BoxStyle::default()
+    };
+    tree.set_style(field, style).unwrap();
+    field
+}
+
 /// Returns the number of frames, how often an element got the focus, and the pixels drawn for the
 /// partial and the full pictures.
-fn compare(seed: u64, scale: f64, buffers: usize, is_opaque: bool, order: PixelOrder) -> [u64; 4] {
+fn compare(
+    seed: u64,
+    scale: f64,
+    buffers: usize,
+    is_opaque: bool,
+    order: PixelOrder,
+    only_writes: bool,
+) -> [u64; 4] {
     let context =
         format!("seed {seed}: scale {scale}, {buffers} buffers, opaque {is_opaque}, {order:?}");
     let mut random = Random(seed);
@@ -126,9 +184,19 @@ fn compare(seed: u64, scale: f64, buffers: usize, is_opaque: bool, order: PixelO
     let mut load = pictures();
     let mut rings = 0;
     let mut now = Duration::ZERO;
+    if only_writes {
+        alive.push(add_visible_field(view.tree_mut(), &mut random));
+    }
     for step in 0..STEPS {
         for _ in 0..random.pick(&[1, 1, 1, 4]) {
-            change(view.tree_mut(), &mut alive, &mut random);
+            if !only_writes {
+                change(view.tree_mut(), &mut alive, &mut random);
+            } else if random.below(4) == 0 {
+                let part = random.below(5)..random.below(9);
+                view.tree_mut().select(alive[1], part).unwrap();
+            } else {
+                write_somehow(&mut view, &alive, &mut random, &mut fonts, now);
+            }
         }
         if is_opaque {
             let style = BoxStyle {
@@ -141,6 +209,7 @@ fn compare(seed: u64, scale: f64, buffers: usize, is_opaque: bool, order: PixelO
             view.tree_mut().set_style(root, style).unwrap();
         }
         match random.below(60) {
+            _ if only_writes => {}
             0 => {
                 let width = random.pick(&[180, 181, 150]);
                 view.set_viewport(Viewport::new(width, 130, scale).unwrap());
