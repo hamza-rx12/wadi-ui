@@ -9,7 +9,6 @@
 #![allow(missing_docs)]
 
 #[path = "../../../tests/support/compositor.rs"]
-#[allow(dead_code)]
 mod compositor;
 
 use std::time::{Duration, Instant};
