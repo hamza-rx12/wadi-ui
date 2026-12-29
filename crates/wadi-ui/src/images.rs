@@ -287,6 +287,42 @@ mod tests {
         assert_eq!(load.get(), None);
     }
 
+    /// Its element can be removed at any moment.
+    #[test]
+    fn a_picture_that_nobody_wants_any_more_is_dropped() {
+        let images = Images::default();
+        let all = [1, 2].map(|red| Image::rgba(1, 1, vec![red; 4]).unwrap());
+        let loads = [&all[0], &all[1]].map(|image| images.lock().request(image, (3, 3)));
+        let loads = Mutex::new(Vec::from(loads));
+        let (queue, asks) = (images.clone(), all[0].key());
+        queue.work(&Waker::new().unwrap(), |image, size, cancelled| {
+            assert!(!cancelled());
+            loads.lock().unwrap().remove(0);
+            // The other one is finished before it notices.
+            assert!(image.key() != asks || cancelled());
+            decode::read(image, size, &|| false)
+        });
+        let state = images.lock();
+        assert_eq!((state.stats.started, state.stats.decoded), (2, 0));
+        assert_eq!((state.entries.len(), state.stats.bytes), (0, 0));
+    }
+
+    #[test]
+    fn a_job_ends_with_its_element() {
+        let images = Images::default();
+        let image = Image::rgba(1, 1, vec![1; 4]).unwrap();
+        let load = images.lock().request(&image, (3, 3));
+        drop(load);
+        let read = |_: &Image, _: Size, _: &dyn Fn() -> bool| panic!("nobody wants it");
+        images.work(&Waker::new().unwrap(), read);
+        assert_eq!(images.lock().stats, Images::default().lock().stats);
+
+        // Also if it makes room for another one before its turn.
+        drop(images.lock().request(&image, (3, 3)));
+        assert!(images.lock().make_room(0));
+        assert!(images.lock().jobs.is_empty());
+    }
+
     #[test]
     fn a_panic_costs_one_picture() {
         let images = Images::default();

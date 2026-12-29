@@ -10,8 +10,8 @@ use std::path::PathBuf;
 
 use random::Random;
 use wadi_ui::{
-    App, BoxStyle, Color, ElementId, Headless, Image, ImageError, ImageStatus, Length, Property,
-    TreeError, Viewport,
+    App, BoxStyle, Color, ElementId, Headless, Image, ImageError, ImageStatus, Input, Length,
+    Property, TreeError, Viewport,
 };
 
 fn ui(app: &App) -> Headless {
@@ -220,6 +220,7 @@ fn a_sharp_mask_at_each_scale_is_shared_by_every_tint() {
     assert_eq!(ui.picture().pixel(133, 50), Some([0, 0, 100, 128]));
     let layouts = ui.counters().layouts;
     ui.tree_mut().set(id, Property::Image, blue).unwrap();
+    assert_eq!(ui.tree().image_status(id), Ok(ImageStatus::Ready));
     assert!(ui.draw().unwrap());
     assert_eq!(ui.picture().pixel(33, 50), Some([0, 0, 100, 128]));
     assert_eq!(app.image_stats().started, 2);
@@ -295,7 +296,7 @@ fn an_svg_file_cannot_ask_for_too_much() {
         ("deep", "<g>".repeat(1000) + &"</g>".repeat(1000)),
         (
             "filter",
-            filter(r#"<feTurbulence numOctaves="4000000000" baseFrequency="1"/>"#),
+            filter(r#"<feTurbulence numOctaves="999999" baseFrequency="1"/>"#),
         ),
         (
             "style",
@@ -677,4 +678,179 @@ fn random_pictures(seed: u64) -> (u64, u64) {
     app.set_image_limit(0).unwrap();
     assert_eq!(app.image_stats().bytes, 0, "seed {seed}");
     (shown, refused)
+}
+
+#[test]
+fn the_picture_that_was_not_used_for_longest_goes_first() {
+    let app = App::without_system_fonts();
+    app.set_image_limit(3 * 400).unwrap();
+    let mut ui = ui(&app);
+    let id = put(&mut ui, color(1));
+    let pictures = [1, 2, 3, 4].map(color);
+    let mut decoded = |at: usize| {
+        let image = pictures[at].clone();
+        ui.tree_mut().set(id, Property::Image, image).unwrap();
+        finish(&app, &mut ui);
+        app.image_stats().decoded
+    };
+    assert_eq!([0, 1, 2].map(&mut decoded), [1, 2, 3]);
+    // The first one is used again, so the second one makes room for the fourth.
+    assert_eq!([0, 3, 0].map(&mut decoded), [3, 4, 4]);
+    assert_eq!([1].map(&mut decoded), [5]);
+    // Nobody sees any of them.
+    ui.tree_mut().set(id, Property::Opacity, 0.0).unwrap();
+    ui.draw().unwrap();
+    app.set_image_limit(0).unwrap();
+}
+
+#[test]
+fn each_way_to_fit_has_its_own_pixels() {
+    let app = App::without_system_fonts();
+    let mut ui = Headless::new(&app, Viewport::new(20, 10, 1.0).unwrap());
+    let wide = Image::rgba(2, 1, [7, 0, 0, 255].repeat(2)).unwrap();
+    put(&mut ui, wide.clone());
+    put(&mut ui, wide.cover());
+    finish(&app, &mut ui);
+    let top = [5, 15].map(|x| ui.picture().pixel(x, 0).unwrap());
+    assert_eq!(top, [[0; 4], [7, 0, 0, 255]]);
+}
+
+#[test]
+fn an_outline_cuts_the_picture_also_at_the_end_of_the_window() {
+    let app = App::without_system_fonts();
+    let slanted = [(0.3, 0.0), (1.0, 0.0), (0.7, 1.0), (0.0, 1.0)];
+    for width in 5..40 {
+        // The picture ends with the window, or after it.
+        for over in [0.0, 3.0] {
+            let viewport = Viewport::new(width, 20, 1.6).unwrap();
+            let mut ui = Headless::new(&app, viewport);
+            let style = BoxStyle {
+                radius: 4.0,
+                shrink: 0.0,
+                ..square(width as f32 + over)
+            };
+            let tree = ui.tree_mut();
+            let id = tree.add_image(tree.root(), color(9), style).unwrap();
+            tree.set_outline(id, &slanted).unwrap();
+            finish(&app, &mut ui);
+            assert_eq!(ui.picture().pixel(0, 0), Some([0; 4]));
+        }
+    }
+
+    let mut ui = ui(&app);
+    let id = put(&mut ui, color(9));
+    ui.tree_mut().set_outline(id, &slanted).unwrap();
+    finish(&app, &mut ui);
+    ui.tree_mut().set_outline(id, &slanted).unwrap();
+    assert!(!ui.draw().unwrap());
+    for wrong in [(1.1, 0.0), (0.0, -0.1), (f32::NAN, 0.0)] {
+        let result = ui.tree_mut().set_outline(id, &[wrong, (0.0, 1.0)]);
+        assert!(matches!(result, Err(TreeError::InvalidStyle { .. })));
+    }
+}
+
+/// Such as a label over a picture.
+#[test]
+fn what_is_inside_of_a_picture_ends_with_it() {
+    let app = App::without_system_fonts();
+    let mut ui = ui(&app);
+    let id = put(&mut ui, color(9));
+    let tree = ui.tree_mut();
+    let wide = BoxStyle {
+        background: Color::rgb(0, 9, 0),
+        shrink: 0.0,
+        ..square(18.0)
+    };
+    let inside = tree.add(id, wide).unwrap();
+    let states = tree.states(inside).unwrap();
+    finish(&app, &mut ui);
+    let mut is_hovered = |x| {
+        ui.input(Input::PointerMove { x, y: 5.0 });
+        ui.draw().unwrap();
+        states.get().hovered
+    };
+    assert_eq!([5.0, 15.0].map(&mut is_hovered), [true, false]);
+    assert_eq!(ui.picture().pixel(5, 5), Some([0, 9, 0, 255]));
+    assert_eq!(ui.picture().pixel(15, 5), Some([0; 4]));
+}
+
+/// None of them can make the worker wait.
+#[test]
+fn only_real_files_of_a_sensible_size_are_read() {
+    let app = App::without_system_fonts();
+    let mut ui = ui(&app);
+    let path = std::env::temp_dir().join(format!("wadi-kinds-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    let pipe = path.join("pipe");
+    let mode = rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR;
+    let kind = rustix::fs::FileType::Fifo;
+    rustix::fs::mknodat(rustix::fs::CWD, &pipe, kind, mode, 0).unwrap();
+    let large = path.join("large");
+    std::fs::copy(file("blue.png"), &large).unwrap();
+    let options = std::fs::File::options().write(true).open(&large);
+    options.unwrap().set_len(200 << 20).unwrap();
+    let cases = [
+        (path.clone(), ImageError::Read),
+        (pipe, ImageError::Read),
+        (large, ImageError::TooLarge),
+        (file("cmyk.jpg"), ImageError::Invalid),
+    ];
+    let id = put(&mut ui, color(1));
+    for (name, error) in cases {
+        let image = Image::file(&name);
+        ui.tree_mut().set(id, Property::Image, image).unwrap();
+        finish(&app, &mut ui);
+        let status = ui.tree().image_status(id);
+        assert_eq!(status, Ok(ImageStatus::Failed(error)), "{name:?}");
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}
+
+#[test]
+fn every_kind_of_png_has_the_right_colours() {
+    use png::{BitDepth, ColorType};
+    let app = App::without_system_fonts();
+    let mut ui = ui(&app);
+    let id = put(&mut ui, color(1));
+    let path = std::env::temp_dir().join(format!("wadi-png-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    let mut show = |name: &str, color, depth, pixel: &[u8], frames: u32| {
+        let file = path.join(name);
+        let mut encoder = png::Encoder::new(std::fs::File::create(&file).unwrap(), 1, 1);
+        encoder.set_color(color);
+        encoder.set_depth(depth);
+        if color == ColorType::Indexed {
+            encoder.set_palette(vec![1, 2, 3, 40, 50, 60]);
+            encoder.set_trns(vec![255, 255]);
+        }
+        if frames > 1 {
+            encoder.set_animated(frames, 0).unwrap();
+        }
+        let mut writer = encoder.write_header().unwrap();
+        for _ in 0..frames {
+            writer.write_image_data(pixel).unwrap();
+        }
+        writer.finish().unwrap();
+        ui.tree_mut()
+            .set(id, Property::Image, Image::file(file))
+            .unwrap();
+        finish(&app, &mut ui);
+        match ui.tree().image_status(id).unwrap() {
+            ImageStatus::Ready => ui.picture().pixel(5, 5),
+            _ => None,
+        }
+    };
+    let eight = BitDepth::Eight;
+    let gray = show("gray", ColorType::Grayscale, eight, &[90], 1);
+    assert_eq!(gray, Some([90, 90, 90, 255]));
+    let alpha = show("alpha", ColorType::GrayscaleAlpha, eight, &[200, 51], 1);
+    assert_eq!(alpha, Some([40, 40, 40, 51]));
+    let bits = show("bits", ColorType::Indexed, BitDepth::One, &[0x80], 1);
+    assert_eq!(bits, Some([40, 50, 60, 255]));
+    let deep = [100, 0, 50, 0, 25, 0];
+    let deep = show("deep", ColorType::Rgb, BitDepth::Sixteen, &deep, 1);
+    assert_eq!(deep, Some([100, 50, 25, 255]));
+    // Nothing plays it, and one frame alone can be wrong.
+    assert_eq!(show("moves", ColorType::Grayscale, eight, &[90], 2), None);
+    std::fs::remove_dir_all(path).unwrap();
 }

@@ -650,7 +650,20 @@ fn menu_icons_and_submenu_arrows_follow_the_text_without_another_decode() {
     let menu = desk.open()[0];
     let before = desk.session.app.image_stats();
     assert_eq!(before.decoded, 2);
+    // How many pixels of the first entry have the colour of its text.
+    let Color { r, g, b, .. } = Look::default().on_surface;
+    let dark = |desk: &Desk| {
+        let sheet = &desk.session.compositor.desk.surfaces[menu];
+        let pixels = sheet.screen.as_chunks::<4>().0;
+        pixels[..pixels.len() / 2]
+            .iter()
+            .filter(|pixel| **pixel == [b, g, r, 255])
+            .count()
+    };
+    // Most of them are in the icon, a circle of 10 pixels.
+    assert!(dark(&desk) > 50);
     desk.point_at_entry(menu, COPY);
+    assert_eq!(dark(&desk), 0);
     desk.point_at_entry(menu, PASTE);
     assert_eq!(desk.session.app.image_stats(), before);
 }

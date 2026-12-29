@@ -1268,3 +1268,28 @@ fn a_closed_window_does_not_keep_an_image_queue_alive() {
     assert!(!session.app.image_stats().busy);
     assert_eq!(window.tree(|t| t.len()), 1);
 }
+
+/// The loop can sleep for hours, and nothing else says that the picture is there.
+#[test]
+fn a_picture_that_is_there_wakes_the_loop() {
+    use wadi_ui::Image;
+    let mut session = Session::new(EVERYTHING);
+    let _window = session.open(&options(40, 40));
+    session.settle();
+    let mut other = Headless::new(&session.app, Viewport::new(20, 20, 1.0).unwrap());
+    let tree = other.tree_mut();
+    let style = BoxStyle {
+        width: Length::Px(20.0),
+        ..Default::default()
+    };
+    let image = Image::rgba(1, 1, vec![9; 4]).unwrap();
+    tree.add_image(tree.root(), image, style).unwrap();
+    other.draw().unwrap();
+    session.app.wait_for_images();
+    let is_late = Rc::new(Cell::new(false));
+    let late = is_late.clone();
+    let after = Duration::from_secs(5);
+    let _timer = session.app.after(after, move || late.set(true));
+    session.app.turn(Some(2 * after)).unwrap();
+    assert!(!is_late.get());
+}
