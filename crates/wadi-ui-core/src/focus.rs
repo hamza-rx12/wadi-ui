@@ -250,6 +250,9 @@ impl Tree {
         let next = next.copied();
         self.attend(|attention| attention.focused = next);
         if let Some(next) = next {
+            // Whoever comes with Tab most likely wants to write something else. It is no mistake if
+            // this is not a field.
+            let _ = self.write(next, |writing, _| writing.select_all());
             // It exists, so this cannot fail.
             let _ = self.scroll_into_view(next);
         }
@@ -313,7 +316,15 @@ impl Tree {
     pub(crate) fn ringed(&self) -> Option<ElementId> {
         let attention = &self.attention;
         let is_shown = attention.is_active && attention.by_keyboard;
-        attention.focused.filter(|_| is_shown)
+        attention
+            .focused
+            .filter(|id| is_shown && self.has_ring(*id))
+    }
+
+    /// A field shows with its cursor that it has the focus.
+    fn has_ring(&self, element: ElementId) -> bool {
+        let element = self.elements.get(element);
+        element.is_some_and(|element| element.writing().is_none())
     }
 
     /// Changes what the pointer and the keyboard are used on. All states follow.
@@ -325,10 +336,15 @@ impl Tree {
         };
         let mut ids: Vec<ElementId> = touched(&self.attention);
         let ring = self.ringed();
+        let field = self.field_in_use();
         change(&mut self.attention);
         ids.append(&mut touched(&self.attention));
         for id in ids {
             self.refresh(id);
+        }
+        if field != self.field_in_use() {
+            self.change_field(field);
+            self.restart_blink();
         }
         if ring != self.ringed() {
             for id in [ring, self.ringed()].into_iter().flatten() {
@@ -353,7 +369,7 @@ impl Tree {
             hovered: attention.hovered.contains(&element),
             pressed: attention.pressed == Some(element),
             focused: is_focused,
-            ring: is_focused && attention.by_keyboard,
+            ring: is_focused && attention.by_keyboard && self.has_ring(element),
             disabled: !self.is_enabled(element),
         }
     }

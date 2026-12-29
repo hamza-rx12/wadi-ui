@@ -796,7 +796,7 @@ mod tests {
                 y,
                 ..Scroll::default()
             }));
-            assert!(view.next_call(true).is_none());
+            assert!(view.next_call(true, &mut Fonts::without_system()).is_none());
             view.tree_mut().update();
             while view.arrange(Duration::ZERO, &mut fonts) {
                 view.tree_mut().update();

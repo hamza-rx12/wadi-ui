@@ -9,6 +9,7 @@ use taffy::ClearState;
 
 use crate::arena::{Arena, ElementId};
 use crate::binding::{Binding, Bindings};
+use crate::field::Writing;
 use crate::focus::{FocusRing, Handler};
 use crate::fonts::Fonts;
 use crate::input::{Attention, Cursor, Shortcut, States};
@@ -18,6 +19,7 @@ use crate::scroll::{Scroller, Scrolls};
 use crate::state::{Derived, Runtime};
 use crate::style::BoxStyle;
 use crate::text::{Label, TextStyle};
+use crate::typing::Blink;
 
 /// How many elements can be inside of each other.
 ///
@@ -42,6 +44,9 @@ pub enum TreeError {
     InsideLabel,
     /// The element holds no text. Only [`Tree::add_label`] makes one that does.
     NotALabel,
+    /// The element is no field. Only [`Tree::add_field`] makes one, and its text comes from the signal
+    /// that it was made with.
+    NotAField,
     /// The element holds no image.
     NotAnImage,
     /// The element does not scroll, or it is no long list. See [`Tree::set_scrollable`] and
@@ -85,6 +90,7 @@ impl fmt::Display for TreeError {
             Self::NotAnImage => write!(f, "the element is not an image"),
             Self::CannotScroll => write!(f, "the element does not scroll like this"),
             Self::NotALabel => write!(f, "the element is not a label"),
+            Self::NotAField => write!(f, "the element is not a text field"),
             Self::TooDeep => write!(f, "more than {MAX_DEPTH} elements inside of each other"),
             Self::NoSuchPlace { index, len } => {
                 write!(f, "place {index} does not exist among {len} children")
@@ -133,6 +139,10 @@ pub enum Role {
     Tooltip,
     /// Shows where something is scrolled to.
     Scrollbar,
+    /// A line of text to write.
+    TextField,
+    /// The same for a password. [`Tree::text`] only has a dot for each character.
+    PasswordField,
 }
 
 /// Where layout put an element: in physical pixels, not rounded, relative to its parent.
@@ -176,6 +186,7 @@ pub(crate) struct Extras {
     pub(crate) picture: Option<Box<crate::image::Picture>>,
     pub(crate) moves: Option<Box<Moves>>,
     pub(crate) scroller: Option<Box<Scroller>>,
+    pub(crate) writing: Option<Box<Writing>>,
 }
 
 impl Extras {
@@ -202,6 +213,16 @@ impl Element {
             disabled: false,
             cursor: None,
             extras: None,
+        }
+    }
+
+    /// Forgets everything that came out of shaping.
+    pub(crate) fn forget_text(&mut self) {
+        if let Some(label) = &mut self.label {
+            label.forget();
+        }
+        if let Some((writing, _)) = self.writing_mut() {
+            writing.forget();
         }
     }
 
@@ -233,6 +254,9 @@ pub struct Tree {
     pub(crate) has_moved: bool,
     pub(crate) motions: Motions,
     pub(crate) scrolls: Scrolls,
+    /// The fields whose line or cursor changed. Some of them can be removed by now.
+    pub(crate) lines: Vec<ElementId>,
+    pub(crate) blink: Blink,
     /// The view that used this tree last, and the state of its fonts. An application can swap
     /// the trees of two views, and then neither the layout nor `changed` belongs to the view
     /// that shows it now.
@@ -258,6 +282,8 @@ impl Tree {
             has_moved: false,
             motions: Motions::default(),
             scrolls: Scrolls::default(),
+            lines: Vec::new(),
+            blink: Blink::default(),
             shown_by: None,
         }
     }
@@ -331,13 +357,17 @@ impl Tree {
         Ok(id)
     }
 
-    /// The text of a label.
+    /// The text of a label, or what a field shows. That is not always what somebody wrote: a password has a
+    /// dot for each character.
     pub fn text(&self, label: ElementId) -> Result<&str, TreeError> {
         Ok(&self.label(label)?.text)
     }
 
     /// Replaces the text of a label.
     pub fn set_text(&mut self, label: ElementId, text: &str) -> Result<(), TreeError> {
+        if self.element(label)?.writing().is_some() {
+            return Err(TreeError::NotALabel);
+        }
         let current = self.label_mut(label)?;
         if *current.text != *text {
             current.text = text.into();
@@ -492,9 +522,7 @@ impl Tree {
         self.finish_all();
         for element in self.elements.iter_mut() {
             element.cache.clear();
-            if let Some(label) = &mut element.label {
-                label.forget();
-            }
+            element.forget_text();
         }
         self.place_all();
     }
@@ -554,11 +582,14 @@ impl Tree {
         self.has_moved = true;
         self.marked += 1;
         if affects == Affects::Text
-            && let Ok(label) = self.label_mut(id)
+            && let Ok(element) = self.element_mut(id)
         {
-            label.forget();
+            element.forget_text();
         }
-        if affects == Affects::Paint {
+        if affects == Affects::Line && !self.lines.contains(&id) {
+            self.lines.push(id);
+        }
+        if affects <= Affects::Line {
             return;
         }
         let parent = self.elements.get(id).and_then(|element| element.parent);

@@ -215,6 +215,14 @@ pub(crate) fn border(width: f32, scale: f64) -> i32 {
     }
 }
 
+/// The pixels between two places of a line of text that starts at `left`. They are at least `least` wide
+/// and do not go beyond `end`, as long as there is room.
+pub(crate) fn mark(left: i32, (from, to): (f32, f32), least: i32, end: i32) -> (i32, i32) {
+    let at = |place: f32| left.saturating_add(round(place.into()));
+    let start = at(from).min(end.saturating_sub(least));
+    (start, at(to).max(start.saturating_add(least)))
+}
+
 /// Rounds halves up, also below zero, so moving something by whole pixels never changes its
 /// size. Values outside of `i32` become the nearest one inside.
 fn round(value: f64) -> i32 {

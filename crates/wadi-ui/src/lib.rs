@@ -48,12 +48,12 @@ pub use messages::Sender;
 pub use popup::PopupOptions;
 pub use timers::Timer;
 pub use wadi_ui_core::{
-    Align, Animate, BindingError, Bounds, BoxStyle, Button, Color, Cursor, Curve, Derived,
-    Direction, ElementId, Event, Failure, Fit, FocusRing, FontError, FontFamily, Image, ImageError,
-    ImageStatus, Input, Insets, Justify, Key, KeyCode, KeyPress, Length, MAX_DEPTH, MAX_FONT_SIZE,
-    MAX_LENGTH, MAX_PIXELS, MAX_SCALE, Modifiers, Motion, Offset, Pointer, Property, Reply, Role,
-    Run, Runtime, Scroll, Scrolled, Shadow, Shortcut, Signal, States, TextAlign, TextStyle, Tree,
-    TreeError, Viewport, ViewportError,
+    Align, Animate, BindingError, Bounds, BoxStyle, Button, Clipboard, Color, Composition, Cursor,
+    Curve, Derived, Direction, ElementId, Event, Failure, Field, Fit, FocusRing, FontError,
+    FontFamily, Image, ImageError, ImageStatus, Input, Insets, Justify, Key, KeyCode, KeyPress,
+    Length, MAX_DEPTH, MAX_ENTERED, MAX_FONT_SIZE, MAX_LENGTH, MAX_PIXELS, MAX_SCALE, Modifiers,
+    Motion, Offset, Pointer, Property, Reply, Role, Run, Runtime, Scroll, Scrolled, Shadow,
+    Shortcut, Signal, States, TextAlign, TextStyle, Tree, TreeError, Viewport, ViewportError,
 };
 pub use wadi_ui_render::PaintError;
 /// For implementing a [`SurfaceRole`].

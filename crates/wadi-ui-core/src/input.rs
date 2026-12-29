@@ -8,7 +8,7 @@ use crate::ElementId;
 /// Something that happened to a view, in the order in which it happened.
 ///
 /// Backends make these, and tests write them down.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Input {
     /// The pointer is here now, in logical pixels from the top left corner of the view. While a
     /// button is held, it can also be outside.
@@ -20,8 +20,9 @@ pub enum Input {
     },
     /// The pointer left the view.
     PointerLeave,
-    /// A button of the pointer went down, where the pointer is.
-    ButtonDown(Button),
+    /// A button of the pointer went down, where the pointer is, at a time since any fixed moment. If
+    /// little time passed since the last one, it is a double click.
+    ButtonDown(Button, Duration),
     /// A button of the pointer went up.
     ButtonUp(Button),
     /// A wheel turned, or fingers moved on a touchpad.
@@ -38,6 +39,62 @@ pub enum Input {
     Modifiers(Modifiers),
     /// The view has the keyboard, or lost it.
     Active(bool),
+    /// An input method did something to the field with the focus.
+    Compose(Composition),
+    /// The text that a field asked for with [`Request::Paste`] is there.
+    Paste(ElementId, String),
+}
+
+/// What an input method does in one go, for languages with more characters than keys.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Composition {
+    /// So many bytes before and after the cursor are deleted first.
+    pub delete: (usize, usize),
+    /// This is entered then.
+    pub enter: String,
+    /// This is not finished. The field shows it, but the application does not know about it. It takes the
+    /// place of the last one.
+    pub text: String,
+    /// The part of that text that is in use, in bytes. If it is empty, the cursor is there. `None` hides
+    /// the cursor.
+    pub cursor: Option<(usize, usize)>,
+}
+
+/// Where a copied text is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Clipboard {
+    /// What somebody copied.
+    Copied,
+    /// What somebody selected last. The middle button of the pointer pastes it.
+    Selected,
+}
+
+/// What a field needs from the window system. See [`View::take_requests`](crate::View::take_requests).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// Others can paste this text from now on.
+    Copy(Clipboard, String),
+    /// Send [`Input::Paste`] with the text that is there.
+    Paste(Clipboard, ElementId),
+}
+
+/// The field with the focus, for an input method. See [`View::text_input`](crate::View::text_input).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextInput {
+    /// The field.
+    pub field: ElementId,
+    /// If this is another number than before, the input method has to forget what it has not finished.
+    pub session: u64,
+    /// Whether the text is a secret.
+    pub is_password: bool,
+    /// The text around the cursor, and the places of the cursor and of the other end of the selection in it, in
+    /// bytes. A password has none.
+    pub surrounding: Option<(String, usize, usize)>,
+    /// Whether the input method itself made the last change.
+    pub by_method: bool,
+    /// Where the cursor is, in logical pixels from the corner of the picture. That is not the corner of
+    /// the window if there is room for a shadow.
+    pub cursor: Bounds,
 }
 
 /// A button of a pointer.
@@ -261,7 +318,7 @@ pub struct States {
     /// It has the focus, and the window has the keyboard.
     pub focused: bool,
     /// It has the focus, and somebody uses the keyboard. The view draws a ring around it then,
-    /// see [`Tree::set_focus_ring`](crate::Tree::set_focus_ring).
+    /// see [`Tree::set_focus_ring`](crate::Tree::set_focus_ring). Never for a field, which has a cursor.
     pub ring: bool,
     /// It is disabled, or something around it is.
     pub disabled: bool,

@@ -257,7 +257,9 @@ impl PointerHandler for State {
                     Input::PointerLeave
                 }
                 PointerEventKind::Motion { .. } => Input::PointerMove { x, y },
-                PointerEventKind::Press { button, .. } => Input::ButtonDown(name(button)),
+                PointerEventKind::Press { button, time, .. } => {
+                    Input::ButtonDown(name(button), Duration::from_millis(time.into()))
+                }
                 PointerEventKind::Release { button, .. } => Input::ButtonUp(name(button)),
                 PointerEventKind::Axis {
                     time,

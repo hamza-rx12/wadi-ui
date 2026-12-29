@@ -16,8 +16,8 @@ from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
 
 FONTS = Path("/usr/share/fonts")
-LATIN = "".join(map(chr, range(0x20, 0x7F))) + "–—…’“”éïöüñß›"
-ARABIC = " ملاحظاتجديدةمرحبابالعالمقائمةالتسوقهذانصطويليجبأنينتهيبنقاط،.…"
+LATIN = "".join(map(chr, range(0x20, 0x7F))) + "–—…’“”éïöüñß›•\u0301"
+ARABIC = " ملاحظاتجديدةمرحبابالعالمقائمةالتسوقهذانصطويليجبأنينتهيبنقاط،.…\u064e\u0651"
 HAN = "今天的笔记你好世界购物清单这是一段很长文字需要换行显示直骨，。…"
 # A face, a hand with a skin tone, and an astronaut made of two emoji.
 EMOJI = "😀👍🏽👩🚀\u200d"

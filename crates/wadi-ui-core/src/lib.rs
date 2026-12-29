@@ -13,6 +13,8 @@ mod binding;
 mod choice;
 mod command;
 mod dispatch;
+mod edit;
+mod field;
 mod focus;
 mod fonts;
 mod hit;
@@ -32,6 +34,7 @@ mod state;
 mod style;
 mod text;
 mod tree;
+mod typing;
 mod view;
 
 pub use areas::Areas;
@@ -39,12 +42,14 @@ pub use arena::ElementId;
 pub use binding::{BindingError, Failure, Run};
 pub use command::{BoxShape, ClipShape, Command, PixelRect, ShadowShape, Shape, TextShape};
 pub use dispatch::{Answer, Call};
+pub use edit::MAX_ENTERED;
+pub use field::Field;
 pub use focus::FocusRing;
 pub use fonts::{FontError, Fonts};
 pub use image::{Fit, Image, ImageError, ImageKey, ImageLoad, ImageStatus, Pixels, Raster, Source};
 pub use input::{
-    Bounds, Button, Cursor, Event, Input, Key, KeyCode, KeyPress, Modifiers, Pointer, Reply,
-    Scroll, Shortcut, States,
+    Bounds, Button, Clipboard, Composition, Cursor, Event, Input, Key, KeyCode, KeyPress,
+    Modifiers, Pointer, Reply, Request, Scroll, Shortcut, States, TextInput,
 };
 pub use motion::{Animate, Curve, Motion};
 pub use pixels::{MAX_PIXELS, Margin, Samples, Transform, Viewport, ViewportError, jpeg_extent};

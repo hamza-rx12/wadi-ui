@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use wadi_ui_core::{Bounds, Cursor, ElementId, Input, Tree, TreeError, View, Viewport};
+use wadi_ui_core::{
+    Bounds, Clipboard, Cursor, ElementId, Input, Request, Tree, TreeError, View, Viewport,
+};
 use wadi_ui_render::{PaintError, PixelOrder};
 
 use crate::App;
@@ -17,6 +19,8 @@ pub struct Headless {
     view: View,
     painted_pixels: u64,
     now: Duration,
+    copied: String,
+    selected: String,
     width: u32,
     height: u32,
     pixels: Vec<u8>,
@@ -89,6 +93,8 @@ impl Headless {
             view: View::new(viewport, app.runtime()),
             painted_pixels: 0,
             now: Duration::ZERO,
+            copied: String::new(),
+            selected: String::new(),
             width: 0,
             height: 0,
             pixels: Vec::new(),
@@ -150,10 +156,41 @@ impl Headless {
         self.deliver();
     }
 
+    /// The text that somebody can paste. It has nothing to do with the clipboard of the computer.
+    pub fn clipboard(&self, clipboard: Clipboard) -> &str {
+        match clipboard {
+            Clipboard::Copied => &self.copied,
+            Clipboard::Selected => &self.selected,
+        }
+    }
+
+    /// Copies a text, as another application would.
+    pub fn set_clipboard(&mut self, clipboard: Clipboard, text: &str) {
+        let place = match clipboard {
+            Clipboard::Copied => &mut self.copied,
+            Clipboard::Selected => &mut self.selected,
+        };
+        text.clone_into(place);
+    }
+
     fn deliver(&mut self) {
-        while let Some(call) = self.view.next_call(true) {
+        loop {
+            // The fonts are free again before a function runs.
+            let call = self.view.next_call(true, &mut self.app.shared().fonts);
+            let Some(call) = call else {
+                break;
+            };
             let answer = call.run();
             self.view.answer(answer);
+        }
+        for request in self.view.take_requests() {
+            match request {
+                Request::Copy(clipboard, text) => self.set_clipboard(clipboard, &text),
+                Request::Paste(clipboard, field) => {
+                    let text = self.clipboard(clipboard).to_owned();
+                    self.input(Input::Paste(field, text));
+                }
+            }
         }
     }
 

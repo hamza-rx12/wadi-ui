@@ -343,7 +343,7 @@ impl Events {
             for input in window.inputs.take() {
                 view.input(input);
             }
-            let Some(call) = view.next_call(can_draw) else {
+            let Some(call) = view.next_call(can_draw, &mut app.shared().fonts) else {
                 break;
             };
             drop(view);

@@ -52,7 +52,7 @@ use crate::{Monitor, MonitorId, PopupPlace, RoleEvent, SurfaceRole, WaylandError
 pub struct SurfaceId(u64);
 
 /// Something that the application has to know.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// Somebody did something with the pointer or the keyboard on a surface.
     Input(SurfaceId, Input),

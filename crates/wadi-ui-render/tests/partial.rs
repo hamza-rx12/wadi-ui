@@ -20,9 +20,10 @@ use motions::{move_somehow, random_motion};
 use random::Random;
 use styles::{random_style, random_text};
 use wadi_ui_core::{
-    Areas, BoxShape, BoxStyle, ClipShape, Color, Command, Derived, ElementId, Fonts, Frame, Input,
-    Key, KeyCode, Length, MAX_DEPTH, Margin, Offset, PixelRect, Property, Runtime, Scroll, Shadow,
-    Shape, TextStyle, Tree, TreeError, View, Viewport,
+    Areas, BoxShape, BoxStyle, Button, ClipShape, Color, Command, Composition, Derived, ElementId,
+    Field, Fonts, Frame, Input, Key, KeyCode, Length, MAX_DEPTH, Margin, Modifiers, Offset,
+    PixelRect, Property, Runtime, Scroll, Shadow, Shape, TextStyle, Tree, TreeError, View,
+    Viewport,
 };
 use wadi_ui_render::{Painter, PixelOrder};
 
@@ -155,9 +156,10 @@ fn compare(seed: u64, scale: f64, buffers: usize, is_opaque: bool, order: PixelO
                 view.input(Input::Active(random.below(8) != 0));
                 let (code, latin) = (KeyCode::Tab, None);
                 view.input(Input::KeyDown(Key { code, latin }));
-                assert!(view.next_call(true).is_none());
+                assert!(view.next_call(true, &mut fonts).is_none());
                 rings += u64::from(view.tree().focused().is_some());
             }
+            14..=34 => write_somehow(&mut view, &alive, &mut random, &mut fonts, now),
             _ => {}
         }
         match random.below(6) {
@@ -168,7 +170,7 @@ fn compare(seed: u64, scale: f64, buffers: usize, is_opaque: bool, order: PixelO
                     steps_y: random.pick(&[1.0, -1.0, 3.0]),
                     ..Scroll::default()
                 }));
-                assert!(view.next_call(true).is_none());
+                assert!(view.next_call(true, &mut fonts).is_none());
             }
             1 => {
                 for y in [13.0, 7.7] {
@@ -178,10 +180,10 @@ fn compare(seed: u64, scale: f64, buffers: usize, is_opaque: bool, order: PixelO
                         time,
                         ..Scroll::default()
                     }));
-                    assert!(view.next_call(true).is_none());
+                    assert!(view.next_call(true, &mut fonts).is_none());
                 }
                 view.input(Input::ScrollEnd(now + Duration::from_millis(14)));
-                assert!(view.next_call(true).is_none());
+                assert!(view.next_call(true, &mut fonts).is_none());
             }
             _ => {}
         }
@@ -624,6 +626,20 @@ fn change(tree: &mut Tree, alive: &mut Vec<ElementId>, random: &mut Random) {
                         .unwrap();
                 }
                 added
+            } else if random.below(3) == 0 {
+                let (text, style) = random_text(random);
+                let text = tree.runtime().signal(text.to_owned());
+                let options = Field {
+                    placeholder: random_text(random).0.into(),
+                    is_password: random.below(4) == 0,
+                    ..Field::default()
+                };
+                let field = tree.add_field(element, &text, style, options);
+                if let Ok(field) = field {
+                    let style = random_style(random);
+                    tree.set_style(field, style).unwrap();
+                }
+                field
             } else {
                 tree.add(element, random_style(random))
             };
@@ -640,7 +656,10 @@ fn change(tree: &mut Tree, alive: &mut Vec<ElementId>, random: &mut Random) {
         }
         5..=7 if tree.text(element).is_ok() => {
             let (text, style) = random_text(random);
-            tree.set_text(element, text).unwrap();
+            match tree.selection(element) {
+                Ok(_) => tree.select(element, 0..random.below(9)).unwrap(),
+                Err(_) => tree.set_text(element, text).unwrap(),
+            }
             if random.below(2) == 0 {
                 tree.set_text_style(element, style).unwrap();
             }
@@ -670,6 +689,53 @@ fn change(tree: &mut Tree, alive: &mut Vec<ElementId>, random: &mut Random) {
         }
     }
     assert!(alive.len() < MAX_DEPTH, "no element can be too deep");
+}
+
+/// Somebody writes into one of the fields.
+fn write_somehow(
+    view: &mut View,
+    alive: &[ElementId],
+    random: &mut Random,
+    fonts: &mut Fonts,
+    now: Duration,
+) {
+    let is_field = |id: &&ElementId| view.tree().selection(**id).is_ok();
+    let fields: Vec<_> = alive.iter().filter(is_field).copied().collect();
+    if fields.is_empty() {
+        return;
+    }
+    if !view.tree().focused().is_some_and(|id| fields.contains(&id)) || random.below(5) == 0 {
+        // Refused if nobody can see it.
+        let _ = view.tree_mut().focus(Some(random.pick(&fields)));
+    }
+    let shift = Modifiers {
+        shift: random.below(2) == 0,
+        ..Modifiers::NONE
+    };
+    let key = |code| Input::KeyDown(Key { code, latin: None });
+    let input = match random.below(8) {
+        0..=2 => key(KeyCode::Character(
+            random.pick(&['a', 'M', ' ', 'م', '你', '😀']),
+        )),
+        3 => key(random.pick(&[KeyCode::Left, KeyCode::Right, KeyCode::Home, KeyCode::End])),
+        4 => key(random.pick(&[KeyCode::Backspace, KeyCode::Delete])),
+        5 => Input::ButtonDown(Button::Primary, now),
+        _ => Input::Compose(Composition {
+            text: random_text(random).0.to_owned(),
+            cursor: random.pick(&[None, Some((0, 0)), Some((1, 4))]),
+            ..Composition::default()
+        }),
+    };
+    for input in [
+        Input::Active(true),
+        Input::Modifiers(shift),
+        input,
+        Input::Modifiers(Modifiers::NONE),
+        Input::ButtonUp(Button::Primary),
+    ] {
+        view.input(input);
+        assert!(view.next_call(true, fonts).is_none());
+    }
 }
 
 #[test]

@@ -14,6 +14,8 @@ pub(crate) enum Affects {
     Input,
     /// Only how the element looks.
     Paint,
+    /// The line of a field. Its size stays, so nothing around it moves.
+    Line,
     /// The glyphs of a label, and so its content.
     Text,
     /// Where the content of the element is, and so the size that it needs.
@@ -150,6 +152,16 @@ impl Property<crate::Image> {
         name: "Image",
         affects: Affects::Paint,
         field: Field::Set(Tree::set_image),
+    });
+}
+
+#[allow(non_upper_case_globals)]
+impl Property<crate::Field> {
+    /// What somebody can write into a field, and how it looks.
+    pub const Field: Self = Self(&Definition {
+        name: "Field",
+        affects: Affects::Line,
+        field: Field::Set(Tree::set_field),
     });
 }
 

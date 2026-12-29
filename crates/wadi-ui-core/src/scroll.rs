@@ -314,7 +314,7 @@ impl Element {
 
     /// Whether nothing inside of it is drawn outside of it.
     pub(crate) fn clips(&self) -> bool {
-        self.style.clip || self.scroller().is_some()
+        self.style.clip || self.scroller().is_some() || self.writing().is_some()
     }
 
     /// What does not scroll, at this scale.

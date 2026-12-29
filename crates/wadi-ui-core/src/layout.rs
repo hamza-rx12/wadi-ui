@@ -72,15 +72,10 @@ pub(crate) fn run(
     }
     let (placed, labels) = (pass.placed, pass.labels);
     // Only now the final width of these labels is known.
+    let focused = tree.attention.focused.map(|id| id.index());
     for index in labels {
         let element = tree.elements.at_mut(index);
-        let (style, place) = (&element.style, element.place);
-        if let Some(label) = &mut element.label {
-            let around = pixels::scaled(style.padding.left, scale)
-                + pixels::scaled(style.padding.right, scale)
-                + 2.0 * pixels::border(style.border, scale) as f32;
-            label.place(fonts, scale, place.width - around);
-        }
+        element.place_text(fonts, scale, focused == Some(index));
     }
     starts.clear();
     tree.unplaced = starts;
@@ -176,9 +171,39 @@ fn is_fixed(tree: &Tree, id: ElementId, along: Direction) -> bool {
     let around = tree.elements.at(parent.index());
     if around.style.direction == along {
         // One that gives way stops at the size of its content, unless that is clipped.
-        length != Length::Auto && (style.shrink == 0.0 || element.clips())
+        length != Length::Auto && (style.shrink == 0.0 || element.gives_way(along))
     } else {
         length != Length::Auto || (stretches(around) && is_fixed(tree, parent, along))
+    }
+}
+
+impl Element {
+    /// Whether it can be smaller than its content. A field shows only a part of its line, but always the
+    /// whole height of it.
+    fn gives_way(&self, along: Direction) -> bool {
+        let is_whole = self.writing().is_some() && !self.style.clip;
+        self.clips() && !(is_whole && along == Direction::Column)
+    }
+
+    fn clipping(&self) -> Point<bool> {
+        Point {
+            x: self.gives_way(Direction::Row),
+            y: self.gives_way(Direction::Column),
+        }
+    }
+
+    /// Makes the glyphs for the width that layout decided on.
+    pub(crate) fn place_text(&mut self, fonts: &mut Fonts, scale: f64, has_focus: bool) {
+        let style = &self.style;
+        let around = pixels::scaled(style.padding.left, scale)
+            + pixels::scaled(style.padding.right, scale)
+            + 2.0 * pixels::border(style.border, scale) as f32;
+        let width = self.place.width - around;
+        if let Some((writing, label)) = self.writing_mut() {
+            writing.place(label, fonts, scale, width, has_focus);
+        } else if let Some(label) = &mut self.label {
+            label.place(fonts, scale, width);
+        }
     }
 }
 
@@ -230,7 +255,7 @@ impl Pass<'_> {
         LayoutStyle {
             style: &element.style,
             scale: self.scale,
-            clips: element.clips(),
+            clips: element.clipping(),
             stretches: stretches(element),
             keeps_size: false,
         }
@@ -247,11 +272,17 @@ impl Pass<'_> {
         if element.rows().is_some() {
             return self.compute_rows(id, inputs);
         }
-        let clips = element.clips();
-        let Element { style, label, .. } = element;
+        let clips = element.clipping();
+        let Element {
+            style,
+            label,
+            extras,
+            ..
+        } = element;
         let Some(label) = label else {
             return compute_flexbox_layout(self, id, inputs);
         };
+        let writing = extras.as_deref_mut().and_then(|e| e.writing.as_deref_mut());
         let (fonts, scale) = (&mut *self.fonts, self.scale);
         let style = LayoutStyle {
             style,
@@ -265,7 +296,10 @@ impl Pass<'_> {
             &style,
             |_, _| 0.0,
             |_, space| {
-                let (width, height) = label.measure(fonts, scale, space.width);
+                let (width, height) = match writing {
+                    Some(writing) => writing.measure(&label.style, fonts, scale, space.width),
+                    None => label.measure(fonts, scale, space.width),
+                };
                 Size { width, height }
             },
         )
@@ -472,7 +506,8 @@ struct LayoutStyle<'a> {
     style: &'a BoxStyle,
     scale: f64,
     /// Whether it can be smaller than its content.
-    clips: bool,
+    /// Whether the content does not count for the smallest size.
+    clips: Point<bool>,
     /// See [`stretches`].
     stretches: bool,
     /// Whether it does not give way when there is no room, because it can scroll there.
@@ -503,14 +538,10 @@ impl CoreStyle for LayoutStyle<'_> {
     }
 
     fn overflow(&self) -> Point<Overflow> {
-        let overflow = match self.clips {
+        self.clips.map(|clips| match clips {
             true => Overflow::Hidden,
             false => Overflow::Visible,
-        };
-        Point {
-            x: overflow,
-            y: overflow,
-        }
+        })
     }
 
     fn padding(&self) -> Rect<LengthPercentage> {

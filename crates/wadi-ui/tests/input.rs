@@ -57,7 +57,7 @@ fn key(code: KeyCode) -> Input {
 fn click(ui: &mut Headless, x: f64, y: f64) {
     for input in [
         to(x, y),
-        Input::ButtonDown(PRIMARY),
+        Input::ButtonDown(PRIMARY, Duration::ZERO),
         Input::ButtonUp(PRIMARY),
     ] {
         ui.input(input);
@@ -147,11 +147,11 @@ fn a_pressed_element_keeps_the_pointer() {
     listen(&mut ui, &log, inner, "inner", Reply::Pass);
     listen(&mut ui, &log, second, "second", Reply::Pass);
     ui.input(to(10.0, 5.0));
-    ui.input(Input::ButtonDown(PRIMARY));
+    ui.input(Input::ButtonDown(PRIMARY, Duration::ZERO));
     ui.input(to(150.0, 5.0));
     ui.input(to(-20.0, 500.0));
     // Another button changes nothing about that.
-    ui.input(Input::ButtonDown(Button::Secondary));
+    ui.input(Input::ButtonDown(Button::Secondary, Duration::ZERO));
     ui.input(Input::ButtonUp(PRIMARY));
     ui.input(to(150.0, 6.0));
     ui.input(Input::ButtonUp(Button::Secondary));
@@ -171,14 +171,14 @@ fn a_pressed_element_keeps_the_pointer() {
     assert_eq!(log.take(), expected);
     // The compositor can take the pointer away.
     ui.input(to(10.0, 5.0));
-    ui.input(Input::ButtonDown(PRIMARY));
+    ui.input(Input::ButtonDown(PRIMARY, Duration::ZERO));
     log.take();
     ui.input(Input::PointerLeave);
     ui.input(Input::ButtonUp(PRIMARY));
     assert_eq!(log.take(), ["inner cancel", "inner leave"]);
     // So can the application.
     ui.input(to(10.0, 5.0));
-    ui.input(Input::ButtonDown(PRIMARY));
+    ui.input(Input::ButtonDown(PRIMARY, Duration::ZERO));
     log.take();
     ui.tree_mut().set_disabled(first, true).unwrap();
     ui.input(to(11.0, 5.0));
@@ -204,20 +204,20 @@ fn a_click_needs_both_halves_on_the_same_element() {
     // From one part of it to another counts. To another element does not.
     for (x, expected) in [(90.0, "f"), (110.0, "")] {
         ui.input(to(10.0, 5.0));
-        ui.input(Input::ButtonDown(PRIMARY));
+        ui.input(Input::ButtonDown(PRIMARY, Duration::ZERO));
         ui.input(to(x, 5.0));
         ui.input(Input::ButtonUp(PRIMARY));
         assert_eq!(clicks.take(), expected);
     }
     // The part on which it began may be gone.
     ui.input(to(10.0, 5.0));
-    ui.input(Input::ButtonDown(PRIMARY));
+    ui.input(Input::ButtonDown(PRIMARY, Duration::ZERO));
     ui.tree_mut().remove(inner).unwrap();
     ui.draw().unwrap();
     ui.input(Input::ButtonUp(PRIMARY));
     assert_eq!(clicks.take(), "f");
     ui.input(to(10.0, 5.0));
-    ui.input(Input::ButtonDown(Button::Secondary));
+    ui.input(Input::ButtonDown(Button::Secondary, Duration::ZERO));
     ui.input(Input::ButtonUp(Button::Secondary));
     assert_eq!(clicks.take(), "");
 }
@@ -318,7 +318,10 @@ fn elements_react_without_work_for_the_others() {
         let [r, g, b, _] = ui.picture().pixel(50, 40).unwrap();
         Color::rgb(r, g, b)
     };
-    assert_eq!(color(&mut ui, Input::ButtonDown(PRIMARY)), RED);
+    assert_eq!(
+        color(&mut ui, Input::ButtonDown(PRIMARY, Duration::ZERO)),
+        RED
+    );
     let nothing = Color::rgb(0, 0, 0);
     assert_eq!(color(&mut ui, to(150.0, 5.0)), nothing);
     assert_eq!(color(&mut ui, to(5.0, 5.0)), RED);
@@ -622,7 +625,7 @@ fn the_cursor_follows_what_is_under_it() {
     assert_eq!(ui.cursor(), Cursor::Default);
     ui.input(to(10.0, 5.0));
     assert_eq!(ui.cursor(), Cursor::Pointer);
-    ui.input(Input::ButtonDown(PRIMARY));
+    ui.input(Input::ButtonDown(PRIMARY, Duration::ZERO));
     ui.input(to(150.0, 5.0));
     assert_eq!(ui.cursor(), Cursor::Pointer);
     ui.input(Input::ButtonUp(PRIMARY));
@@ -646,7 +649,7 @@ fn a_disabled_part_lets_only_scrolling_through() {
     assert!(states.get().disabled);
     ui.input(to(10.0, 5.0));
     assert!(states.get().hovered);
-    ui.input(Input::ButtonDown(PRIMARY));
+    ui.input(Input::ButtonDown(PRIMARY, Duration::ZERO));
     ui.input(Input::ButtonUp(PRIMARY));
     assert_eq!(log.take(), ["root enter", "first enter", "inner enter"]);
     ui.input(Input::Scroll(Scroll {
@@ -793,7 +796,7 @@ fn a_slider_can_be_dragged() {
     ui.draw().unwrap();
     // The middle of the knob goes from 8 to 108. Holding it beside its middle moves nothing.
     ui.input(to(62.0, 11.0));
-    ui.input(Input::ButtonDown(PRIMARY));
+    ui.input(Input::ButtonDown(PRIMARY, Duration::ZERO));
     assert!((volume.get() - 5.0).abs() < 1e-5);
     ui.input(to(72.0, 90.0));
     ui.draw().unwrap();
@@ -809,7 +812,7 @@ fn a_slider_can_be_dragged() {
     ui.input(to(50.0, 11.0));
     assert_eq!(volume.get(), 0.0);
     // Beside the knob, it jumps there.
-    ui.input(Input::ButtonDown(PRIMARY));
+    ui.input(Input::ButtonDown(PRIMARY, Duration::ZERO));
     assert!((volume.get() - 4.2).abs() < 1e-5);
     ui.input(Input::PointerLeave);
     ui.input(to(100.0, 11.0));
@@ -855,7 +858,7 @@ fn a_scrollbar_can_be_dragged() {
     assert_eq!(place(&ui), (80.0, 40.0, -400.0));
     // Whoever holds it does not move it yet.
     ui.input(to(x, 90.0));
-    ui.input(Input::ButtonDown(PRIMARY));
+    ui.input(Input::ButtonDown(PRIMARY, Duration::ZERO));
     ui.draw().unwrap();
     assert_eq!(place(&ui), (80.0, 40.0, -400.0));
     ui.input(to(x + 90.0, 110.0));
@@ -869,7 +872,7 @@ fn a_scrollbar_can_be_dragged() {
     ui.draw().unwrap();
     assert_eq!(place(&ui), (160.0, 40.0, -800.0));
     // Beside the thumb, its middle goes there.
-    ui.input(Input::ButtonDown(PRIMARY));
+    ui.input(Input::ButtonDown(PRIMARY, Duration::ZERO));
     ui.input(Input::ButtonUp(PRIMARY));
     ui.draw().unwrap();
     assert_eq!(place(&ui), (0.0, 40.0, 0.0));
@@ -880,7 +883,7 @@ fn a_scrollbar_can_be_dragged() {
         ..Scroll::default()
     }));
     ui.input(to(x, 20.0));
-    ui.input(Input::ButtonDown(PRIMARY));
+    ui.input(Input::ButtonDown(PRIMARY, Duration::ZERO));
     ui.input(Input::ButtonUp(PRIMARY));
     ui.draw().unwrap();
     assert_eq!(place(&ui), (0.0, 40.0, 0.0));
@@ -953,7 +956,7 @@ fn the_thumb_stays_with_the_pointer_while_a_list_looks_for_the_place() {
     let bounds = ui.bounds(thumb).unwrap();
     let x = f64::from(bounds.x) + 3.0;
     ui.input(to(x, f64::from(bounds.height) / 2.0));
-    ui.input(Input::ButtonDown(PRIMARY));
+    ui.input(Input::ButtonDown(PRIMARY, Duration::ZERO));
     for step in 0..40 {
         let y = 20.0 + f64::from(step * 13 % 40) * 4.0;
         ui.input(to(x, y));

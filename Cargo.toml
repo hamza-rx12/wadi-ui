@@ -13,6 +13,8 @@ wadi-ui-render = { path = "crates/wadi-ui-render" }
 wadi-ui-wayland = { path = "crates/wadi-ui-wayland" }
 taffy = { version = "0.17.0", default-features = false, features = ["std", "flexbox"] }
 parley = { version = "0.14.0", default-features = false, features = ["std"] }
+# Where characters begin that consist of several code points. `parley` has it already.
+icu_segmenter = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
 # Only to choose features for `parley`: loading fontconfig when the first text appears saves
 # time at the start, and a system without it still works.
 fontique = { version = "0.14.0", default-features = false, features = ["system", "fontconfig-dlopen"] }

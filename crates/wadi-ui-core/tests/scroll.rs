@@ -94,7 +94,7 @@ impl Stage {
 
     fn input(&mut self, input: Input) {
         self.view.input(input);
-        while let Some(call) = self.view.next_call(true) {
+        while let Some(call) = self.view.next_call(true, &mut Fonts::without_system()) {
             let answer = call.run();
             self.view.answer(answer);
         }
@@ -699,7 +699,7 @@ fn a_page_scrolls_without_a_layout() {
         .tree()
         .on_click(parts[1], move || click.set(true))
         .unwrap();
-    stage.input(Input::ButtonDown(Button::Primary));
+    stage.input(Input::ButtonDown(Button::Primary, Duration::ZERO));
     stage.input(Input::ButtonUp(Button::Primary));
     assert!(clicked.get());
     // It ends where the content does, and follows when there is less of it.
@@ -913,7 +913,7 @@ fn fingers_that_rest_or_come_back_stop_it() {
     fling(&mut stage, 50);
     stage.draw();
     assert!(stage.view.is_moving());
-    stage.input(Input::ButtonDown(Button::Primary));
+    stage.input(Input::ButtonDown(Button::Primary, Duration::ZERO));
     let top = stage.top(parts[0]);
     stage.draw();
     assert!(!stage.view.is_moving());
@@ -1030,7 +1030,7 @@ fn a_row_that_is_held_stays() {
     };
     stage.tree().on_event(row, note).unwrap();
     stage.input(Input::PointerMove { x: 9.0, y: 45.0 });
-    stage.input(Input::ButtonDown(Button::Primary));
+    stage.input(Input::ButtonDown(Button::Primary, Duration::ZERO));
     stage.fingers(5000.0, Duration::ZERO);
     stage.rest();
     assert!(stage.view.tree().contains(row));
@@ -1298,7 +1298,7 @@ fn movements_that_waited_count_as_the_last_of_them() {
                 ..Scroll::default()
             }));
         }
-        while let Some(call) = stage.view.next_call(true) {
+        while let Some(call) = stage.view.next_call(true, &mut Fonts::without_system()) {
             let answer = call.run();
             stage.view.answer(answer);
         }

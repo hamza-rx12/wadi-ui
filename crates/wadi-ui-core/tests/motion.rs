@@ -97,7 +97,7 @@ impl Stage {
 
     fn input(&mut self, input: Input) {
         self.view.input(input);
-        while let Some(call) = self.view.next_call(true) {
+        while let Some(call) = self.view.next_call(true, &mut Fonts::without_system()) {
             let answer = call.run();
             self.view.answer(answer);
         }
@@ -388,7 +388,7 @@ fn a_removed_element_is_gone_for_the_application_but_not_for_the_eye() {
     assert_eq!(runs.get(), 1);
     color.set(BLUE);
     stage.input(Input::PointerMove { x: 30.0, y: 25.0 });
-    stage.input(Input::ButtonDown(Button::Primary));
+    stage.input(Input::ButtonDown(Button::Primary, Duration::ZERO));
     stage.input(Input::ButtonUp(Button::Primary));
     stage.after(ms(10));
     assert_eq!((runs.get(), clicks.get()), (1, 0));
@@ -733,7 +733,7 @@ fn the_pointer_finds_what_is_turned_and_scaled() {
     assert_eq!([x, y, width, height], [50.0, 30.0, 40.0, 80.0]);
     let mut press = |x, y| {
         stage.input(Input::PointerMove { x, y });
-        stage.input(Input::ButtonDown(Button::Primary));
+        stage.input(Input::ButtonDown(Button::Primary, Duration::ZERO));
         stage.input(Input::ButtonUp(Button::Primary));
         hits.take()
     };
@@ -749,7 +749,7 @@ fn the_pointer_finds_what_is_turned_and_scaled() {
     stage.tree().set(card, Property::Scale, 0.0).unwrap();
     assert!(stage.after(ms(0)));
     stage.input(Input::PointerMove { x: 70.0, y: 70.0 });
-    stage.input(Input::ButtonDown(Button::Primary));
+    stage.input(Input::ButtonDown(Button::Primary, Duration::ZERO));
     assert!(hits.take().is_empty());
 }
 
@@ -1061,7 +1061,7 @@ fn a_held_element_that_shrinks_to_nothing_still_gets_real_positions() {
     stage.tree().on_event(card, follow).unwrap();
     stage.after(ms(0));
     stage.input(Input::PointerMove { x: 10.0, y: 10.0 });
-    stage.input(Input::ButtonDown(Button::Primary));
+    stage.input(Input::ButtonDown(Button::Primary, Duration::ZERO));
     stage.tree().set(card, Property::Scale, 0.0).unwrap();
     stage.after(ms(16));
     stage.input(Input::PointerMove { x: 30.0, y: 10.0 });

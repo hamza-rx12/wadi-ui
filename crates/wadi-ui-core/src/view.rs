@@ -9,6 +9,7 @@ use crate::command::{BoxShape, ClipShape, Command, PixelRect, ShadowShape, Shape
 use crate::dispatch::Dispatch;
 use crate::focus::FocusRing;
 use crate::fonts::Fonts;
+use crate::input::Request;
 use crate::layout;
 use crate::pixels::{self, ChildSpans, MAX_PIXELS, Margin, Span, Transform, Viewport};
 use crate::state::Runtime;
@@ -107,6 +108,7 @@ pub struct View {
     /// The coloured areas, and when each one ends.
     flashes: Vec<(PixelRect, Duration)>,
     pub(crate) dispatch: Dispatch,
+    pub(crate) requests: Vec<Request>,
     counters: Counters,
 }
 
@@ -131,6 +133,7 @@ impl View {
             show_changes: false,
             flashes: Vec::new(),
             dispatch: Dispatch::default(),
+            requests: Vec::new(),
             counters: Counters::default(),
         }
     }
@@ -152,6 +155,7 @@ impl View {
         let mut new = Tree::new(&self.tree.bindings.runtime);
         new.bindings.runs = self.tree.bindings.runs;
         self.dispatch = Dispatch::default();
+        self.requests.clear();
         self.commands.clear();
         self.last_size = None;
         self.images.clear();
@@ -217,7 +221,8 @@ impl View {
     pub fn next_frame(&self) -> Option<Duration> {
         let moves = self.is_moving().then_some(self.tree.motions.now);
         let flashes = self.flashes.iter().map(|(_, end)| *end).min();
-        [moves, flashes].into_iter().flatten().min()
+        let blink = self.tree.next_blink(self.tree.motions.now);
+        [moves, flashes, blink].into_iter().flatten().min()
     }
 
     /// Whether something is on its way, so that the next frame can look different although nothing
@@ -225,6 +230,10 @@ impl View {
     pub fn is_moving(&self) -> bool {
         let scrolls = &self.tree.scrolls;
         self.tree.motions.any() || scrolls.is_moving || scrolls.waits
+    }
+
+    pub(crate) fn count_shaped(&mut self, texts: u64) {
+        self.counters.shaped += texts;
     }
 
     /// Work done so far.
@@ -262,6 +271,13 @@ impl View {
             self.tree.follow_places();
         }
         self.tree.settle_scrolls();
+        for id in std::mem::take(&mut self.tree.lines) {
+            let has_focus = self.tree.attention.focused == Some(id);
+            if let Some(element) = self.tree.elements.get_mut(id) {
+                element.place_text(fonts, self.viewport.scale(), has_focus);
+            }
+        }
+        self.tree.blink(self.tree.motions.now);
         self.placed_for = self.viewport;
         self.counters.layouts += u64::from(work.any);
         self.counters.placed += work.placed;
@@ -358,6 +374,8 @@ impl View {
         }
         let root = self.tree.root();
         let ring = self.tree.ringed().zip(self.tree.focus_ring);
+        let cursor = self.tree.field_in_use().map(|(id, _)| id);
+        let cursor = cursor.filter(|id| self.tree.shows_cursor(*id) && !self.tree.blink.is_off);
         let mut collector = Collector {
             load,
             images: &mut self.images,
@@ -369,6 +387,7 @@ impl View {
             resizes: self.tree.motions.resizes,
             transform: None,
             ring,
+            cursor,
             commands: &mut self.commands,
             changes: Changes {
                 last: &self.last_commands,
@@ -465,6 +484,8 @@ struct Collector<'a> {
     transform: Option<Arc<Transform>>,
     /// The element that the keyboard is used on.
     ring: Option<(ElementId, FocusRing)>,
+    /// The field whose cursor can be seen now.
+    cursor: Option<ElementId>,
     commands: &'a mut Vec<Command>,
     changes: Changes<'a>,
 }
@@ -667,20 +688,38 @@ impl Collector<'_> {
     ) -> PixelRect {
         let mut covered = PixelRect::EMPTY;
         let element = self.elements.at(id.index());
-        if let Some(label) = &element.label
+        let mut over = None;
+        if element.writing().is_some() {
+            let (behind, front) = self.marks_of(id, inner_x, inner_y);
+            covered = self.push_boxes(id, hint, &behind, visible);
+            over = Some(front);
+        }
+        let element = self.elements.at(id.index());
+        // An empty field shows something else.
+        let placeholder = element.writing().and_then(|writing| writing.placeholder());
+        let label = element.label.as_deref();
+        let label = label.map(|label| {
+            placeholder
+                .filter(|_| label.text.is_empty())
+                .unwrap_or(label)
+        });
+        if let Some(label) = label
             && let Some((glyphs, shift)) = label.glyphs()
             && !glyphs.runs.is_empty()
             && label.style.color.a > 0
         {
             let padding = |side| pixels::scaled(side, self.scale);
             let text = TextShape {
-                left: inner_x.text(padding(element.style.padding.left) + shift),
-                top: inner_y.text(padding(element.style.padding.top)),
+                left: inner_x.text(padding(element.style.padding.left) + shift.0),
+                top: inner_y.text(padding(element.style.padding.top) + shift.1),
                 color: label.style.color,
                 glyphs: Arc::clone(glyphs),
             };
             let bounds = self.cover(text.bounds()).intersect(visible);
-            covered = self.push(id, hint, Shape::Text(text), bounds);
+            covered = covered.union(self.push(id, hint, Shape::Text(text), bounds));
+        }
+        if let Some(over) = over {
+            covered = covered.union(self.push_boxes(id, hint, &over, visible));
         }
         if let Some(picture) = self.elements.at_mut(id.index()).picture_mut() {
             let rect = PixelRect::between(inner_x, inner_y);
@@ -760,6 +799,59 @@ impl Collector<'_> {
             let bounds = self.cover(ring.rect).intersect(visible);
             covered = covered.union(self.push(id, hint, Shape::Box(ring), bounds));
             self.transform = outer;
+        }
+        covered
+    }
+
+    /// What is behind the text of a field, and what is over it.
+    fn marks_of(&self, id: ElementId, x: Span, y: Span) -> (Vec<BoxShape>, Vec<BoxShape>) {
+        let element = self.elements.at(id.index());
+        let (Some(writing), Some(label)) = (element.writing(), &element.label) else {
+            return (Vec::new(), Vec::new());
+        };
+        let padding = |side| pixels::scaled(side, self.scale);
+        let shift = label.glyphs().map_or(0.0, |(_, shift)| shift.0);
+        let left = x.text(padding(element.style.padding.left) + shift);
+        let top = padding(element.style.padding.top);
+        let (top, bottom) = (y.text(top), y.text(top + writing.height()));
+        let thin = pixels::border(1.0, self.scale);
+        let mark = |part: (f32, f32), least: i32, top: i32, background: Color| {
+            let (left, right) = pixels::mark(left, part, least, x.pixels().1);
+            BoxShape {
+                rect: PixelRect {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                },
+                radius: 0.0,
+                background,
+                border: 0,
+                border_color: Color::TRANSPARENT,
+            }
+        };
+        let (marks, color) = (writing.marks(), label.style.color);
+        let selected = marks.selected.iter();
+        let behind = selected.map(|part| mark(*part, 0, top, writing.options.selection_color));
+        let line = |part: &(f32, f32)| mark(*part, 0, bottom - thin, color);
+        let mut front: Vec<_> = marks.composed.iter().map(line).collect();
+        if let Some(at) = marks.cursor.filter(|_| self.cursor == Some(id)) {
+            front.push(mark((at, at), thin, top, color));
+        }
+        (behind.collect(), front)
+    }
+
+    fn push_boxes(
+        &mut self,
+        id: ElementId,
+        hint: usize,
+        boxes: &[BoxShape],
+        visible: PixelRect,
+    ) -> PixelRect {
+        let mut covered = PixelRect::EMPTY;
+        for shape in boxes.iter().filter(|shape| shape.is_visible()) {
+            let bounds = self.cover(shape.rect).intersect(visible);
+            covered = covered.union(self.push(id, hint, Shape::Box(*shape), bounds));
         }
         covered
     }

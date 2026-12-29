@@ -199,6 +199,8 @@ struct Placed {
     width: f32,
     /// Whether it reads from right to left.
     is_rtl: bool,
+    /// Where the letters of the first line stand.
+    baseline: f32,
     glyphs: Arc<Glyphs>,
 }
 
@@ -211,8 +213,9 @@ pub(crate) struct Label {
     /// so it is dropped as soon as layout is done.
     layout: Option<Box<Layout<()>>>,
     placed: Option<Placed>,
-    /// Physical pixels between the start of the content and the text, because of its alignment.
-    shift: f32,
+    /// Physical pixels between the corner of the content and the text, because of its alignment. In a
+    /// field also because of what does not fit, and because all fonts stand on the same line.
+    shift: (f32, f32),
 }
 
 impl fmt::Debug for Label {
@@ -232,7 +235,7 @@ impl Label {
             natural: None,
             layout: None,
             placed: None,
-            shift: 0.0,
+            shift: (0.0, 0.0),
         }
     }
 
@@ -243,8 +246,8 @@ impl Label {
         self.placed = None;
     }
 
-    /// The glyphs, and how far they are from the start of the content.
-    pub(crate) fn glyphs(&self) -> Option<(&Arc<Glyphs>, f32)> {
+    /// The glyphs, and how far they are from the corner of the content.
+    pub(crate) fn glyphs(&self) -> Option<(&Arc<Glyphs>, (f32, f32))> {
         self.placed.as_ref().map(|p| (&p.glyphs, self.shift))
     }
 
@@ -277,20 +280,23 @@ impl Label {
             break_lines(layout, align, width);
             let shorter = (layout.len() > limit).then(|| self.shorten(fonts, scale, width));
             let layout = shorter.as_ref().or(self.layout.as_deref());
-            self.placed = layout.map(|layout| Placed {
-                width,
-                is_rtl: layout.is_rtl(),
-                glyphs: Arc::new(collect(layout, limit, &mut fonts.ink)),
-            });
+            self.placed = layout.map(|layout| Placed::new(layout, width, limit, &mut fonts.ink));
         }
         self.layout = None;
-        let is_rtl = self.placed.as_ref().is_some_and(|p| p.is_rtl);
-        let share = match (self.style.align, is_rtl) {
+        self.shift = ((content - width).max(0.0) * self.share(), 0.0);
+    }
+
+    /// How much of the space that is left goes before the text.
+    pub(crate) fn share(&self) -> f32 {
+        match (self.style.align, self.is_rtl()) {
             (TextAlign::Center, _) => 0.5,
             (TextAlign::Start, false) | (TextAlign::End, true) => 0.0,
             (TextAlign::Start, true) | (TextAlign::End, false) => 1.0,
-        };
-        self.shift = (content - width).max(0.0) * share;
+        }
+    }
+
+    pub(crate) fn is_rtl(&self) -> bool {
+        self.placed.as_ref().is_some_and(|p| p.is_rtl)
     }
 
     fn natural(&mut self, fonts: &mut Fonts, scale: f64) -> Natural {
@@ -361,6 +367,44 @@ impl Label {
             if layout.len() <= limit || ends.is_empty() {
                 return layout;
             }
+        }
+    }
+}
+
+/// For fields, which shape their line themselves.
+impl Label {
+    pub(crate) fn is_placed(&self) -> bool {
+        self.placed.is_some()
+    }
+
+    /// Makes the glyphs of a line, unless they are there already.
+    pub(crate) fn place_line(&mut self, line: &Layout<()>, fonts: &mut Fonts) {
+        self.placed
+            .get_or_insert_with(|| Placed::new(line, line.full_width(), 1, &mut fonts.ink));
+    }
+
+    pub(crate) fn placed_width(&self) -> f32 {
+        self.placed.as_ref().map_or(0.0, |p| p.width)
+    }
+
+    /// Moves the text so that its letters stand on this line, whatever their font is.
+    pub(crate) fn stand_on(&mut self, stand: f32) {
+        let baseline = self.placed.as_ref().map_or(stand, |p| p.baseline);
+        self.shift.1 = stand - baseline;
+    }
+
+    pub(crate) fn shift_to(&mut self, x: f32) {
+        self.shift.0 = x;
+    }
+}
+
+impl Placed {
+    fn new(layout: &Layout<()>, width: f32, limit: usize, ink: &mut Ink) -> Self {
+        Self {
+            width,
+            is_rtl: layout.is_rtl(),
+            baseline: layout.first_baseline().unwrap_or_default(),
+            glyphs: Arc::new(collect(layout, limit, ink)),
         }
     }
 }

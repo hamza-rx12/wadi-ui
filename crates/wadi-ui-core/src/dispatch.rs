@@ -2,15 +2,21 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::focus::Handler;
+use crate::fonts::Fonts;
 use crate::hit;
 use crate::input::{
     Attention, Bounds, Button, Cursor, Event, Input, KeyCode, KeyPress, Pointer, Reply,
 };
 use crate::input::{Modifiers, Scroll};
 use crate::pixels::{self, Transform};
+use crate::typing::Written;
 use crate::{ElementId, TreeError, View};
+
+/// Two presses are a double click if so little time is between them, and so few logical pixels.
+const DOUBLE_CLICK: (Duration, f64) = (Duration::from_millis(400), 5.0);
 
 /// What waits, and where the pointer is.
 #[derive(Debug, Default)]
@@ -31,6 +37,9 @@ pub(crate) struct Dispatch {
     /// but it can be replaced.
     is_active: bool,
     by_keyboard: bool,
+    /// The last press: the button, when and where, and how many there were in a row.
+    last_press: Option<(Button, Duration, (f64, f64))>,
+    pub(crate) clicks: u32,
 }
 
 /// One event on its way from the inside out.
@@ -76,12 +85,14 @@ impl Call {
 ///
 /// ```
 /// # use std::cell::RefCell;
-/// # use wadi_ui_core::{Button, Input, Runtime, View, Viewport};
+/// # use std::time::Duration;
+/// # use wadi_ui_core::{Button, Fonts, Input, Runtime, View, Viewport};
+/// # let mut fonts = Fonts::without_system();
 /// # let view = RefCell::new(View::new(Viewport::new(200, 100, 1.0)?, &Runtime::new()));
 /// view.borrow_mut().input(Input::PointerMove { x: 10.0, y: 20.0 });
-/// view.borrow_mut().input(Input::ButtonDown(Button::Primary));
+/// view.borrow_mut().input(Input::ButtonDown(Button::Primary, Duration::ZERO));
 /// loop {
-///     let Some(call) = view.borrow_mut().next_call(true) else {
+///     let Some(call) = view.borrow_mut().next_call(true, &mut fonts) else {
 ///         break;
 ///     };
 ///     let answer = call.run(); // The view is free, so the function can use it.
@@ -94,7 +105,9 @@ impl View {
     pub fn input(&mut self, input: Input) {
         let waiting = &mut self.dispatch.waiting;
         match (waiting.back_mut(), input) {
-            (Some(last @ Input::PointerMove { .. }), Input::PointerMove { .. }) => *last = input,
+            (Some(last @ Input::PointerMove { .. }), new @ Input::PointerMove { .. }) => {
+                *last = new;
+            }
             (Some(Input::Scroll(last)), Input::Scroll(more)) => {
                 *last = Scroll {
                     x: last.x + more.x,
@@ -104,7 +117,7 @@ impl View {
                     time: more.time,
                 };
             }
-            _ => waiting.push_back(input),
+            (_, input) => waiting.push_back(input),
         }
     }
 
@@ -119,11 +132,12 @@ impl View {
     /// If `with_moves` is `false`, a movement that nothing follows stays where it is. The next
     /// one can still take its place, so that only one of them counts for each frame.
     ///
-    /// Elements are where the last frame showed them, because that is what somebody clicks on.
-    pub fn next_call(&mut self, with_moves: bool) -> Option<Call> {
+    /// Elements are where the last frame showed them, because that is what somebody clicks on. Fields
+    /// change on the way, and need the fonts to find a letter.
+    pub fn next_call(&mut self, with_moves: bool, fonts: &mut Fonts) -> Option<Call> {
         self.meet_tree();
         loop {
-            if let Some(call) = self.continue_step() {
+            if let Some(call) = self.continue_step(fonts) {
                 return Some(call);
             }
             if let Some(done) = self.dispatch.current.take()
@@ -142,7 +156,7 @@ impl View {
                     waiting.push_back(input);
                     return None;
                 }
-                self.take(input);
+                self.take(input, fonts);
             }
         }
     }
@@ -204,11 +218,17 @@ impl View {
     /// room for a shadow around it.
     pub fn bounds(&self, element: ElementId) -> Result<Bounds, TreeError> {
         self.tree.parent(element)?;
+        let place = self.tree.elements.at(element.index()).place;
+        let end = (f64::from(place.width), f64::from(place.height));
+        Ok(self.area(element, (0.0, 0.0), end))
+    }
+
+    /// Where a part of an element is, given by two corners in physical pixels from the corner of the
+    /// element.
+    pub(crate) fn area(&self, element: ElementId, start: (f64, f64), end: (f64, f64)) -> Bounds {
         let scale = self.placed_for.scale();
         let logical = |length: f64| (length / scale) as f32;
-        let place = self.tree.elements.at(element.index()).place;
-        let (width, height) = (f64::from(place.width), f64::from(place.height));
-        let mut corners = [(0.0, 0.0), (width, 0.0), (0.0, height), (width, height)];
+        let mut corners = [start, (end.0, start.1), (start.0, end.1), end];
         for id in self.tree.ancestors(element) {
             let Some(((left, top), transform)) = self.seat(id) else {
                 continue;
@@ -219,12 +239,12 @@ impl View {
             }
         }
         let ((left, top), (right, bottom)) = pixels::extent(corners);
-        Ok(Bounds {
+        Bounds {
             x: logical(left),
             y: logical(top),
             width: logical(right - left),
             height: logical(bottom - top),
-        })
+        }
     }
 
     /// Where the last frame drew an element in its parent, in physical pixels that are not rounded.
@@ -316,7 +336,7 @@ impl View {
     }
 
     /// Finds out whom a new input is for.
-    fn take(&mut self, input: Input) {
+    fn take(&mut self, input: Input, fonts: &mut Fonts) {
         match input {
             Input::PointerMove { x, y } => {
                 self.dispatch.position = Some((x, y));
@@ -335,7 +355,10 @@ impl View {
                 }
                 self.hover();
             }
-            Input::ButtonDown(button) => self.press(button),
+            Input::ButtonDown(button, time) => {
+                self.count_click(button, time);
+                self.press(button);
+            }
             Input::ButtonUp(button) => self.release(button),
             Input::Scroll(scroll) => {
                 // A list scrolls, also with the pointer over a row that is disabled.
@@ -363,7 +386,30 @@ impl View {
                 self.tree
                     .attend(|attention| attention.is_active = is_active);
             }
+            Input::Compose(what) => {
+                if let Some(field) = self.tree.attention.focused {
+                    self.write(field, Written::Compose(what), fonts);
+                }
+            }
+            Input::Paste(field, text) => self.write(field, Written::Paste(text), fonts),
         }
+    }
+
+    /// Finds out whether a press is a double click.
+    fn count_click(&mut self, button: Button, time: Duration) {
+        let (x, y) = self.dispatch.position.unwrap_or_default();
+        let is_same = |last: &(Button, Duration, (f64, f64))| {
+            let (longest, farthest) = DOUBLE_CLICK;
+            let (dx, dy) = (x - last.2.0, y - last.2.1);
+            let is_soon = time.checked_sub(last.1).is_some_and(|gap| gap <= longest);
+            last.0 == button && is_soon && dx.hypot(dy) <= farthest
+        };
+        let clicks = match self.dispatch.last_press.as_ref().is_some_and(is_same) {
+            true => self.dispatch.clicks.wrapping_add(1),
+            false => 1,
+        };
+        self.dispatch.clicks = clicks;
+        self.dispatch.last_press = Some((button, time, (x, y)));
     }
 
     fn press(&mut self, button: Button) {
@@ -383,17 +429,22 @@ impl View {
         }
         let path = self.held();
         self.tree.hold(&path);
-        if button == Button::Primary {
-            let reacts = |id: &&ElementId| !self.tree.handlers(**id).is_empty();
+        let element = |id: &ElementId| self.tree.elements.get(*id);
+        let is_field = |id: &ElementId| element(id).is_some_and(|e| e.writing().is_some());
+        // The middle button pastes into a field.
+        let writes = button == Button::Middle && path.first().is_some_and(is_field);
+        if button == Button::Primary || writes {
+            let reacts = |id: &&ElementId| !self.tree.handlers(**id).is_empty() || is_field(id);
             let pressed = path.iter().find(reacts).copied();
-            let element = |id: &ElementId| self.tree.elements.get(*id);
             let can_focus = |id: &&ElementId| element(id).is_some_and(|e| e.focusable);
             // Beside of everything, the focus stays where it is.
             let focused = path.iter().find(can_focus).copied();
             self.dispatch.by_keyboard = false;
             self.tree.attend(|attention| {
                 attention.by_keyboard = false;
-                attention.pressed = pressed;
+                if !writes {
+                    attention.pressed = pressed;
+                }
                 attention.focused = focused.or(attention.focused);
             });
         }
@@ -484,9 +535,10 @@ impl View {
     }
 
     /// The next function for the current event.
-    fn continue_step(&mut self) -> Option<Call> {
-        let step = self.dispatch.current.as_mut()?;
-        while let Some(element) = step.path.get(step.at).copied() {
+    fn continue_step(&mut self, fonts: &mut Fonts) -> Option<Call> {
+        while let Some(step) = self.dispatch.current.as_mut()
+            && let Some(element) = step.path.get(step.at).copied()
+        {
             if let Some(handler) = self.tree.handlers(element).get(step.function) {
                 step.function += 1;
                 let (event, handler) = (step.event, handler.clone());
@@ -495,6 +547,12 @@ impl View {
             }
             step.at += 1;
             step.function = 0;
+            // A field comes after its own functions, and before its parents.
+            let event = step.event;
+            let event = self.seen_from(event, element);
+            if self.edit(element, &event, fonts) {
+                self.dispatch.current = None;
+            }
         }
         None
     }
@@ -537,7 +595,10 @@ impl View {
             return None;
         }
         let uses = [KeyCode::Enter, KeyCode::Character(' ')].contains(&press.key.code);
-        if uses && modifiers == Modifiers::NONE && self.tree.attention.focused.is_some() {
+        // In a field, Enter is not a click, but it can be a shortcut.
+        let has_button =
+            self.tree.attention.focused.is_some() && self.tree.field_in_use().is_none();
+        if uses && modifiers == Modifiers::NONE && has_button {
             let path = self.focused();
             self.send_enabled(Event::Click, path);
             if let Some(step) = self.dispatch.steps.back_mut() {
@@ -627,7 +688,10 @@ mod tests {
 
     fn handle(view: &Shared) {
         loop {
-            let Some(call) = view.borrow_mut().next_call(true) else {
+            let Some(call) = view
+                .borrow_mut()
+                .next_call(true, &mut Fonts::without_system())
+            else {
                 return;
             };
             let answer = call.run();
@@ -638,7 +702,7 @@ mod tests {
     fn press(view: &Shared) {
         for input in [
             Input::PointerMove { x: 5.0, y: 5.0 },
-            Input::ButtonDown(Button::Primary),
+            Input::ButtonDown(Button::Primary, Duration::ZERO),
         ] {
             view.borrow_mut().input(input);
         }
@@ -689,7 +753,7 @@ mod tests {
         let click = move || {
             let view = shared.upgrade().unwrap();
             view.borrow_mut()
-                .input(Input::ButtonDown(Button::Secondary));
+                .input(Input::ButtonDown(Button::Secondary, Duration::ZERO));
             handle(&view);
         };
         view.borrow_mut()
@@ -715,7 +779,7 @@ mod tests {
             });
         }
         for button in [Button::Primary, Button::Middle] {
-            borrowed.input(Input::ButtonDown(button));
+            borrowed.input(Input::ButtonDown(button, Duration::ZERO));
             borrowed.input(Input::ButtonUp(button));
         }
         let scroll = |y| {
@@ -729,7 +793,7 @@ mod tests {
         borrowed.input(Input::PointerMove { x: 7.0, y: 5.0 });
         // The last movement may wait for the next frame.
         let mut calls = 0;
-        while let Some(call) = borrowed.next_call(false) {
+        while let Some(call) = borrowed.next_call(false, &mut Fonts::without_system()) {
             let answer = call.run();
             borrowed.answer(answer);
             calls += 1;
@@ -763,8 +827,14 @@ mod tests {
         second.borrow_mut().input(Input::Active(true));
         press(&second);
         // Something for the tree that is there now is still on its way.
-        second.borrow_mut().input(Input::ButtonDown(Button::Middle));
-        drop(second.borrow_mut().next_call(true));
+        second
+            .borrow_mut()
+            .input(Input::ButtonDown(Button::Middle, Duration::ZERO));
+        drop(
+            second
+                .borrow_mut()
+                .next_call(true, &mut Fonts::without_system()),
+        );
         other.take();
         std::mem::swap(
             first.borrow_mut().tree_mut(),
@@ -798,21 +868,24 @@ mod tests {
         let (view, _, log) = nested();
         let mut view = view.borrow_mut();
         view.input(Input::PointerMove { x: 5.0, y: 5.0 });
-        while let Some(call) = view.next_call(true) {
+        while let Some(call) = view.next_call(true, &mut Fonts::without_system()) {
             let answer = call.run();
             view.answer(answer);
         }
         log.take();
         view.input(Input::Scroll(Scroll::default()));
         // The first function lets the application handle input, and only then says stop.
-        let first = view.next_call(true).unwrap();
-        let second = view.next_call(true).unwrap();
+        let first = view.next_call(true, &mut Fonts::without_system()).unwrap();
+        let second = view.next_call(true, &mut Fonts::without_system()).unwrap();
         let mut late = first.run();
         late.reply = Reply::Stop;
         view.answer(late);
         let answer = second.run();
         view.answer(answer);
-        let answer = view.next_call(true).unwrap().run();
+        let answer = view
+            .next_call(true, &mut Fonts::without_system())
+            .unwrap()
+            .run();
         view.answer(answer);
         assert_eq!(who(&log, |e| matches!(e, Event::Scroll(..))), [2, 1, 0]);
     }
@@ -827,10 +900,13 @@ mod tests {
         for (width, scale) in [(50, 1.0), (100, 2.0), (300, 1.6)] {
             view.set_viewport(Viewport::new(width, width, scale).unwrap());
             assert_eq!(view.bounds(elements[2]), Ok(before));
-            view.input(point);
-            assert!(view.next_call(true).is_some(), "{width} {scale}");
+            view.input(point.clone());
+            assert!(
+                view.next_call(true, &mut Fonts::without_system()).is_some(),
+                "{width} {scale}"
+            );
             view.input(Input::PointerLeave);
-            while view.next_call(true).is_some() {}
+            while view.next_call(true, &mut Fonts::without_system()).is_some() {}
         }
         view.frame(Duration::ZERO, &mut Fonts::without_system());
         assert_eq!(view.bounds(elements[2]).unwrap().width, 100.0);

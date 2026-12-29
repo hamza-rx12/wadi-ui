@@ -619,7 +619,7 @@ fn the_shadow_of_a_window_has_room_around_it() {
         (49.5, 17.0, 2),
     ] {
         ui.input(Input::PointerMove { x, y });
-        ui.input(Input::ButtonDown(Button::Primary));
+        ui.input(Input::ButtonDown(Button::Primary, Duration::ZERO));
         ui.input(Input::ButtonUp(Button::Primary));
         assert_eq!(clicks.get(), expected, "at {x}, {y}");
     }

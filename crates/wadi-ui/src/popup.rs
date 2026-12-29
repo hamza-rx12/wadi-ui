@@ -166,7 +166,7 @@ impl App {
         match input {
             // Somebody wants to get rid of the menu. If this also pressed the button that opened
             // it, the menu would open again.
-            Input::ButtonDown(_) if !is_in_menu => {
+            Input::ButtonDown(..) if !is_in_menu => {
                 while let Some(popup) = self.top_popup() {
                     self.close(&popup);
                 }

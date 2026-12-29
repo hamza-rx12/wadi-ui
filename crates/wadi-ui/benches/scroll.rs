@@ -90,7 +90,12 @@ impl Stage {
             list,
         };
         stage.view.input(Input::PointerMove { x: 100.0, y: 100.0 });
-        assert!(stage.view.next_call(true).is_none());
+        assert!(
+            stage
+                .view
+                .next_call(true, &mut Fonts::without_system())
+                .is_none()
+        );
         stage
     }
 
@@ -99,7 +104,11 @@ impl Stage {
             y: by,
             ..Scroll::default()
         }));
-        assert!(self.view.next_call(true).is_none());
+        assert!(
+            self.view
+                .next_call(true, &mut Fonts::without_system())
+                .is_none()
+        );
     }
 
     /// Everything that a window does for a picture. Returns the time without the painter.

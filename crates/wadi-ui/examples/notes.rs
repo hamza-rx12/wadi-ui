@@ -211,7 +211,7 @@ fn picture(app: &App, notes: &Notes, path: &str, scale: f64) -> Result<(), Box<d
     ui.draw()?;
     println!("a new note updates:");
     ui.tree_mut().set_trace(|run| println!("  {run}"));
-    ui.input(Input::ButtonDown(Button::Primary));
+    ui.input(Input::ButtonDown(Button::Primary, Duration::ZERO));
     ui.input(Input::ButtonUp(Button::Primary));
     let before = ui.counters().painted_pixels;
     ui.draw()?;
