@@ -932,11 +932,23 @@ fn a_long_line_follows_the_cursor() {
     ] {
         let mut desk = Desk::with(text, 100.0, scale, Field::default());
         let bounds = desk.view.bounds(desk.field).unwrap();
+        let field = desk.field;
+        let style = BoxStyle {
+            padding: Insets {
+                left: 7.0,
+                right: 9.0,
+                ..Insets::default()
+            },
+            ..*desk.view.tree().style(field).unwrap()
+        };
+        desk.tree().set_style(field, style).unwrap();
+        desk.draw();
         let pixel = |at: f32| f64::from(at) * scale;
         let is_inside = |desk: &mut Desk| {
             let cursor = desk.cursor().unwrap();
-            f64::from(cursor.left) >= pixel(bounds.x) - 1.0
-                && f64::from(cursor.right) <= pixel(bounds.x + bounds.width) + 1.0
+            let start = (pixel(bounds.x) + 7.0 * scale).round() as i32;
+            let end = (pixel(bounds.x + bounds.width) - 9.0 * scale).round() as i32;
+            cursor.left >= start && cursor.right <= end && cursor.right > cursor.left
         };
         let left_of_text = |desk: &mut Desk| {
             let shapes = desk.shapes().into_iter();
@@ -959,7 +971,6 @@ fn a_long_line_follows_the_cursor() {
         desk.tree().focus(None).unwrap();
         let away = left_of_text(&mut desk);
         assert_ne!(away, at_end);
-        let field = desk.field;
         desk.tree().focus(Some(field)).unwrap();
         desk.press("home");
         assert!((left_of_text(&mut desk) - away).abs() <= 1);
@@ -967,7 +978,8 @@ fn a_long_line_follows_the_cursor() {
         desk.press("ctrl+a");
         desk.write("a");
         assert!(is_inside(&mut desk));
-        assert_eq!(f64::from(left_of_text(&mut desk)), pixel(bounds.x).round());
+        let start = pixel(bounds.x) + 7.0 * scale;
+        assert_eq!(f64::from(left_of_text(&mut desk)), start.round());
     }
 }
 

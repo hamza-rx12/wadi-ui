@@ -315,6 +315,13 @@ impl Span {
         (self.start.pixel, self.end.pixel)
     }
 
+    /// The pixels between two paddings. A line of text that is too long is cut off there.
+    pub(crate) fn padded(self, before: f32, after: f32) -> (i32, i32) {
+        let start = self.text(before);
+        let end = round(self.end.exact - f64::from(after));
+        (start, end.max(start))
+    }
+
     /// The pixel at which text starts, `offset` after the start. Counted from the pixel at which
     /// the element is drawn, so text has the same place in equal boxes.
     pub(crate) fn text(self, offset: f32) -> i32 {

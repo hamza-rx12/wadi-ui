@@ -625,15 +625,22 @@ impl Collector<'_> {
         let element = self.elements.at(id.index());
         let extras = element.extras.as_deref();
         let is_image = extras.is_some_and(|e| e.picture.is_some());
+        let is_field = element.writing().is_some();
         let mut outline = None;
         if element.clips() || is_image {
             if let Some(corners) = extras.and_then(|e| e.outline.clone()) {
                 outline = Some(self.start(id, hint, Shape::Outline(shape.rect, corners)));
             }
-            let shape = ClipShape {
+            let mut shape = ClipShape {
                 rect: PixelRect::between(inner_x, inner_y),
                 radius: (radius - border as f32).max(0.0),
             };
+            if is_field {
+                let sides = [style.padding.left, style.padding.right];
+                let [left, right] = sides.map(|side| pixels::scaled(side, self.scale));
+                (shape.rect.left, shape.rect.right) = inner_x.padded(left, right);
+                shape.radius = (shape.radius - left.min(right)).max(0.0);
+            }
             visible = visible.intersect(self.cover(shape.rect));
             clip = Some(self.start(id, hint, Shape::Clip(shape)));
         }
@@ -811,12 +818,14 @@ impl Collector<'_> {
         };
         let padding = |side| pixels::scaled(side, self.scale);
         let shift = label.glyphs().map_or(0.0, |(_, shift)| shift.0);
-        let left = x.text(padding(element.style.padding.left) + shift);
+        let (before, after) = (element.style.padding.left, element.style.padding.right);
+        let left = x.text(padding(before) + shift);
+        let (_, end) = x.padded(padding(before), padding(after));
         let top = padding(element.style.padding.top);
         let (top, bottom) = (y.text(top), y.text(top + writing.height()));
         let thin = pixels::border(1.0, self.scale);
         let mark = |part: (f32, f32), least: i32, top: i32, background: Color| {
-            let (left, right) = pixels::mark(left, part, least, x.pixels().1);
+            let (left, right) = pixels::mark(left, part, least, end);
             BoxShape {
                 rect: PixelRect {
                     left,
