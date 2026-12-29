@@ -853,3 +853,49 @@ fn change(tree: &mut Tree, alive: &mut Vec<ElementId>, random: &mut Random) {
         }
     }
 }
+
+#[test]
+fn rows_of_a_list_leave_and_others_glide() {
+    let runtime = Runtime::new();
+    let mut stage = Stage::with(&runtime);
+    let items = runtime.signal(vec![1, 2, 3, 4]);
+    let builds = Rc::new(Cell::new(0));
+    let (all, count) = (items.clone(), Rc::clone(&builds));
+    let tree = stage.view.tree_mut();
+    let list = tree.root();
+    let build = move |tree: &mut Tree, row, _: &_| {
+        count.set(count.get() + 1);
+        tree.set_style(row, boxed(20.0, 20.0))?;
+        tree.enter_from(row, Property::Opacity, 0.0, LINEAR)?;
+        tree.leave_to(row, Property::Opacity, 0.0, LINEAR)?;
+        tree.animate_place(row, LINEAR)
+    };
+    tree.bind_list(list, move || all.get(), |item| *item, build)
+        .unwrap();
+    stage.after(ms(0));
+    stage.rest();
+    let before = stage.tree().children(list).unwrap().to_vec();
+
+    items.set(vec![4, 2, 5]);
+    stage.after(ms(16));
+    let after = stage.tree().children(list).unwrap().to_vec();
+    assert_eq!((after[0], after[1]), (before[3], before[1]));
+    assert_eq!((stage.tree().len(), builds.get()), (6, 5));
+    stage.after(ms(100));
+    assert_eq!(stage.at(after[0]), (0.0, 30.0));
+    // The third one comes back while the old one can still be seen.
+    items.set(vec![4, 2, 5, 3]);
+    stage.after(ms(16));
+    assert_eq!((stage.tree().len(), builds.get()), (7, 6));
+    stage.rest();
+    assert_eq!(stage.tree().len(), 5);
+    let rows = stage.tree().children(list).unwrap().to_vec();
+    let places: Vec<_> = rows.iter().map(|row| stage.at(*row).1).collect();
+    assert_eq!(places, [0.0, 20.0, 40.0, 60.0]);
+    // All at once.
+    items.set(Vec::new());
+    stage.after(ms(16));
+    assert_eq!(stage.tree().len(), 5);
+    stage.rest();
+    assert_eq!(stage.tree().len(), 1);
+}
