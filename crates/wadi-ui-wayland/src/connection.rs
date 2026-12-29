@@ -491,7 +491,7 @@ impl Wayland {
     }
 
     /// Says which field somebody can write into on a surface that has the keyboard. Call it after each
-    /// frame, and also if there is none any more. Keys with accents only wait for a letter in a field.
+    /// frame, and also if there is none any more.
     pub fn set_text_input(&mut self, id: SurfaceId, input: Option<&TextInput>) {
         self.state.seats.set_text_input(id, input);
     }

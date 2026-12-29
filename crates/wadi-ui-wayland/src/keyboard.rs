@@ -131,8 +131,6 @@ fn code(symbol: Keysym) -> KeyCode {
 /// do is a file of the system, or of the person.
 #[derive(Default)]
 pub(crate) struct Compose {
-    /// Only a field knows what to do with it. Elsewhere, such keys would only be late.
-    is_used: bool,
     /// Read with the first key that needs it, because most people have none. It is empty if there is
     /// no such file.
     state: Option<Option<xkb::compose::State>>,
@@ -149,21 +147,15 @@ enum Meaning {
 }
 
 impl Compose {
-    pub(crate) fn set_use(&mut self, is_used: bool) {
-        if !is_used {
-            self.stop();
-        }
-        self.is_used = is_used;
-    }
-
-    fn stop(&mut self) {
+    /// Nothing waits any more.
+    pub(crate) fn stop(&mut self) {
         if let Some(Some(state)) = &mut self.state {
             state.reset();
         }
     }
 
     fn feed(&mut self, symbol: Keysym) -> Meaning {
-        if !self.is_used || (self.state.is_none() && !begins(symbol)) {
+        if self.state.is_none() && !begins(symbol) {
             return Meaning::Itself;
         }
         let Some(state) = self.state.get_or_insert_with(read_table) else {
@@ -348,7 +340,7 @@ impl Keys {
     /// The surface lost the keyboard.
     pub(crate) fn leave(&mut self) {
         self.repeat.stop();
-        self.compose.set_use(false);
+        self.compose.stop();
         self.down.clear();
     }
 }
@@ -400,12 +392,7 @@ mod tests {
 
     /// A keyboard on which somebody writes, with a few accents instead of those of the system.
     fn writing() -> Keys {
-        let table = r#"
-            <dead_acute> <e> : "é" eacute
-            <dead_acute> <dead_acute> : "´" acute
-            <dead_acute> <space> : "'" apostrophe
-            <dead_acute> <a> <n> : "a\314\201n"
-        "#;
+        let table = include_str!("../../../tests/support/accents");
         let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
         let table = xkb::compose::Table::new_from_buffer(
             &context,
@@ -418,7 +405,6 @@ mod tests {
         Keys {
             layouts: Layouts::parse(keymap::KEYMAP.to_owned()),
             compose: Compose {
-                is_used: true,
                 state: Some(Some(state)),
             },
             ..Keys::default()
@@ -480,23 +466,14 @@ mod tests {
     }
 
     #[test]
-    fn accents_only_wait_in_a_field() {
+    fn an_accent_does_not_wait_for_another_window() {
         use keymap::{ACUTE, E};
         let now = Instant::now();
         let e = Some(Input::KeyDown(character('e', 'e')));
-        for act in [
-            (|keys| keys.compose.set_use(false)) as fn(&mut Keys),
-            |keys| {
-                // Somebody types elsewhere, and comes back.
-                keys.leave();
-                keys.compose.set_use(true);
-            },
-        ] {
-            let mut keys = writing();
-            keys.press(ACUTE, now);
-            act(&mut keys);
-            assert_eq!(keys.press(E, now), e);
-        }
+        let mut keys = writing();
+        keys.press(ACUTE, now);
+        keys.leave();
+        assert_eq!(keys.press(E, now), e);
         // Shortcuts neither wait nor end anything.
         let mut keys = writing();
         keys.press(ACUTE, now);

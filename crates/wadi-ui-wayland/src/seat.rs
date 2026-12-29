@@ -120,9 +120,6 @@ impl Seats {
         for method in self.methods() {
             method.tell(on, input);
         }
-        for board in self.keyboards().filter(|board| board.on == Some(on)) {
-            board.keys.compose.set_use(input.is_some());
-        }
     }
 
     /// Changes the shape of every pointer over a surface.
@@ -277,11 +274,16 @@ impl PointerHandler for State {
             let mut mice = self.seats.seats.iter_mut();
             let mouse = mice.find_map(|seat| {
                 let mouse = seat.pointer.as_mut()?;
-                (mouse.pointer.pointer() == pointer).then_some((mouse, &seat.wl))
+                let is_it = mouse.pointer.pointer() == pointer;
+                is_it.then_some((mouse, &seat.wl, &mut seat.keyboard))
             });
-            let (Some(id), Some((mouse, seat))) = (id, mouse) else {
+            let (Some(id), Some((mouse, seat, board))) = (id, mouse) else {
                 continue;
             };
+            if let (PointerEventKind::Press { .. }, Some(board)) = (&event.kind, board) {
+                // An accent was meant for the place that had the focus.
+                board.keys.compose.stop();
+            }
             if let (PointerEventKind::Press { serial, .. }, Some(window)) = (&event.kind, window) {
                 let seat = seat.clone();
                 self.seats.last_serial = Some((seat.clone(), *serial));

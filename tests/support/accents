@@ -1,0 +1,5 @@
+# The keys that make one letter in tests, instead of those of the system.
+<dead_acute> <e> : "é" eacute
+<dead_acute> <dead_acute> : "´" acute
+<dead_acute> <space> : "'" apostrophe
+<dead_acute> <a> <n> : "án"

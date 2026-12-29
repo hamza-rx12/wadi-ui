@@ -11,6 +11,7 @@ mod fonts;
 mod session;
 
 use std::io::{Read, Write};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use compositor::{EVERYTHING, Offer, keymap};
@@ -451,4 +452,39 @@ fn a_field_that_is_removed_leaves_nothing_behind() {
     form.press(&[keymap::N]);
     form.expect("abn", "n");
     assert_eq!(form.window.tree(|tree| tree.selection(new)), Ok(3..3));
+}
+
+/// The table with the accents comes from the environment, so this runs once more with its own.
+#[test]
+fn an_accent_waits_for_its_letter_but_not_for_a_click() {
+    const NAME: &str = "XCOMPOSEFILE";
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/support/accents");
+    if std::env::var(NAME).ok().as_deref() != Some(file) {
+        let mut again = Command::new(std::env::current_exe().unwrap());
+        let name = "an_accent_waits_for_its_letter_but_not_for_a_click";
+        let output = again.args(["--exact", name]).env(NAME, file).output();
+        let output = output.unwrap();
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && text.contains("1 passed"),
+            "{text}"
+        );
+        return;
+    }
+    use keymap::{ACUTE, E};
+    let mut form = Form::new(["", ""], Field::default());
+    form.focus(None);
+    let click = |form: &mut Form, y| {
+        let desk = &mut form.session.compositor.desk;
+        desk.point_at(0, 100.0, y);
+        desk.any_button(0x110, true);
+        desk.any_button(0x110, false);
+    };
+    // Everything comes at once, before the window shows that the field has the focus.
+    click(&mut form, 20.0);
+    form.press(&[ACUTE, E, ACUTE]);
+    form.expect("é", "");
+    click(&mut form, 45.0);
+    form.press(&[E, ACUTE, E]);
+    form.expect("é", "eé");
 }
