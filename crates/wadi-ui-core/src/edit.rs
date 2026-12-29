@@ -64,8 +64,7 @@ pub(crate) fn one_line(text: &str, accepts: Option<fn(char) -> bool>) -> String 
     let text = text.trim_end_matches(ends_line);
     let mut line = String::new();
     let mut letters = text.chars().peekable();
-    // More has no room anyway, and the text can have any size.
-    while let Some(letter) = letters.next().filter(|_| line.len() <= MAX_ENTERED) {
+    while let Some(letter) = letters.next() {
         if letter == '\r' && letters.peek() == Some(&'\n') {
             continue;
         }
