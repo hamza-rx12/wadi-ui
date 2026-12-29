@@ -31,9 +31,9 @@ pub struct Image {
 /// Where a backend gets a picture.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
-    /// A PNG, JPEG or SVG icon file.
+    /// A PNG, JPEG or SVG file.
     File(Arc<PathBuf>),
-    /// A single-colour SVG icon.
+    /// The text of an SVG.
     Svg(Arc<str>),
     /// Unmultiplied RGBA.
     Pixels(Pixels),
@@ -78,9 +78,8 @@ impl Hash for Pixels {
 }
 
 impl Image {
-    /// An inline SVG icon with a viewBox, using paths or basic shapes with
-    /// solid fills and strokes. Text, CSS, transforms and references are unsupported.
-    /// At most 32 KiB of source and 1024 pixels on a side.
+    /// An icon as the text of an SVG, in one colour. Set [`tint`](Self::tint) to `None` for the
+    /// colours of its own.
     pub fn svg(xml: impl Into<Arc<str>>, color: crate::Color) -> Self {
         Self {
             source: Source::Svg(xml.into()),
@@ -89,7 +88,8 @@ impl Image {
         }
     }
 
-    /// A PNG, JPEG or monochrome SVG icon. No file is opened until the image is visible.
+    /// A PNG, JPEG or SVG file, in its own colours. It is not opened until the picture is visible.
+    /// Text in an SVG is not drawn, and neither are other pictures that it names.
     pub fn file(path: impl Into<PathBuf>) -> Self {
         Self {
             source: Source::File(Arc::new(path.into())),
@@ -292,7 +292,6 @@ pub struct ImageKey(Fit, Key);
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Key {
     File(Arc<PathBuf>),
-    /// A single-colour SVG icon.
     Svg(Arc<str>),
     Pixels(Identity),
 }

@@ -226,25 +226,143 @@ fn a_sharp_mask_at_each_scale_is_shared_by_every_tint() {
     assert_eq!(ui.counters().layouts, layouts);
 }
 
+/// What icon themes are made of: references, style sheets, transforms, gradients and opacity.
 #[test]
-fn icons_cannot_open_files_or_expand_entities_or_unbounded_arcs() {
+fn an_svg_file_has_its_own_colours() {
     let app = App::without_system_fonts();
-    let mut ui = ui(&app);
-    for xml in [
-        r#"<svg viewBox="0 0 24 24"><image href="blue.png"/></svg>"#,
-        r#"<!DOCTYPE svg [<!ENTITY a "word">]><svg viewBox="0 0 16 16"><path d="&a;"/></svg>"#,
-        r#"<svg viewBox="0 0 16 16"><path d="M0 0A1e90 1 0 1 0 6 6"/></svg>"#,
-        r#"<svg viewBox="0 0 16 16"><path d="M0 0ZL"/></svg>"#,
-        r#"<svg viewBox="0 0 0 0"><circle r="8"/></svg>"#,
-    ] {
-        let id = put(&mut ui, Image::svg(xml, Color::rgb(0, 0, 0)));
-        finish(&app, &mut ui);
-        assert!(
-            matches!(ui.tree().image_status(id), Ok(ImageStatus::Failed(_))),
-            "{xml}"
+    let mut ui = Headless::new(&app, Viewport::new(40, 20, 1.0).unwrap());
+    let xml = r##"<?xml version="1.0"?>
+        <!DOCTYPE svg [<!ENTITY blue "#0000ff">]>
+        <svg xmlns="http://www.w3.org/2000/svg" xmlns:x="http://www.w3.org/1999/xlink" viewBox="0 0 20 20">
+          <style>.paint { fill: url(#fade) } .plain { fill: currentColor }</style>
+          <defs>
+            <linearGradient id="fade"><stop stop-color="#ff8000"/></linearGradient>
+            <rect id="square" width="5" height="5" transform="scale(2)"/>
+          </defs>
+          <use x:href="#square" class="paint"/>
+          <use x:href="#square" x="10" fill="&blue;" opacity="0.5"/>
+          <rect y="10" width="10" height="10" class="plain"/>
+          <rect id="shine" x="10" y="10" width="10" height="10" fill="url(#shine)"/>
+          <linearGradient id="shine"><stop stop-color="#ff00ff"/></linearGradient>
+        </svg>"##;
+    let path = std::env::temp_dir().join(format!("wadi-icon-{}.svg", std::process::id()));
+    std::fs::write(&path, xml).unwrap();
+    put(&mut ui, Image::file(&path));
+    put(&mut ui, Image::svg(xml, Color::rgb(0, 200, 0)));
+    finish(&app, &mut ui);
+    std::fs::remove_file(path).unwrap();
+    let seen = |left: u32| {
+        let places = [(2, 2), (7, 2), (2, 7), (7, 7)];
+        places.map(|(x, y)| ui.picture().pixel(left + x, y).unwrap())
+    };
+    let (orange, blue) = ([255, 128, 0, 255], [0, 0, 128, 128]);
+    let pink = [255, 0, 255, 255];
+    assert_eq!(seen(0), [orange, blue, [0, 0, 0, 255], pink]);
+    let (green, half) = ([0, 200, 0, 255], [0, 100, 0, 128]);
+    assert_eq!(seen(10), [green, half, green, green]);
+}
+
+#[test]
+fn an_svg_file_cannot_ask_for_too_much() {
+    // Ten copies of ten copies, and so on.
+    let copies = |tag: &str, link: &dyn Fn(usize) -> String| -> String {
+        let level = |n: usize| format!(r#"<{tag} id="a{}">{}</{tag}>"#, n + 1, link(n).repeat(10));
+        (0..12).map(level).collect()
+    };
+    let use_bomb = copies("g", &|n| format!(r##"<use href="#a{n}"/>"##));
+    let mask_bomb = copies("mask", &|n| {
+        format!(r#"<rect width="9" height="9" mask="url(#a{n})"/>"#)
+    });
+    let filter = |inside: &str| {
+        format!(
+            r##"<filter id="f">{inside}</filter><rect width="9" height="9" filter="url(#f)"/>"##
+        )
+    };
+    let layer = r#"<g opacity="0.9"><rect width="16" height="16"/><rect width="9" height="9"/>"#;
+    let entities = r#"<!DOCTYPE svg [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;">
+        <!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;"><!ENTITY d "&c;&c;&c;&c;&c;&c;&c;&c;">
+        <!ENTITY e "&d;&d;&d;&d;&d;&d;&d;&d;"><!ENTITY f "&e;&e;&e;&e;&e;&e;&e;&e;">]>"#;
+    let cases = [
+        ("copies", use_bomb + r##"<use href="#a12"/>"##),
+        (
+            "masks",
+            mask_bomb + r#"<rect width="9" height="9" mask="url(#a12)"/>"#,
+        ),
+        (
+            "itself",
+            r##"<g id="a"><use href="#a"/></g><use href="#a"/>"##.to_owned(),
+        ),
+        ("deep", "<g>".repeat(1000) + &"</g>".repeat(1000)),
+        (
+            "filter",
+            filter(r#"<feTurbulence numOctaves="4000000000" baseFrequency="1"/>"#),
+        ),
+        (
+            "style",
+            r#"<style>rect { mask: url(#m) }</style><mask id="m"><rect/></mask>"#.to_owned(),
+        ),
+        (
+            "pattern",
+            r#"<pattern id="p" width="1e6" height="1e6"/>"#.to_owned(),
+        ),
+        ("arc", r#"<path d="M0 0a8 8 0 0 0-8 1e38"/>"#.to_owned()),
+        (
+            "corner",
+            r#"<rect width="1em" height="1em" rx="1" style="font-size:9999999px"/>"#.to_owned(),
+        ),
+        (
+            "sheet",
+            "<style>rect{font-size:1e38}</style><rect width='1em' height='1em' rx='1em'/>"
+                .to_owned(),
+        ),
+        (
+            "dashes",
+            r#"<path d="M0 0H16" stroke="red" stroke-dasharray=".00001"/>"#.repeat(10),
+        ),
+        (
+            "zigzag",
+            format!(r#"<path d="M0 0{}"/>"#, "V16H9V0H1".repeat(50_000)),
+        ),
+        ("memory", layer.repeat(40) + &"</g>".repeat(40)),
+        ("time", (layer.to_owned() + "</g>").repeat(1000)),
+        (
+            "entities",
+            "<title>&f;&f;&f;&f;&f;&f;&f;&f;&f;</title>".to_owned(),
+        ),
+    ];
+    let app = App::without_system_fonts();
+    let mut ui = Headless::new(&app, Viewport::new(1000, 1000, 1.0).unwrap());
+    let color = Color::rgb(9, 9, 9);
+    for (name, inside) in cases {
+        let head = if name == "entities" { entities } else { "" };
+        let xml = format!(
+            r#"{head}<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">{inside}</svg>"#
         );
+        let tree = ui.tree_mut();
+        let image = Image::svg(xml, color);
+        let id = tree.add_image(tree.root(), image, square(1000.0)).unwrap();
+        finish(&app, &mut ui);
+        let status = ui.tree().image_status(id).unwrap();
+        let is_refused = matches!(
+            status,
+            ImageStatus::Failed(ImageError::Invalid | ImageError::TooLarge)
+        );
+        assert!(is_refused, "{name}: {status:?}");
         ui.tree_mut().remove(id).unwrap();
     }
+
+    // Another file is not opened, although it is there.
+    let blue = file("blue.png");
+    let image = format!(
+        r#"<image href="{}" width="16" height="16"/>"#,
+        blue.display()
+    );
+    let xml = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">{image}<path d="M0 0H1V1"/></svg>"#
+    );
+    put(&mut ui, Image::svg(xml, color));
+    finish(&app, &mut ui);
+    assert_eq!(ui.picture().pixel(5, 5), Some([0; 4]));
 }
 
 /// One pixel, which is enough to tell pictures apart.

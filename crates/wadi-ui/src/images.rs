@@ -2,6 +2,7 @@
 //! holds the queue lock during file access, decoding, resizing or painting.
 
 mod decode;
+mod svg;
 
 use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};

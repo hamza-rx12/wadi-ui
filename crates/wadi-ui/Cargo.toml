@@ -12,6 +12,7 @@ wadi-ui-wayland.workspace = true
 rustix.workspace = true
 png.workspace = true
 jpeg-decoder.workspace = true
+resvg.workspace = true
 
 [dev-dependencies]
 wayland-client.workspace = true

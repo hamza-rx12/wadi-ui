@@ -20,7 +20,7 @@ windows, accessibility and the first release.
 ## What works now
 
 - Boxes with a size, padding, gap, background, border and round corners, placed by flexbox.
-- Single-colour SVG icons, including menu items and submenu arrows.
+- SVG icons in one colour or in their own, also in menus.
 - Pictures from files or RGBA, fitted or cropped to the box and clipped to its outline.
 - Labels in Latin, Arabic, Chinese and emoji, also mixed. They wrap, or end with an ellipsis
   after a number of lines. Family, size, weight, colour and alignment can be set.
@@ -370,28 +370,31 @@ from the cache. Files above 32 MiB, sources over 16 megapixels (16 × 1024²) or
 a side, animated PNG and lossless or CMYK JPEG are refused. The five second deadline is
 checked between reads and rows. It cannot interrupt a stalled kernel call.
 
-**One SVG mask for every tint.** The worker rasterizes an icon at each requested physical
-size. Highlighting a menu entry only changes the mask colour in the painter. A submenu
-arrow uses the same path as any other icon. The notes example shows icons both on a button
-and in its menus.
+**One SVG mask for every tint.** The worker draws an icon at each physical size that is needed.
+Highlighting a menu entry only changes the colour in the painter. A submenu arrow uses the same path
+as any other icon. The notes example shows icons on a button and in its menus.
 
-`Image::svg` takes inline markup. `Image::file` also reads SVG. Icons use a viewBox, paths,
-lines, polygons, circles and rectangles, solid fills and strokes, and simple groups. There
-is no text, CSS, transform, filter, animation or external content. Icons are limited to
-32 KiB of markup, 512 nodes, 2048 path elements and 1024 pixels on a side.
+**`resvg` for SVG.** The first version was our own, with paths and basic shapes in one colour. It
+refused 1498 of the 1500 action icons of Breeze and 79 of the 81 app icons in hicolor, because icon
+themes use style sheets, references, transforms, gradients and opacity. `resvg` draws 16,808 of the
+16,809 icons on the machine of the author. It costs 12 crates and 0.9 MB, and it is only used by the
+worker. Drawing the result with `vello_cpu` instead would need our own code for masks, filters and
+opacity.
 
-**Reuse the painter.** Comparing crate archives against the U07 normal dependencies,
-`resvg` 0.49 from Linebender (MIT or Apache-2.0) without default features would add 15 crates
-and 797 KB, including a second rasterizer. The two parsers here add three crates and 122 KB
-together with `siphasher`. Kurbo's own path parser is for controlled input. The SVG path
-iterator lets us bound arcs before turning them into curves.
+**An SVG is checked before it is drawn.** `resvg` cannot be stopped, and a small file can ask for a
+lot. One arc with a radius of 1e38 never ended. So a file may have 1 MiB of text, 4 MiB with every
+reference replaced by a copy, 64 elements inside of each other, and numbers up to a million. What
+it paints is added up before, and may not take more than about three seconds. Patterns, markers and rare
+filters are refused, which is why the icon of `btop` is missing. After that, 3 million damaged copies
+of real icons caused no panic, and none took longer than 1.7 seconds. An icon cannot open other files,
+and its text is not drawn.
 
 ## Dependencies
 
 All are maintained and under permissive licences, like everything they bring along. The
-library uses 109 crates of others. In U01 it was 27, and 82 before there were windows. The
-stripped notes example has 5.6 MiB, up from 5.2 in U07. Most of both comes from `parley`, with
-the tables of Unicode.
+library uses 121 crates of others. In U01 it was 27, and 82 before there were windows. The
+stripped notes example has 6.4 MiB, up from 5.2 in U07. Most of it comes from `parley`, with
+the tables of Unicode, and from `resvg`.
 
 | Crate | Licence | For | Instead of |
 | --- | --- | --- | --- |
@@ -407,8 +410,7 @@ the tables of Unicode.
 | `xkbcommon` 0.9 | MIT | What keys mean in every layout. Needs `libxkbcommon`, which every Wayland desktop has, and its development files to build | The keyboard of the toolkit. It repeats keys only with `calloop`, and uses an older version of the same crate |
 | `wayland-server` 0.31 | MIT | Only tests: a compositor in the same process | A real one, which is slower and does nothing wrong |
 | `png` 0.18 | MIT or Apache-2.0 | Emoji and PNG pictures | Already used by the painter |
-| `roxmltree` 0.21.3 | MIT or Apache-2.0 | Bounded XML parsing, December 2026 release | Full SVG renderer, see above |
-| `svgtypes` 0.16.2 | MIT or Apache-2.0 | Linebender path and viewBox parsing, November 2026 release | Hand-written path grammar |
+| `resvg` 0.49 | Apache-2.0 or MIT | SVG, without its features for text and pictures. From Linebender, like `vello_cpu`. Brings `usvg`, `roxmltree` and `tiny-skia` (BSD-3-Clause) | Our own parser, see above |
 | `jpeg-decoder` 0.3.2 | MIT or Apache-2.0 | JPEG at reduced size. Maintained by image-rs, 2025 release, 745 KB archive including tests, no extra dependencies without Rayon | `zune-jpeg` has no equivalent reduced decode here. `image` brings other operations too |
 
 ## Known gaps

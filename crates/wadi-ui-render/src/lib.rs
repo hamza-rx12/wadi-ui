@@ -6,8 +6,6 @@
 #![forbid(unsafe_code)]
 
 mod damage;
-mod icon;
-pub use icon::icon;
 
 use std::collections::HashMap;
 use std::fmt;

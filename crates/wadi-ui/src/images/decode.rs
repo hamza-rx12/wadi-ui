@@ -9,7 +9,7 @@ use ImageError::{Invalid, Read as Unreadable, Timeout, TooLarge};
 use rustix::fs::{Mode, OFlags, open};
 use wadi_ui_core::{Fit, Image, ImageError, Raster, Samples, Source};
 
-use super::Size;
+use super::{Size, svg};
 
 const MAX_FILE: u64 = 128 * 1024 * 1024;
 /// The longest side that a JPEG can have. Most pictures are read row by row, so a large one costs
@@ -19,7 +19,7 @@ const MAX_SIDE: u32 = 65_535;
 const MAX_MEMORY: u64 = 96 * 1024 * 1024;
 const TIME: Duration = Duration::from_secs(5);
 
-type Result<T> = std::result::Result<T, ImageError>;
+pub(super) type Result<T> = std::result::Result<T, ImageError>;
 
 struct Task<'a> {
     target: Size,
@@ -53,7 +53,7 @@ impl Task<'_> {
 }
 
 /// Whether a decoder may keep a picture in memory, with this many bytes for each pixel.
-fn allow((w, h): Size, bytes: usize) -> Result<()> {
+pub(super) fn allow((w, h): Size, bytes: usize) -> Result<()> {
     if u64::from(w) * u64::from(h) * bytes as u64 > MAX_MEMORY {
         return Err(TooLarge);
     }
@@ -91,7 +91,7 @@ pub(super) fn read(image: &Image, target: Size, cancelled: &dyn Fn() -> bool) ->
         cancelled,
     };
     let result = match image.source() {
-        Source::Svg(xml) => wadi_ui_render::icon(xml, target, image.fit),
+        Source::Svg(xml) => svg::draw(xml, target, image.fit),
         Source::Pixels(p) => task.bytes(p.size(), 4, p.bytes()),
         Source::File(path) => {
             // Opening a named pipe to discover that it isn't a picture must not wait.
@@ -115,13 +115,10 @@ pub(super) fn read(image: &Image, target: Size, cancelled: &dyn Fn() -> bool) ->
                 task.png(input)
             } else if start.starts_with(&[255, 216]) {
                 task.jpeg(input)
-            } else if meta.len() <= 32768 {
+            } else if start.contains(&b'<') {
                 let mut xml = String::new();
-                input
-                    .take(32769)
-                    .read_to_string(&mut xml)
-                    .map_err(|_| Invalid)?;
-                wadi_ui_render::icon(&xml, target, image.fit)
+                input.read_to_string(&mut xml).map_err(|_| Invalid)?;
+                svg::draw(&xml, target, image.fit)
             } else {
                 Err(Invalid)
             }
