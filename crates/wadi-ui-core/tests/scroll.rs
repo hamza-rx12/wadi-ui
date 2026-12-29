@@ -18,7 +18,7 @@ use std::time::Duration;
 use random::Random;
 use wadi_ui_core::{
     BoxStyle, Button, Color, Curve, Derived, Direction, ElementId, Event, Failure, Fonts, Input,
-    Insets, Key, KeyCode, Length, Modifiers, Motion, PixelRect, Property, Reply, Runtime,
+    Insets, Justify, Key, KeyCode, Length, Modifiers, Motion, PixelRect, Property, Reply, Runtime,
     Scroll, Scrolled, Shape, Shortcut, Signal, TextStyle, Tree, TreeError, View, Viewport,
 };
 
@@ -744,6 +744,65 @@ fn a_place_can_be_chosen_before_the_layout() {
     let parts: Vec<_> = (0..10).map(|_| tree.add(area, part).unwrap()).collect();
     stage.draw();
     assert_eq!(stage.top(parts[4]), 0.0);
+}
+
+#[test]
+fn the_start_can_be_reached_wherever_the_content_is() {
+    for justify in [
+        Justify::Start,
+        Justify::Center,
+        Justify::End,
+        Justify::SpaceBetween,
+    ] {
+        let mut stage = Stage::new(200, 200, 1.6);
+        let (area, parts) = page(&mut stage);
+        let place = stage.tree().scrolled(area).unwrap();
+        stage.tree().set(area, Property::Justify, justify).unwrap();
+        stage.draw();
+        assert_eq!(stage.top(parts[0]), 0.0, "{justify:?} shows the start");
+        assert_eq!((place.get().position, place.get().page), (0.0, 0.2));
+        stage.tree().scroll_to(area, 0.5).unwrap();
+        stage.draw();
+        assert_eq!(stage.top(parts[4]), 0.0, "{justify:?}");
+        stage.wheel(1000.0);
+        stage.rest();
+        assert_eq!((stage.top(parts[9]), place.get().position), (100.0, 1.0));
+        stage.wheel(-1000.0);
+        stage.rest();
+        assert_eq!((stage.top(parts[0]), place.get().position), (0.0, 0.0));
+        // Content that fits is where it should be.
+        for part in &parts[1..] {
+            stage.tree().remove(*part).unwrap();
+        }
+        stage.rest();
+        let top = match justify {
+            Justify::Center => 50.0,
+            Justify::End => 100.0,
+            _ => 0.0,
+        };
+        assert_eq!((stage.top(parts[0]), place.get().page), (top, 1.0));
+    }
+}
+
+#[test]
+fn whoever_sees_the_start_sees_it_at_every_scale() {
+    let mut stage = Stage::new(200, 200, 1.6);
+    let (area, parts) = page(&mut stage);
+    let tree = stage.tree();
+    tree.set(area, Property::Justify, Justify::End).unwrap();
+    for part in &parts {
+        let height = Length::Px(77.7);
+        tree.set(*part, Property::Height, height).unwrap();
+    }
+    for step in 0..40 {
+        let scale = 1.0 + f64::from(step * 13 % 40) / 17.0;
+        stage
+            .view
+            .set_viewport(Viewport::new(200, 200, scale).unwrap());
+        stage.draw();
+        let top = stage.top(parts[0]);
+        assert!((0.0..1.0).contains(&(top + 0.01)), "{top} at scale {scale}");
+    }
 }
 
 #[test]

@@ -152,9 +152,15 @@ impl Scroller {
     /// Goes to the position that was asked for last, as far as the content is known.
     fn arrive(&mut self) {
         if let Some(position) = self.wanted.take() {
-            let last = self.limits.1.unwrap_or(0.0);
-            self.jump(last * f64::from(position));
+            let (first, way) = self.way();
+            self.jump(first + way * f64::from(position));
         }
+    }
+
+    /// The first place, and how far it is from there to the last one. Both are 0 until they are known.
+    fn way(&self) -> (f64, f64) {
+        let first = self.limits.0.unwrap_or(0.0);
+        (first, self.limits.1.map_or(0.0, |last| last - first))
     }
 
     fn limited(&self, to: f64) -> f64 {
@@ -283,6 +289,7 @@ impl Scroller {
             return;
         }
         let at = self.at();
+        let is_at_start = self.limits.0 == Some(at);
         match &mut self.rows {
             Some(rows) => {
                 rows.rescale(at, ratio);
@@ -290,7 +297,8 @@ impl Scroller {
             }
             None => self.jump(at * ratio),
         }
-        self.limits = (None, None);
+        // Who sees the start still does, however it is rounded now.
+        self.limits = (is_at_start.then_some(self.to), None);
     }
 }
 
@@ -611,11 +619,13 @@ impl Tree {
             return;
         };
         let window = element.window(scale);
-        let places = element.children.iter();
-        let places = places.map(|child| self.elements.at(child.index()).place);
-        let end = places
-            .map(|place| place.y + place.height)
-            .fold(0.0, f32::max);
+        // Content that is too high for its place in the middle or at the end also begins above.
+        let (mut start, mut end) = (f64::INFINITY, 0.0_f64);
+        for child in &element.children {
+            let place = self.elements.at(child.index()).place;
+            start = start.min(place.y.into());
+            end = end.max(f64::from(place.y) + f64::from(place.height));
+        }
         let Ok(scroller) = self.scroller_mut(id) else {
             return;
         };
@@ -626,9 +636,14 @@ impl Tree {
             needs_layout = rows.take_needs_layout();
             scroller.rows = Some(rows);
         } else {
-            let end = f64::from(end) + window.padding.1 + window.border;
+            let end = end + window.padding.1 + window.border;
             let last = pixels::rest(end, window.height).max(0.0);
-            scroller.limit(now, (Some(0.0), Some(last)));
+            let first = pixels::top(start - window.padding.0 - window.border).min(0.0);
+            let is_at_start = scroller.moving.is_none() && Some(scroller.to) == scroller.limits.0;
+            scroller.limit(now, (Some(first), Some(last)));
+            if is_at_start {
+                scroller.jump(first);
+            }
             scroller.arrive();
         }
         self.scrolls.is_moving |= scroller.moving.is_some();
@@ -665,9 +680,9 @@ impl Tree {
                 rows.position(at, &window)
             }
             None => {
-                let last = scroller.limits.1.unwrap_or(0.0);
-                let position = if last > 0.0 { at / last } else { 0.0 };
-                Some((position, window.height / (window.height + last).max(1.0)))
+                let (first, way) = scroller.way();
+                let position = if way > 0.0 { (at - first) / way } else { 0.0 };
+                Some((position, window.height / (window.height + way).max(1.0)))
             }
         };
         let state = scroller.state.clone();
