@@ -1207,12 +1207,12 @@ fn a_loaded_picture_is_drawn_before_the_wait_and_scales_with_the_window() {
     session.settle();
     let image = Image::rgba(1, 1, vec![100, 30, 5, 255]).unwrap();
     let style = BoxStyle {
-        width: Length::Px(20.),
-        height: Length::Px(20.),
+        width: Length::Px(20.0),
+        height: Length::Px(20.0),
         ..Default::default()
     };
     // Prime the shared cache in a different view.
-    let mut first = Headless::new(&session.app, Viewport::new(20, 20, 1.).unwrap());
+    let mut first = Headless::new(&session.app, Viewport::new(20, 20, 1.0).unwrap());
     let tree = first.tree_mut();
     tree.add_image(tree.root(), image.clone(), style).unwrap();
     first.draw().unwrap();
@@ -1252,7 +1252,7 @@ fn a_closed_window_does_not_keep_an_image_queue_alive() {
         for n in 0..20 {
             let pixels = [n, 0, 0, 255].repeat(512 * 512);
             let style = BoxStyle {
-                width: Length::Px(10.),
+                width: Length::Px(10.0),
                 ..Default::default()
             };
             tree.add_image(tree.root(), Image::rgba(512, 512, pixels).unwrap(), style)

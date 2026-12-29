@@ -15,7 +15,7 @@ use wadi_ui::{
 };
 
 fn ui(app: &App) -> Headless {
-    Headless::new(app, Viewport::new(24, 20, 1.).unwrap())
+    Headless::new(app, Viewport::new(24, 20, 1.0).unwrap())
 }
 
 fn square(side: f32) -> BoxStyle {
@@ -28,7 +28,7 @@ fn square(side: f32) -> BoxStyle {
 
 fn put(ui: &mut Headless, image: Image) -> ElementId {
     let tree = ui.tree_mut();
-    tree.add_image(tree.root(), image, square(10.)).unwrap()
+    tree.add_image(tree.root(), image, square(10.0)).unwrap()
 }
 
 fn file(name: &str) -> PathBuf {
@@ -103,7 +103,7 @@ fn resizing_averages_premultiplied_colours_and_cover_crops_the_middle() {
     let mut ui = ui(&app);
     let image = Image::rgba(2, 1, vec![255, 0, 0, 0, 0, 0, 255, 255]).unwrap();
     let id = put(&mut ui, image);
-    ui.tree_mut().set_style(id, square(1.)).unwrap();
+    ui.tree_mut().set_style(id, square(1.0)).unwrap();
     finish(&app, &mut ui);
     assert_eq!(ui.picture().pixel(0, 0), Some([0, 0, 128, 128]));
     let stripe = Image::rgba(3, 1, vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255]).unwrap();
@@ -112,7 +112,7 @@ fn resizing_averages_premultiplied_colours_and_cover_crops_the_middle() {
         .unwrap();
     finish(&app, &mut ui);
     assert_eq!(ui.picture().pixel(0, 0), Some([0, 255, 0, 255]));
-    ui.set_viewport(Viewport::new(24, 20, 5.).unwrap());
+    ui.set_viewport(Viewport::new(24, 20, 5.0).unwrap());
     finish(&app, &mut ui);
     assert_eq!(ui.picture().pixel(2, 2), Some([0, 255, 0, 255]));
     assert_eq!(ui.picture().pixel(0, 0), Some([102, 153, 0, 255]));
@@ -127,14 +127,14 @@ fn removal_or_hiding_leaves_no_work_for_a_later_element() {
     ui.draw().unwrap();
     ui.tree_mut().remove(old).unwrap();
     let new = put(&mut ui, Image::file(file("blue.png")));
-    ui.tree_mut().set(new, Property::Opacity, 0.).unwrap();
+    ui.tree_mut().set(new, Property::Opacity, 0.0).unwrap();
     finish(&app, &mut ui);
     assert_eq!(ui.tree().image_status(old), Err(TreeError::Removed));
     assert_eq!(ui.tree().image_status(new), Ok(ImageStatus::Hidden));
     assert_eq!(ui.picture().pixel(4, 4), Some([0; 4]));
     assert!(!ui.draw().unwrap());
     assert!(app.image_stats().started <= 1);
-    ui.tree_mut().set(new, Property::Opacity, 1.).unwrap();
+    ui.tree_mut().set(new, Property::Opacity, 1.0).unwrap();
     finish(&app, &mut ui);
     assert_eq!(ui.picture().pixel(4, 4), Some([32, 64, 192, 255]));
     assert!(!app.image_stats().busy);
@@ -204,7 +204,7 @@ fn a_sharp_mask_at_each_scale_is_shared_by_every_tint() {
     put(&mut ui, blue.clone());
     finish(&app, &mut ui);
     assert_eq!(app.image_stats().started, 1);
-    ui.set_viewport(Viewport::new(24, 20, 10.).unwrap());
+    ui.set_viewport(Viewport::new(24, 20, 10.0).unwrap());
     finish(&app, &mut ui);
     assert_eq!(app.image_stats().started, 2);
     // The exact vector reference at 10x. Magnifying the first mask would
@@ -853,4 +853,23 @@ fn every_kind_of_png_has_the_right_colours() {
     // Nothing plays it, and one frame alone can be wrong.
     assert_eq!(show("moves", ColorType::Grayscale, eight, &[90], 2), None);
     std::fs::remove_dir_all(path).unwrap();
+}
+
+/// Rounding could make it one more. Over something bright this can turn into black.
+#[test]
+fn no_colour_is_brighter_than_its_alpha_allows() {
+    let app = App::without_system_fonts();
+    let pixels = (0..=255).flat_map(|alpha| [255, 255, 255, (alpha * 91 % 256) as u8]);
+    let image = Image::rgba(16, 16, pixels.collect::<Vec<_>>()).unwrap();
+    for side in 1..120 {
+        let mut ui = Headless::new(&app, Viewport::new(side, side, 1.0).unwrap());
+        let tree = ui.tree_mut();
+        let style = square(side as f32);
+        tree.add_image(tree.root(), image.clone(), style).unwrap();
+        finish(&app, &mut ui);
+        for (x, y) in (0..side).flat_map(|y| (0..side).map(move |x| (x, y))) {
+            let [r, g, b, a] = ui.picture().pixel(x, y).unwrap();
+            assert!(r.max(g).max(b) <= a, "{r} {g} {b} {a} at {x} {y} of {side}");
+        }
+    }
 }

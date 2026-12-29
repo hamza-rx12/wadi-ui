@@ -456,7 +456,7 @@ fn a_picture_arrives_once_inside_its_outline_without_layout() {
             },
         )
         .unwrap();
-    tree.set_outline(id, &[(0., 0.), (1., 0.), (0., 1.)])
+    tree.set_outline(id, &[(0.0, 0.0), (1.0, 0.0), (0.0, 1.0)])
         .unwrap();
     let load = ImageLoad::default();
     let request = |_: &Image, size| {

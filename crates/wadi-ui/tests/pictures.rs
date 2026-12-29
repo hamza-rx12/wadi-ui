@@ -642,20 +642,20 @@ fn pictures_and_icons_at_fractional_scale() {
     let tree = ui.tree_mut();
     let root = tree.root();
     tree.set(root, Property::Background, PAPER).unwrap();
-    tree.set(root, Property::Padding, Insets::all(8.)).unwrap();
-    tree.set(root, Property::Gap, 14.).unwrap();
+    tree.set(root, Property::Padding, Insets::all(8.0)).unwrap();
+    tree.set(root, Property::Gap, 14.0).unwrap();
     let pixels = [BLUE, YELLOW, RED, INK, RED, PAPER, BLUE, YELLOW]
         .into_iter()
         .flat_map(|c| [c.r, c.g, c.b, 255])
         .collect();
     let image = Image::rgba(4, 2, pixels).unwrap();
     let style = BoxStyle {
-        radius: 11.,
-        ..px(42., 42., Color::TRANSPARENT)
+        radius: 11.0,
+        ..px(42.0, 42.0, Color::TRANSPARENT)
     };
     tree.add_image(root, image.clone().cover(), style).unwrap();
     let cut = tree.add_image(root, image, style).unwrap();
-    tree.set_outline(cut, &[(0., 0.), (1., 0.), (0.75, 1.), (0., 1.)])
+    tree.set_outline(cut, &[(0.0, 0.0), (1.0, 0.0), (0.75, 1.0), (0.0, 1.0)])
         .unwrap();
     let icon = r#"<svg viewBox="0 0 32 32" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"><rect x="3" y="3" width="26" height="26" rx="6"/><circle cx="11" cy="11" r="3"/><path d="M4 23L11 17L15 21L22 13L29 20"/></svg>"#;
     for tint in [BLUE, RED] {

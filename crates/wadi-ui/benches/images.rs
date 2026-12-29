@@ -50,7 +50,7 @@ fn main() {
     let app = App::without_system_fonts();
     let limit = 200 * 64 * 36 * 4;
     app.set_image_limit(limit).unwrap();
-    let mut ui = Headless::new(&app, Viewport::new(1280, 380, 1.).unwrap());
+    let mut ui = Headless::new(&app, Viewport::new(1280, 380, 1.0).unwrap());
     let tree = ui.tree_mut();
     let root = tree.root();
     tree.set(root, Property::Direction, Direction::Column)
@@ -59,7 +59,7 @@ fn main() {
         .add(
             root,
             BoxStyle {
-                height: Length::Px(20.),
+                height: Length::Px(20.0),
                 ..Default::default()
             },
         )
@@ -79,7 +79,7 @@ fn main() {
             .add(
                 root,
                 BoxStyle {
-                    height: Length::Px(36.),
+                    height: Length::Px(36.0),
                     ..Default::default()
                 },
             )
@@ -87,7 +87,7 @@ fn main() {
         for i in 0..20 {
             let image = Image::file(dir.join(format!("{}.jpg", row * 20 + i)));
             let style = BoxStyle {
-                width: Length::Px(64.),
+                width: Length::Px(64.0),
                 ..Default::default()
             };
             ids.push(tree.add_image(parent, image, style).unwrap());
@@ -102,8 +102,8 @@ fn main() {
         let over = times.len().is_multiple_of(2);
         let time = Instant::now();
         ui.input(Input::PointerMove {
-            x: 10.,
-            y: if over { 5. } else { 25. },
+            x: 10.0,
+            y: if over { 5.0 } else { 25.0 },
         });
         assert!(ui.draw().unwrap());
         times.push(time.elapsed());

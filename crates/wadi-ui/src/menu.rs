@@ -275,7 +275,7 @@ impl Level {
         let style = BoxStyle {
             width: Length::Px(text.size),
             height: Length::Px(text.size),
-            shrink: 0.,
+            shrink: 0.0,
             ..Default::default()
         };
         let icon = |tree: &mut Tree, image: Image| -> Result<(), TreeError> {

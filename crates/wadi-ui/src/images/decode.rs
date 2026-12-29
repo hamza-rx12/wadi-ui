@@ -221,15 +221,15 @@ impl Task<'_> {
         let (w, h) = self.target;
         let x: Vec<_> = Samples::axis(size.0, w, scale).collect();
         let mut bytes = vec![0; w as usize * h as usize * 4];
-        let mut rows = [vec![[0.; 4]; w as usize], vec![[0.; 4]; w as usize]];
-        let mut sum = vec![[0.; 4]; w as usize];
+        let mut rows = [vec![[0.0; 4]; w as usize], vec![[0.0; 4]; w as usize]];
+        let mut sum = vec![[0.0; 4]; w as usize];
         let mut read = 0;
         for (samples, out) in
             Samples::axis(size.1, h, scale).zip(bytes.chunks_exact_mut(w as usize * 4))
         {
             self.check()?;
             let Some(samples) = samples else { continue };
-            sum.fill([0.; 4]);
+            sum.fill([0.0; 4]);
             for (y, weight) in samples.weights() {
                 while read <= y {
                     self.check()?;
@@ -258,7 +258,7 @@ fn add(out: &mut Pixel, p: Pixel, weight: f32) {
 
 fn horizontal(bytes: &[u8], channels: usize, x: &[Option<Samples>], out: &mut [Pixel]) {
     for (dst, samples) in out.iter_mut().zip(x) {
-        *dst = [0.; 4];
+        *dst = [0.0; 4];
         let Some(samples) = samples else { continue };
         for (i, weight) in samples.weights() {
             let p = &bytes[i * channels..][..channels];
@@ -270,7 +270,7 @@ fn horizontal(bytes: &[u8], channels: usize, x: &[Option<Samples>], out: &mut [P
                 _ => continue,
             };
             // Filter after multiplying by alpha, so hidden colours cannot bleed.
-            let alpha = f32::from(a) / 255.;
+            let alpha = f32::from(a) / 255.0;
             add(
                 dst,
                 [

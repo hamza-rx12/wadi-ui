@@ -60,7 +60,11 @@ struct State {
 }
 
 #[derive(Clone)]
-pub(crate) struct Images(Arc<Mutex<State>>, Arc<Condvar>);
+pub(crate) struct Images {
+    state: Arc<Mutex<State>>,
+    /// Told when the worker has nothing left to do.
+    idle: Arc<Condvar>,
+}
 
 impl std::fmt::Debug for Images {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -73,7 +77,10 @@ impl Default for Images {
         let mut state = State::default();
         // One picture on a whole 5K monitor. It is a limit, and nothing is taken in advance.
         state.stats.limit = 64 * 1024 * 1024;
-        Self(Arc::new(Mutex::new(state)), Arc::default())
+        Self {
+            state: Arc::new(Mutex::new(state)),
+            idle: Arc::default(),
+        }
     }
 }
 
@@ -96,10 +103,9 @@ impl App {
     /// wakes automatically and should never wait for images.
     pub fn wait_for_images(&self) {
         let queue = self.shared().images.clone();
-        let _idle = queue
-            .1
-            .wait_while(queue.lock(), |s| s.stats.busy)
-            .unwrap_or_else(|e| e.into_inner());
+        let is_busy = |state: &mut State| state.stats.busy;
+        let idle = queue.idle.wait_while(queue.lock(), is_busy);
+        drop(idle.unwrap_or_else(|e| e.into_inner()));
     }
 
     /// Work done by the shared image cache.
@@ -193,7 +199,7 @@ impl State {
 
 impl Images {
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn frame<'a>(
@@ -231,7 +237,7 @@ impl Images {
             let mut state = self.lock();
             let Some((key, image)) = state.jobs.pop_front() else {
                 state.stats.busy = false;
-                self.1.notify_all();
+                self.idle.notify_all();
                 return;
             };
             let Some(entry) = state.entries.get(&key) else {

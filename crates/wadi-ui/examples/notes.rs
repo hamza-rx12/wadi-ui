@@ -238,13 +238,13 @@ fn sidebar(
         new_note,
         Image::svg(plus, look().on_accent),
         BoxStyle {
-            width: Length::Px(16.),
-            height: Length::Px(16.),
+            width: Length::Px(16.0),
+            height: Length::Px(16.0),
             ..Default::default()
         },
     )?;
     tree.move_to(icon, new_note, 0)?;
-    tree.set(new_note, Property::Gap, 5.)?;
+    tree.set(new_note, Property::Gap, 5.0)?;
     let add = notes.clone();
     tree.on_click(new_note, move || add.add_and_open())?;
     if let Some(window) = window {
