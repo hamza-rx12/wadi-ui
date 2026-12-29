@@ -860,6 +860,32 @@ fn a_row_can_change_its_own_list_and_ask_for_an_update() {
 }
 
 #[test]
+fn a_row_can_give_its_list_other_rows() {
+    let state = Runtime::new();
+    let mut view = view(&state);
+    let tree = view.tree_mut();
+    let list = tree.add(tree.root(), BoxStyle::default()).unwrap();
+    let all = state.signal(vec![1, 2]);
+    let row = move |tree: &mut Tree, _, item: &Derived<i32>| {
+        if item.get() == 3 {
+            let others = || vec![7, 8, 9];
+            return tree.bind_list(list, others, |item| *item, |_, _, _| Ok(()));
+        }
+        Ok(())
+    };
+    tree.bind_list(list, all.map(Vec::clone), |item| *item, row)
+        .unwrap();
+    assert_eq!(tree.children(list).unwrap().len(), 2);
+    all.set(vec![1, 3, 4, 5, 6, 2]);
+    tree.update();
+    assert!(tree.take_errors().is_empty());
+    assert_eq!(tree.children(list).unwrap().len(), 3);
+    all.set(vec![1]);
+    tree.update();
+    assert_eq!(tree.children(list).unwrap().len(), 3);
+}
+
+#[test]
 fn a_row_can_ask_for_an_update_or_remove_its_list() {
     let state = Runtime::new();
     let mut view = view(&state);

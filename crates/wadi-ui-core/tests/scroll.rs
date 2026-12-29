@@ -1228,3 +1228,32 @@ fn a_list_can_get_other_rows_or_none() {
     stage.rest();
     assert_eq!(stage.view.tree().len(), 1);
 }
+
+#[test]
+fn a_row_can_replace_the_list() {
+    let mut stage = Stage::new(200, 200, 1.0);
+    let all = stage.runtime.signal(plain(50));
+    let tree = stage.view.tree_mut();
+    let style = BoxStyle {
+        grow: 1.0,
+        ..BoxStyle::default()
+    };
+    let list = tree.add(tree.root(), style).unwrap();
+    let others = all.map(Vec::clone);
+    let others = Rc::new(others);
+    let row = move |tree: &mut Tree, row, item: &Derived<Item>| {
+        if item.with(|item| item.id) == 3 {
+            let others = Rc::clone(&others);
+            let high = |tree: &mut Tree, row, _: &Derived<Item>| {
+                tree.set(row, Property::Height, Length::Px(50.0))
+            };
+            return tree.bind_long_list(list, move || others(), |item| item.id, high);
+        }
+        tree.set(row, Property::Height, Length::Px(20.0))
+    };
+    tree.bind_long_list(list, all.map(Vec::clone), |item| item.id, row)
+        .unwrap();
+    stage.rest();
+    assert_eq!(tops(&stage, list)[..5], [0.0, 50.0, 100.0, 150.0, 200.0]);
+    assert_eq!(stage.view.tree().children(list).unwrap().len(), 6);
+}

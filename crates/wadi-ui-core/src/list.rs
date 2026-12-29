@@ -1,6 +1,6 @@
 //! Lists whose rows follow the items of an application.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::panic::Location;
@@ -18,6 +18,8 @@ struct List<K, T, I, F, B> {
     build: B,
     /// Never borrowed while code of the application builds a row.
     rows: RefCell<HashMap<K, Row<T>>>,
+    /// Whether the list has another binding by now. A function that builds a row can do that.
+    is_over: Cell<bool>,
 }
 
 struct Row<T> {
@@ -85,6 +87,7 @@ impl Tree {
             key,
             build,
             rows: RefCell::default(),
+            is_over: Cell::new(false),
         };
         self.connect(list, Rc::new(binding))
     }
@@ -199,6 +202,10 @@ where
             let old = self.rows.borrow_mut().insert(key, row);
             drop(old);
         }
+        if self.is_over.get() {
+            self.end(tree, list);
+            return Ok(());
+        }
         // Collected first, because dropping an item can run code of the application.
         let mut rows = self.rows.borrow_mut();
         let gone: Vec<_> = rows.extract_if(|_, row| row.seen != now).collect();
@@ -210,6 +217,7 @@ where
     }
 
     fn end(&self, tree: &mut Tree, list: ElementId) {
+        self.is_over.set(true);
         let rows = self.rows.take();
         let elements = rows.values().map(|row| row.element).collect();
         // It fails if the list is gone, and then its rows are too.

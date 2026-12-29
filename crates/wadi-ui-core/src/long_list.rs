@@ -1,6 +1,6 @@
 //! Lists that build only the rows that can be seen.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
 use std::ops::{Deref, Range};
@@ -43,6 +43,8 @@ struct LongList<L, K, T, F, B> {
     /// The numbers of items whose rows could not be built. They get another chance when the items
     /// change.
     failed: RefCell<HashSet<usize>>,
+    /// Whether the list has another binding by now. A function that builds a row can do that.
+    is_over: Cell<bool>,
 }
 
 /// A row that exists.
@@ -103,6 +105,7 @@ impl Tree {
             last: RefCell::default(),
             rows: RefCell::default(),
             failed: RefCell::default(),
+            is_over: Cell::new(false),
         };
         self.connect(list, Rc::new(binding))
     }
@@ -325,9 +328,8 @@ where
                 tree.stay_away(row.element);
             }
         }
-        // It fails if a function that built a row removed the list, or gave it other rows.
-        let is_ours = |rows: &Rows| Rc::ptr_eq(&rows.wanted, &self.wanted);
-        if !tree.rows_mut(list).is_ok_and(|rows| is_ours(rows)) {
+        if self.is_over.get() || !tree.contains(list) {
+            self.end(tree, list);
             return Ok(());
         }
         let order = rows.iter().filter_map(|row| row.element).collect();
@@ -338,6 +340,7 @@ where
     }
 
     fn end(&self, tree: &mut Tree, list: ElementId) {
+        self.is_over.set(true);
         let rows = self.rows.take();
         let elements = rows.values().map(|row| row.element).collect();
         // It fails if the list is gone, and then its rows are too.
