@@ -15,8 +15,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use wadi_ui::{
-    Align, App, BoxStyle, Button, Color, Counters, Direction, Headless, Input, Insets, Justify,
-    Length, Picture, Property, Shadow, TextAlign, TextStyle, Tree, TreeError, Viewport,
+    Align, App, BoxStyle, Button, Color, Counters, Curve, Direction, Headless, Input, Insets,
+    Justify, Length, Motion, Offset, Picture, Property, Shadow, TextAlign, TextStyle, Tree,
+    TreeError, Viewport,
 };
 
 const PAPER: Color = Color::rgb(244, 241, 234);
@@ -666,4 +667,79 @@ fn pictures_and_icons_at_fractional_scale() {
     ui.draw().unwrap();
     assert_eq!(app.image_stats().decoded, 3);
     assert_matches("images-1.6", ui.picture());
+}
+
+/// A row of cards in the middle of what can happen to them: standing, moved, smaller, turned, both,
+/// fading, and one that was removed.
+#[test]
+fn cards_on_their_way() {
+    let app = app_with_fonts();
+    let mut ui = Headless::new(&app, Viewport::new(420, 100, 1.6).unwrap());
+    let tree = ui.tree_mut();
+    let root = tree.root();
+    let page = BoxStyle {
+        padding: Insets::all(20.0),
+        gap: 12.0,
+        background: PAPER,
+        ..BoxStyle::default()
+    };
+    tree.set_style(root, page).unwrap();
+    let half = Motion::over(Duration::from_millis(200), Curve::Linear);
+    let cards: Vec<_> = (0..7)
+        .map(|number| {
+            let style = BoxStyle {
+                direction: Direction::Column,
+                shrink: 0.0,
+                padding: Insets::all(6.0),
+                radius: 8.0,
+                border: 1.0,
+                border_color: INK,
+                shadow: Shadow {
+                    y: 3.0,
+                    blur: 8.0,
+                    color: Color::rgba(0, 0, 0, 110),
+                    ..Shadow::default()
+                },
+                ..px(44.0, 60.0, YELLOW)
+            };
+            let card = tree.add(root, style).unwrap();
+            let style = TextStyle {
+                color: INK,
+                size: 13.0,
+                ..TextStyle::default()
+            };
+            tree.add_label(card, &format!("No {number}"), style)
+                .unwrap();
+            let dot = BoxStyle {
+                radius: 3.0,
+                clip: true,
+                ..px(20.0, 12.0, BLUE)
+            };
+            let dot = tree.add(card, dot).unwrap();
+            tree.add(dot, px(8.0, 30.0, RED)).unwrap();
+            for property in [Property::Scale, Property::Rotation, Property::Opacity] {
+                tree.animate(card, property, half).unwrap();
+            }
+            tree.animate(card, Property::Offset, half).unwrap();
+            tree.leave_to(card, Property::Scale, 0.4, half).unwrap();
+            tree.leave_to(card, Property::Opacity, 0.2, half).unwrap();
+            card
+        })
+        .collect();
+    ui.draw().unwrap();
+    let tree = ui.tree_mut();
+    tree.set(cards[1], Property::Offset, Offset::new(0.0, -20.0))
+        .unwrap();
+    tree.set(cards[2], Property::Scale, 0.5).unwrap();
+    tree.set(cards[3], Property::Rotation, 40.0).unwrap();
+    tree.set(cards[4], Property::Rotation, -30.0).unwrap();
+    tree.set(cards[4], Property::Scale, 1.4).unwrap();
+    tree.set(cards[5], Property::Opacity, 0.1).unwrap();
+    tree.remove(cards[6]).unwrap();
+    ui.draw().unwrap();
+    for _ in 0..4 {
+        ui.advance(Duration::from_millis(25));
+        ui.draw().unwrap();
+    }
+    assert_matches("motion-1.6", ui.picture());
 }
