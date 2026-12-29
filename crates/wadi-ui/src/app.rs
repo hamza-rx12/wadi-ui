@@ -69,6 +69,7 @@ impl WeakApp {
 pub(crate) struct Shared {
     pub(crate) fonts: Fonts,
     pub(crate) painter: Painter,
+    pub(crate) images: crate::images::Images,
 }
 
 impl Default for App {
@@ -92,7 +93,11 @@ impl App {
     fn with(fonts: Fonts) -> Self {
         let painter = Painter::new();
         Self {
-            shared: Rc::new(RefCell::new(Shared { fonts, painter })),
+            shared: Rc::new(RefCell::new(Shared {
+                fonts,
+                painter,
+                images: Default::default(),
+            })),
             runtime: Runtime::new(),
             events: Rc::new(Events::new()),
         }
@@ -370,6 +375,10 @@ impl App {
     /// the system decides which ones to show.
     pub fn set_language(&self, language: &str) -> Result<(), FontError> {
         self.shared().fonts.set_language(language)
+    }
+
+    pub(crate) fn image_waker(&self) -> Option<std::sync::Arc<crate::messages::Waker>> {
+        self.events.waker().ok().cloned()
     }
 
     /// Never held while code of the application runs, so it cannot be borrowed twice.

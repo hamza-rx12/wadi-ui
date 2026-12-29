@@ -1198,3 +1198,73 @@ fn a_role_from_outside_can_have_popups() {
         assert_eq!(session.compositor.desk.mistakes, [""; 0]);
     }
 }
+
+#[test]
+fn a_loaded_picture_is_drawn_before_the_wait_and_scales_with_the_window() {
+    use wadi_ui::{Image, ImageStatus};
+    let mut session = Session::new(EVERYTHING);
+    let window = session.open(&options(40, 40));
+    session.settle();
+    let image = Image::rgba(1, 1, vec![100, 30, 5, 255]).unwrap();
+    let style = BoxStyle {
+        width: Length::Px(20.),
+        height: Length::Px(20.),
+        ..Default::default()
+    };
+    // Prime the shared cache in a different view.
+    let mut first = Headless::new(&session.app, Viewport::new(20, 20, 1.).unwrap());
+    let tree = first.tree_mut();
+    tree.add_image(tree.root(), image.clone(), style).unwrap();
+    first.draw().unwrap();
+    session.app.wait_for_images();
+    let id = window.tree(|tree| tree.add_image(tree.root(), image, style).unwrap());
+    let seen = Rc::new(Cell::new(None));
+    let observed = seen.clone();
+    let shown = window.clone();
+    session.app.after(Duration::ZERO, move || {
+        observed.set(shown.tree(|tree| tree.image_status(id).ok()))
+    });
+    session.app.turn(Some(Duration::ZERO)).unwrap();
+    assert_eq!(seen.get(), Some(ImageStatus::Ready));
+    session.settle();
+    assert_eq!(session.app.image_stats().decoded, 1);
+    session.compositor.desk.rescale(0, 192);
+    session.settle();
+    session.app.wait_for_images();
+    session.settle();
+    assert_eq!(session.app.image_stats().decoded, 2);
+    let screen = &session.compositor.desk.surfaces[0].screen;
+    assert_eq!(screen.as_chunks::<4>().0[31 * 64 + 31], [5, 30, 100, 255]);
+    assert_eq!(screen.as_chunks::<4>().0[31 * 64 + 32], [0; 4]);
+    window.close();
+    drop(first);
+    session.app.set_image_limit(0).unwrap();
+    assert_eq!(session.app.image_stats().bytes, 0);
+}
+
+#[test]
+fn a_closed_window_does_not_keep_an_image_queue_alive() {
+    use wadi_ui::Image;
+    let mut session = Session::new(EVERYTHING);
+    let window = session.open(&options(200, 80));
+    session.settle();
+    window.tree(|tree| {
+        for n in 0..20 {
+            let pixels = [n, 0, 0, 255].repeat(512 * 512);
+            let style = BoxStyle {
+                width: Length::Px(10.),
+                ..Default::default()
+            };
+            tree.add_image(tree.root(), Image::rgba(512, 512, pixels).unwrap(), style)
+                .unwrap();
+        }
+    });
+    session.app.turn(Some(Duration::ZERO)).unwrap();
+    assert_eq!(session.app.image_stats().bytes, 20 * 10 * 80 * 4);
+    window.close();
+    session.app.wait_for_images();
+    session.app.set_image_limit(0).unwrap();
+    assert_eq!(session.app.image_stats().bytes, 0);
+    assert!(!session.app.image_stats().busy);
+    assert_eq!(window.tree(|t| t.len()), 1);
+}

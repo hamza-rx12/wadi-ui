@@ -234,3 +234,41 @@ impl Tree {
         Ok(())
     }
 }
+
+/// A cache key that never keeps the application's original pixels alive.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ImageKey(Fit, Key);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    File(Arc<PathBuf>),
+    Pixels(Identity),
+}
+
+#[derive(Clone, Debug)]
+struct Identity(std::sync::Weak<Vec<u8>>);
+
+impl PartialEq for Identity {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+impl Eq for Identity {}
+impl Hash for Identity {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.as_ptr().hash(state)
+    }
+}
+
+impl Image {
+    /// Same for clones, or for two requests for the same file.
+    pub fn key(&self) -> ImageKey {
+        ImageKey(
+            self.fit,
+            match &self.source {
+                Source::Pixels(p) => Key::Pixels(Identity(Arc::downgrade(&p.bytes))),
+                Source::File(path) => Key::File(path.clone()),
+            },
+        )
+    }
+}

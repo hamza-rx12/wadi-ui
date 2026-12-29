@@ -20,6 +20,7 @@ windows, accessibility and the first release.
 ## What works now
 
 - Boxes with a size, padding, gap, background, border and round corners, placed by flexbox.
+- Pictures from files or RGBA, fitted or cropped to the box and clipped to its outline.
 - Labels in Latin, Arabic, Chinese and emoji, also mixed. They wrap, or end with an ellipsis
   after a number of lines. Family, size, weight, colour and alignment can be set.
 - State in signals and derived values. Bindings connect it to single properties, and lists follow
@@ -348,10 +349,30 @@ inside the border. Loading cannot move another element. It compares the identity
 pixels, so even a large image costs one comparison. The painter reads its native storage directly.
 A round corner and a polygon from `set_outline` clip the same area for painting and the pointer.
 
+**One worker per application, only while there is a queue.** It opens regular files and
+decodes away from the loop. It publishes into a slot shared by all views of that picture
+and wakes the loop with the same event file as `App::receive`. The slot is visible before
+either drawing of a turn. A late answer has no access to elements. The worker checks for
+remaining owners at reads and rows. A closed window releases its requests immediately.
+
+**Reserve before queueing.** The default is 16 MiB of target pixels across windows.
+`App::set_image_limit` changes it. Old unused pictures go first. An image that cannot fit
+shows a placeholder and `Tree::image_status` gives the reason. The key is the supplied path
+or identity of the app's pixels, fit and physical size. A file changed in place can keep
+showing its old content. Source pixels supplied by the app are outside the limit.
+
+**Shrink before storing.** PNG rows feed a box filter, and JPEG first reduces by 2, 4 or 8
+in the decoder. Enlarging blends adjacent samples. Both filter premultiplied colours.
+Interlaced PNG requires a source buffer. Progressive JPEG needs coefficients and the JPEG
+decoder can start temporary component threads. The scratch space of one decode is separate
+from the cache. Files above 32 MiB, sources over 16 megapixels (16 × 1024²) or 16,384 on
+a side, animated PNG and lossless or CMYK JPEG are refused. The five second deadline is
+checked between reads and rows. It cannot interrupt a stalled kernel call.
+
 ## Dependencies
 
 All are maintained and under permissive licences, like everything they bring along. The
-library uses 105 crates of others. In U01 it was 27, and 82 before there were windows. The
+library uses 106 crates of others. In U01 it was 27, and 82 before there were windows. The
 stripped notes example has 5.2 MiB, instead of 1.4 and 4.2. Most of both comes from `parley`, with
 the tables of Unicode.
 
@@ -368,7 +389,8 @@ the tables of Unicode.
 | `rustix` 1.1 | Apache-2.0 or MIT | `poll` and `eventfd` without `unsafe`. The toolkit uses it too | `calloop`, see above |
 | `xkbcommon` 0.9 | MIT | What keys mean in every layout. Needs `libxkbcommon`, which every Wayland desktop has, and its development files to build | The keyboard of the toolkit. It repeats keys only with `calloop`, and uses an older version of the same crate |
 | `wayland-server` 0.31 | MIT | Only tests: a compositor in the same process | A real one, which is slower and does nothing wrong |
-| `png` 0.18 | MIT or Apache-2.0 | Emoji. Tests and examples also use it directly | |
+| `png` 0.18 | MIT or Apache-2.0 | Emoji and PNG pictures | Already used by the painter |
+| `jpeg-decoder` 0.3.2 | MIT or Apache-2.0 | JPEG at reduced size. Maintained by image-rs, 2025 release, 745 KB archive including tests, no extra dependencies without Rayon | `zune-jpeg` has no equivalent reduced decode here. `image` brings other operations too |
 
 ## Known gaps
 

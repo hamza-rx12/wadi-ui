@@ -30,6 +30,7 @@ mod app;
 mod elements;
 mod events;
 mod headless;
+mod images;
 mod menu;
 mod messages;
 mod popup;
@@ -41,16 +42,17 @@ pub use app::App;
 pub use elements::Look;
 pub use events::WindowError;
 pub use headless::{Counters, Headless, Picture};
+pub use images::ImageStats;
 pub use menu::Menu;
 pub use messages::Sender;
 pub use popup::PopupOptions;
 pub use timers::Timer;
 pub use wadi_ui_core::{
     Align, BindingError, Bounds, BoxStyle, Button, Color, Cursor, Derived, Direction, ElementId,
-    Event, Failure, FocusRing, FontError, FontFamily, Input, Insets, Justify, Key, KeyCode,
-    KeyPress, Length, MAX_DEPTH, MAX_FONT_SIZE, MAX_LENGTH, MAX_PIXELS, Modifiers, Pointer,
-    Property, Reply, Role, Run, Scroll, Shadow, Shortcut, Signal, States, TextAlign, TextStyle,
-    Tree, TreeError, Viewport, ViewportError,
+    Event, Failure, Fit, FocusRing, FontError, FontFamily, Image, ImageError, ImageStatus, Input,
+    Insets, Justify, Key, KeyCode, KeyPress, Length, MAX_DEPTH, MAX_FONT_SIZE, MAX_LENGTH,
+    MAX_PIXELS, Modifiers, Pointer, Property, Reply, Role, Run, Scroll, Shadow, Shortcut, Signal,
+    States, TextAlign, TextStyle, Tree, TreeError, Viewport, ViewportError,
 };
 pub use wadi_ui_render::PaintError;
 /// For implementing a [`SurfaceRole`].

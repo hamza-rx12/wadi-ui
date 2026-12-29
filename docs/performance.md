@@ -275,3 +275,35 @@ A picture arriving in a 10 by 10 box at scale 1.5 changes one frame and adds no 
 The same picture again adds neither. With images and polygon clips in the random partial
 drawing test, 3000 seeds of 150 changes and 600,000 individual areas gave the same bytes as
 complete drawings, including transparent windows and changes of buffer.
+
+### Loading a grid
+
+A release experiment with one 3840 by 2160 JPEG gradient. Decoding to full RGB took 42.0 ms
+and returned 24,883,200 bytes. Asking for 80 by 80 gave the smallest native size, 480 by
+270, in 18.5 ms and 388,800 bytes. The final resize comes afterwards.
+
+The headless grid has 20 columns of 10 pictures each at 64 by 36, kept visible throughout.
+The 200 distinct 4K files took 3.65 s. The application reserved exactly 1,843,200 bytes
+and started and completed 200 decodes. All 221 pointer moves changed the expected pixel
+while loading. Input through drawing took 0.21 ms at the median and 0.39 ms at worst,
+including pictures that arrived meanwhile. One thread remained. No frame or layout followed
+in ten seconds.
+
+| Process, including the grid | PSS | Private | GPU |
+| --- | --- | --- | --- |
+| Before loading | 4688 KiB | 4648 KiB | 0 |
+| Largest sample while loading | 7939 KiB | 7892 KiB | 0 |
+| Ten seconds after | 8080 KiB | 8032 KiB | 0 |
+
+Samples are from `smaps_rollup` and `fdinfo` about every 16 ms. They can miss short peaks.
+The cache limit is for the output pixels. The process also holds the window, painter, decoder
+and allocator memory. To repeat with ImageMagick, in a new temporary directory:
+
+```sh
+export WADI_UI_PICTURES=$(mktemp -d)
+for i in $(seq 0 199); do
+    magick -size 3840x2160 "gradient:rgb($i,42,80)-rgb(65,$((255-i)),210)" \
+        -strip -quality 90 "$WADI_UI_PICTURES/$i.jpg"
+done
+cargo bench --bench images
+```

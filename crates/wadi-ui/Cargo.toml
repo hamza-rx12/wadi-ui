@@ -10,9 +10,10 @@ wadi-ui-core.workspace = true
 wadi-ui-render.workspace = true
 wadi-ui-wayland.workspace = true
 rustix.workspace = true
+png.workspace = true
+jpeg-decoder.workspace = true
 
 [dev-dependencies]
-png.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["server", "unstable"] }
 wayland-server.workspace = true
@@ -31,6 +32,10 @@ harness = false
 
 [[bench]]
 name = "windows"
+harness = false
+
+[[bench]]
+name = "images"
 harness = false
 
 [lints]

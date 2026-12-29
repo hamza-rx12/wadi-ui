@@ -401,7 +401,10 @@ impl Events {
             let Some(wayland) = wayland.as_mut() else {
                 return Ok(());
             };
-            if let Some(frame) = view.frame(now, &mut shared.fonts) {
+            if let Some(frame) = shared
+                .images
+                .frame(&mut view, now, &mut shared.fonts, || app.image_waker())
+            {
                 let before = shared.painter.painted_pixels();
                 wayland.draw(window.id, &frame, |areas, pixels| {
                     let painted = shared

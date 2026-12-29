@@ -178,7 +178,13 @@ impl Headless {
             self.deliver();
         }
         let mut shared = self.app.shared();
-        let Some(frame) = self.view.frame(self.now, &mut shared.fonts) else {
+        let shared = &mut *shared;
+        let Some(frame) = shared
+            .images
+            .frame(&mut self.view, self.now, &mut shared.fonts, || {
+                self.app.image_waker()
+            })
+        else {
             return Ok(false);
         };
         let pixels = frame.width as usize * frame.height as usize;

@@ -1,0 +1,188 @@
+//! Images through real draw and dispatch paths.
+
+#![allow(missing_docs)]
+
+use std::path::PathBuf;
+use wadi_ui::{
+    App, BoxStyle, Color, ElementId, Headless, Image, ImageError, ImageStatus, Length, Property,
+    TreeError, Viewport,
+};
+
+fn ui(app: &App) -> Headless {
+    Headless::new(app, Viewport::new(24, 20, 1.).unwrap())
+}
+
+fn square(side: f32) -> BoxStyle {
+    BoxStyle {
+        width: Length::Px(side),
+        height: Length::Px(side),
+        ..Default::default()
+    }
+}
+
+fn put(ui: &mut Headless, image: Image) -> ElementId {
+    let tree = ui.tree_mut();
+    tree.add_image(tree.root(), image, square(10.)).unwrap()
+}
+
+fn file(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/images")
+        .join(name)
+}
+
+fn finish(app: &App, ui: &mut Headless) {
+    ui.draw().unwrap();
+    app.wait_for_images();
+    ui.draw().unwrap();
+}
+
+#[test]
+fn files_are_shared_and_only_unseen_pixels_can_be_evicted() {
+    let app = App::without_system_fonts();
+    app.set_image_limit(400).unwrap();
+    let mut a = ui(&app);
+    let mut b = ui(&app);
+    let blue = put(&mut a, Image::file(file("blue.png")));
+    let same = put(&mut b, Image::file(file("blue.png")));
+    assert!(a.draw().unwrap());
+    assert_eq!(a.tree().image_status(blue), Ok(ImageStatus::Loading));
+    assert_eq!(a.picture().pixel(5, 5).unwrap()[3], 48);
+    finish(&app, &mut b);
+    assert_eq!(b.tree().image_status(same), Ok(ImageStatus::Ready));
+    assert_eq!(app.image_stats().started, 1);
+    assert!(a.draw().unwrap());
+    assert_eq!(a.picture().pixel(5, 5), Some([32, 64, 192, 255]));
+    assert_eq!(a.picture().pixel(5, 0), Some([0; 4]));
+    assert_eq!(a.picture(), b.picture());
+    assert_eq!(a.counters().layouts, 1);
+    assert_eq!(a.counters().frames, 2);
+    assert_eq!(a.counters().painted_pixels, 24 * 20 + 100);
+    assert_eq!(app.set_image_limit(399), Err(ImageError::NoRoom));
+    let orange = Image::file(file("orange.jpg")).cover();
+    a.tree_mut()
+        .set(blue, Property::Image, orange.clone())
+        .unwrap();
+    finish(&app, &mut a);
+    assert_eq!(
+        a.tree().image_status(blue),
+        Ok(ImageStatus::Failed(ImageError::NoRoom))
+    );
+    drop(b);
+    a.tree_mut()
+        .set(blue, Property::Background, Color::rgb(1, 2, 3))
+        .unwrap();
+    finish(&app, &mut a);
+    assert_eq!(a.tree().image_status(blue), Ok(ImageStatus::Ready));
+    let pixel = a.picture().pixel(0, 0).unwrap();
+    for (v, want) in pixel.into_iter().zip([212, 96, 40, 255]) {
+        assert!(v.abs_diff(want) <= 2, "{pixel:?}")
+    }
+    assert_eq!(app.image_stats().bytes, 400);
+    assert_eq!(app.image_stats().decoded, 2);
+    a.tree_mut().set(blue, Property::Image, orange).unwrap();
+    assert!(!a.draw().unwrap());
+    assert_eq!(a.counters().layouts, 1);
+}
+
+#[test]
+fn resizing_averages_premultiplied_colours_and_cover_crops_the_middle() {
+    assert_eq!(Image::rgba(0, 1, vec![]), Err(ImageError::Invalid));
+    assert_eq!(
+        Image::rgba(u32::MAX, u32::MAX, vec![]),
+        Err(ImageError::Invalid)
+    );
+    assert_eq!(Image::rgba(1, 1, vec![1; 3]), Err(ImageError::Invalid));
+    let app = App::without_system_fonts();
+    let mut ui = ui(&app);
+    let image = Image::rgba(2, 1, vec![255, 0, 0, 0, 0, 0, 255, 255]).unwrap();
+    let id = put(&mut ui, image);
+    ui.tree_mut().set_style(id, square(1.)).unwrap();
+    finish(&app, &mut ui);
+    assert_eq!(ui.picture().pixel(0, 0), Some([0, 0, 128, 128]));
+    let stripe = Image::rgba(3, 1, vec![255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255]).unwrap();
+    ui.tree_mut()
+        .set(id, Property::Image, stripe.cover())
+        .unwrap();
+    finish(&app, &mut ui);
+    assert_eq!(ui.picture().pixel(0, 0), Some([0, 255, 0, 255]));
+    ui.set_viewport(Viewport::new(24, 20, 5.).unwrap());
+    finish(&app, &mut ui);
+    assert_eq!(ui.picture().pixel(2, 2), Some([0, 255, 0, 255]));
+    assert_eq!(ui.picture().pixel(0, 0), Some([102, 153, 0, 255]));
+    assert_eq!(app.image_stats().decoded, 3);
+}
+
+#[test]
+fn removal_or_hiding_leaves_no_work_for_a_later_element() {
+    let app = App::without_system_fonts();
+    let mut ui = ui(&app);
+    let old = put(&mut ui, Image::file(file("orange.jpg")));
+    ui.draw().unwrap();
+    ui.tree_mut().remove(old).unwrap();
+    let new = put(&mut ui, Image::file(file("blue.png")));
+    ui.tree_mut().set(new, Property::Opacity, 0.).unwrap();
+    finish(&app, &mut ui);
+    assert_eq!(ui.tree().image_status(old), Err(TreeError::Removed));
+    assert_eq!(ui.tree().image_status(new), Ok(ImageStatus::Hidden));
+    assert_eq!(ui.picture().pixel(4, 4), Some([0; 4]));
+    assert!(!ui.draw().unwrap());
+    assert!(app.image_stats().started <= 1);
+    ui.tree_mut().set(new, Property::Opacity, 1.).unwrap();
+    finish(&app, &mut ui);
+    assert_eq!(ui.picture().pixel(4, 4), Some([32, 64, 192, 255]));
+    assert!(!app.image_stats().busy);
+}
+
+#[test]
+fn hostile_files_leave_the_placeholder_and_the_next_load_works() {
+    let app = App::without_system_fonts();
+    let mut ui = ui(&app);
+    let id = put(&mut ui, Image::file(file("missing")));
+    finish(&app, &mut ui);
+    assert_eq!(
+        ui.tree().image_status(id),
+        Ok(ImageStatus::Failed(ImageError::Read))
+    );
+    let path = std::env::temp_dir().join(format!("wadi-images-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    let mut huge = vec![];
+    drop(
+        png::Encoder::new(&mut huge, 65536, 65536)
+            .write_header()
+            .unwrap(),
+    );
+    let cases = [
+        (&b"bad"[..], ImageError::Invalid),
+        (
+            &include_bytes!("../../../tests/images/blue.png")[..62],
+            ImageError::Invalid,
+        ),
+        (
+            &include_bytes!("../../../tests/images/orange.jpg")[..240],
+            ImageError::Invalid,
+        ),
+        (&huge, ImageError::TooLarge),
+    ];
+    for (i, (bytes, error)) in cases.into_iter().enumerate() {
+        let name = path.join(i.to_string());
+        std::fs::write(&name, bytes).unwrap();
+        ui.tree_mut()
+            .set(id, Property::Image, Image::file(name))
+            .unwrap();
+        finish(&app, &mut ui);
+        assert_eq!(
+            ui.tree().image_status(id),
+            Ok(ImageStatus::Failed(error)),
+            "file {i}"
+        );
+    }
+    assert_eq!(ui.counters().frames, 1);
+    assert_eq!(app.image_stats().decoded, 0);
+    ui.tree_mut()
+        .set(id, Property::Image, Image::file(file("blue.png")))
+        .unwrap();
+    finish(&app, &mut ui);
+    assert_eq!(ui.tree().image_status(id), Ok(ImageStatus::Ready));
+    std::fs::remove_dir_all(path).unwrap();
+}

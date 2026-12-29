@@ -35,12 +35,12 @@ pub use command::{BoxShape, ClipShape, Command, PixelRect, ShadowShape, Shape, T
 pub use dispatch::{Answer, Call};
 pub use focus::FocusRing;
 pub use fonts::{FontError, Fonts};
-pub use image::{Fit, Image, ImageError, ImageLoad, ImageStatus, Pixels, Raster, Source};
+pub use image::{Fit, Image, ImageError, ImageKey, ImageLoad, ImageStatus, Pixels, Raster, Source};
 pub use input::{
     Bounds, Button, Cursor, Event, Input, Key, KeyCode, KeyPress, Modifiers, Pointer, Reply,
     Scroll, Shortcut, States,
 };
-pub use pixels::{MAX_PIXELS, Margin, Viewport, ViewportError};
+pub use pixels::{MAX_PIXELS, Margin, Samples, Viewport, ViewportError, jpeg_extent};
 pub use property::Property;
 pub use state::{Derived, Runtime, Signal};
 pub use style::{Align, BoxStyle, Color, Direction, Insets, Justify, Length, MAX_LENGTH, Shadow};
