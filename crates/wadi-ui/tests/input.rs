@@ -11,11 +11,12 @@ mod styles;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use wadi_ui::{
-    App, BoxStyle, Button, Color, Cursor, Direction, ElementId, Event, Headless, Input, Key,
-    KeyCode, Length, Look, Modifiers, Property, Reply, Scroll, Shadow, Shortcut, States, TextStyle,
-    Viewport,
+    App, BoxStyle, Button, Color, Cursor, Curve, Direction, ElementId, Event, Headless, Input, Key,
+    KeyCode, Length, Look, Modifiers, Motion, Property, Reply, Scroll, Shadow, Shortcut, States,
+    TextStyle, Viewport,
 };
 
 const RED: Color = Color::rgb(214, 74, 58);
@@ -690,6 +691,36 @@ fn a_direction_does_not_matter_for_finding_children() {
         );
         assert_eq!(ui.tree().focused(), Some(label));
     }
+}
+
+#[test]
+fn the_knob_of_a_switch_glides_to_its_other_side() {
+    let app = App::without_system_fonts();
+    let is_on = app.signal(true);
+    let mut ui = Headless::new(&app, Viewport::new(100, 40, 1.0).unwrap());
+    let tree = ui.tree_mut();
+    let motion = Motion::over(Duration::from_millis(100), Curve::Linear);
+    let look = Look {
+        motion,
+        ..Look::default()
+    };
+    let switch = look.switch(tree, tree.root(), "Sound", &is_on).unwrap();
+    let knob = ui.tree().children(switch).unwrap()[0];
+    ui.draw().unwrap();
+    // It does not move when it appears.
+    assert_eq!((ui.bounds(knob).unwrap().x, ui.next_frame()), (19.0, None));
+    is_on.set(false);
+    ui.draw().unwrap();
+    let layouts = ui.counters().layouts;
+    let mut places = Vec::new();
+    while ui.next_frame().is_some() {
+        ui.advance(Duration::from_millis(25));
+        ui.draw().unwrap();
+        places.push(ui.bounds(knob).unwrap().x);
+    }
+    assert_eq!(places, [15.0, 11.0, 7.0, 3.0]);
+    assert_eq!(ui.counters().layouts, layouts);
+    assert_eq!(ui.picture().pixel(30, 20), Some([176, 178, 184, 255]));
 }
 
 #[test]

@@ -5,10 +5,12 @@
 
 use std::cell::Cell;
 use std::ops::RangeInclusive;
+use std::time::Duration;
 
 use wadi_ui_core::{
     Align, BoxStyle, Button, Color, Cursor, Direction, ElementId, Event, Insets, Justify, KeyCode,
-    Length, Modifiers, Property, Reply, Role, Shadow, Signal, States, TextStyle, Tree, TreeError,
+    Length, Modifiers, Motion, Property, Reply, Role, Shadow, Signal, States, TextStyle, Tree,
+    TreeError,
 };
 
 /// The diameter of the round part of a slider.
@@ -49,6 +51,8 @@ pub struct Look {
     /// The label of a button. Menus and tooltips use it too, but with a normal weight. The
     /// colour is one of those above.
     pub text: TextStyle,
+    /// How a switch gets to its other side.
+    pub motion: Motion,
 }
 
 impl Default for Look {
@@ -72,6 +76,7 @@ impl Default for Look {
                 max_lines: Some(1),
                 ..TextStyle::default()
             },
+            motion: Motion::spring(Duration::from_millis(250), 0.0),
         }
     }
 }
@@ -141,7 +146,10 @@ impl Look {
             })?;
             let side = |is_on: &bool| if *is_on { Justify::End } else { Justify::Start };
             tree.bind(switch, Property::Justify, value.map(side))?;
-            tree.add(switch, round(16.0, self.on_accent))?;
+            let knob = tree.add(switch, round(16.0, self.on_accent))?;
+            // After the first values, so that it does not move when it appears.
+            tree.animate_place(knob, self.motion)?;
+            tree.animate(switch, Property::Background, self.motion)?;
             let value = value.clone();
             tree.on_click(switch, move || value.update(|is_on| *is_on = !*is_on))
         })
