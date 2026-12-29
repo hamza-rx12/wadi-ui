@@ -14,9 +14,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use wadi_ui::{
-    App, BoxStyle, Button, Color, Cursor, Curve, Direction, ElementId, Event, Headless, Input, Key,
-    KeyCode, Length, Look, Modifiers, Motion, Property, Reply, Scroll, Shadow, Shortcut, States,
-    TextStyle, TreeError, Viewport,
+    App, BoxStyle, Button, Color, Cursor, Curve, Derived, Direction, ElementId, Event, Headless,
+    Input, Key, KeyCode, Length, Look, Modifiers, Motion, Property, Reply, Scroll, Shadow,
+    Shortcut, States, TextStyle, Tree, TreeError, Viewport,
 };
 
 const RED: Color = Color::rgb(214, 74, 58);
@@ -884,6 +884,55 @@ fn a_scrollbar_can_be_dragged() {
     ui.input(Input::ButtonUp(PRIMARY));
     ui.draw().unwrap();
     assert_eq!(place(&ui), (0.0, 40.0, 0.0));
+    // It follows the content again.
+    ui.input(Input::Scroll(Scroll {
+        y: 200.0,
+        ..Scroll::default()
+    }));
+    ui.input(to(20.0, 20.0));
+    ui.input(Input::Scroll(Scroll {
+        y: 200.0,
+        ..Scroll::default()
+    }));
+    ui.draw().unwrap();
+    let (y, _, content) = place(&ui);
+    assert!(y > 0.0 && content <= -200.0, "{y} {content}");
+}
+
+#[test]
+fn the_thumb_stays_with_the_pointer_while_a_list_looks_for_the_place() {
+    let (_, mut ui) = window(1.0);
+    let tree = ui.tree_mut();
+    let root = tree.root();
+    let style = BoxStyle {
+        grow: 1.0,
+        ..BoxStyle::default()
+    };
+    let list = tree.add(root, style).unwrap();
+    let items: std::rc::Rc<[usize]> = (0..60_000).collect();
+    let row = |tree: &mut Tree, row, number: &Derived<usize>| {
+        // An estimate from the rows of one part is wrong in the next one.
+        let high = [2.0, 500.0, 30.0][number.get() / 5000 % 3];
+        tree.set(row, Property::Height, Length::Px(high))
+    };
+    tree.bind_long_list(list, move || items.clone(), |number| *number, row)
+        .unwrap();
+    let bar = Look::default().scrollbar(tree, root, list).unwrap();
+    ui.draw().unwrap();
+    let thumb = ui.tree().children(bar).unwrap()[0];
+    let bounds = ui.bounds(thumb).unwrap();
+    let x = f64::from(bounds.x) + 3.0;
+    ui.input(to(x, f64::from(bounds.height) / 2.0));
+    ui.input(Input::ButtonDown(PRIMARY));
+    for step in 0..40 {
+        let y = 20.0 + f64::from(step * 13 % 40) * 4.0;
+        ui.input(to(x, y));
+        // Only one picture, although the list can need more to get there.
+        ui.draw().unwrap();
+        let bounds = ui.bounds(thumb).unwrap();
+        let middle = f64::from(bounds.y + bounds.height / 2.0);
+        assert!((middle - y).abs() <= 1.0, "{middle}, not {y}");
+    }
 }
 
 #[test]

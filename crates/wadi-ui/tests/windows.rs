@@ -24,7 +24,9 @@ use wayland_protocols::xdg::shell::client::{
     xdg_wm_base::{self, XdgWmBase},
 };
 
-use compositor::{ACTIVATED, Capability, Compositor, EVERYTHING, FULLSCREEN, Offer, Shape, keymap};
+use compositor::{
+    ACTIVATED, AxisSource, Capability, Compositor, EVERYTHING, FULLSCREEN, Offer, Shape, keymap,
+};
 use session::{Session, options};
 use wadi_ui::wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wadi_ui::wayland_client::protocol::{wl_registry::WlRegistry, wl_surface::WlSurface};
@@ -1512,6 +1514,21 @@ fn a_list_goes_on_after_the_fingers_and_then_everything_sleeps() {
         Duration::from_millis(16),
     );
     assert_eq!(top(&session), before);
+    // A stick between the keys stops where it is, however fast it was.
+    let stick = AxisSource::Continuous;
+    for time in [9300, 9308, 9316] {
+        session.compositor.desk.slide(stick, time, 20.0);
+    }
+    session.settle();
+    let before = top(&session);
+    session.compositor.desk.stop_sliding(stick, 9320);
+    session.settle();
+    watch(
+        &mut session,
+        Duration::from_millis(100),
+        Duration::from_millis(16),
+    );
+    assert_eq!(top(&session), before);
 }
 
 /// The compositor shows no picture meanwhile, so nothing may need another one.
@@ -1532,5 +1549,12 @@ fn one_picture_is_enough_to_go_to_the_end_of_a_long_list() {
     // In the last row, and not in the line around the list.
     let last = (90 * 150 + 75) * 4;
     assert_eq!(sheet.screen[last..last + 4], [45, 98, 196, 255]);
-    assert!(after.frames - before.frames <= 2, "{before:?} {after:?}");
+    assert_eq!(after.frames - before.frames, 1, "{before:?} {after:?}");
+    // Somewhere in the middle takes more rounds, and also only one picture.
+    window.tree(|tree| {
+        let list = tree.children(tree.root()).unwrap()[0];
+        tree.scroll_to(list, 0.37).unwrap();
+    });
+    session.settle();
+    assert_eq!(window.counters().frames - after.frames, 1);
 }

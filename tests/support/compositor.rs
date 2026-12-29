@@ -44,6 +44,7 @@ use wayland_protocols::xdg::xdg_output::zv1::server::{
     zxdg_output_v1::{self, ZxdgOutputV1},
 };
 use wayland_server::backend::GlobalId;
+pub use wayland_server::protocol::wl_pointer::AxisSource;
 pub use wayland_server::protocol::wl_seat::Capability;
 use wayland_server::protocol::{
     wl_buffer::{self, WlBuffer},
@@ -51,7 +52,7 @@ use wayland_server::protocol::{
     wl_compositor::{self, WlCompositor},
     wl_keyboard::{self, KeyState, KeymapFormat, WlKeyboard},
     wl_output::{self, Mode, Subpixel, Transform, WlOutput},
-    wl_pointer::{self, Axis, AxisSource, ButtonState, WlPointer},
+    wl_pointer::{self, Axis, ButtonState, WlPointer},
     wl_region::{self, WlRegion},
     wl_seat::{self, WlSeat},
     wl_shm::{self, WlShm},
@@ -529,14 +530,23 @@ impl Desk {
 
     /// Fingers move on a touchpad, at a time in milliseconds.
     pub fn swipe(&self, time: u32, by: f64) {
-        self.pointer().axis_source(AxisSource::Finger);
+        self.slide(AxisSource::Finger, time, by);
+    }
+
+    /// The same for other devices without steps.
+    pub fn slide(&self, source: AxisSource, time: u32, by: f64) {
+        self.pointer().axis_source(source);
         self.pointer().axis(time, Axis::VerticalScroll, by);
         self.pointer().frame();
     }
 
     /// The fingers leave the touchpad.
     pub fn lift(&self, time: u32) {
-        self.pointer().axis_source(AxisSource::Finger);
+        self.stop_sliding(AxisSource::Finger, time);
+    }
+
+    pub fn stop_sliding(&self, source: AxisSource, time: u32) {
+        self.pointer().axis_source(source);
         self.pointer().axis_stop(time, Axis::VerticalScroll);
         self.pointer().frame();
     }

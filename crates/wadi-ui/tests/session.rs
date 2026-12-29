@@ -12,10 +12,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use wadi_ui::{
-    Align, App, BoxStyle, Color, Curve, Direction, ElementId, Event, Headless, Input, Insets,
-    Justify, KeyCode, Length, Look, Menu, Modifiers, Motion, Offset, PopupOptions, Property, Reply,
-    Shadow, Shortcut, Side, Signal, TextStyle, Tree, Viewport, WaylandError, Window, WindowError,
-    WindowOptions,
+    Align, App, BoxStyle, Color, Curve, Derived, Direction, ElementId, Event, Headless, Input,
+    Insets, Justify, KeyCode, Length, Look, Menu, Modifiers, Motion, Offset, PopupOptions,
+    Property, Reply, Scroll, Shadow, Shortcut, Side, Signal, TextStyle, Tree, Viewport,
+    WaylandError, Window, WindowError, WindowOptions,
 };
 
 /// The compositor under test can show its screen in a window of another one. This one then has the
@@ -319,6 +319,94 @@ fn use_controls(app: &App, layouts: u32, open: impl Fn(&dyn Fn(&mut Tree)) -> Wi
     drop(devices);
     work(app, Duration::from_millis(100));
     assert_eq!(held(app, 700), 0);
+    window.close();
+}
+
+/// A list with many rows that fills its window.
+fn long_list(tree: &mut Tree) -> ElementId {
+    let style = BoxStyle {
+        grow: 1.0,
+        ..BoxStyle::default()
+    };
+    let list = tree.add(tree.root(), style).unwrap();
+    let numbers: Rc<[u32]> = (0..100_000).collect();
+    let row = |tree: &mut Tree, row, number: &Derived<u32>| {
+        let number = number.get();
+        let light = 255 - (number % 5) as u8 * 20;
+        let style = BoxStyle {
+            padding: Insets::all(6.0),
+            background: Color::rgb(light, 240, 220),
+            ..BoxStyle::default()
+        };
+        tree.set_style(row, style)?;
+        tree.add_label(row, &format!("Row {number}"), TextStyle::default())
+            .map(drop)
+    };
+    tree.bind_long_list(list, move || Rc::clone(&numbers), |number| *number, row)
+        .unwrap();
+    list
+}
+
+/// Scrolls with a virtual wheel and touchpad.
+fn scroll_a_list(app: &App, open: impl Fn(&dyn Fn(&mut Tree)) -> Window) {
+    let list = Cell::new(None);
+    let window = open(&|tree| list.set(Some(long_list(tree))));
+    // The same list without a screen, which gets the same input.
+    let mut ui = Headless::new(app, window.viewport());
+    long_list(ui.tree_mut());
+    let mut place = None;
+    until(app, "the list on the screen", || {
+        ui.set_viewport(window.viewport());
+        ui.draw().unwrap();
+        place = Screen::new().find(&ui);
+        place.is_some()
+    });
+    let (left, top) = place.unwrap();
+    let mut devices = Devices::new();
+    devices.send(&format!("move {} {} 1280 720", left + 40, top + 40));
+    ui.input(Input::PointerMove { x: 40.0, y: 40.0 });
+    devices.send("wheel 3");
+    ui.input(Input::Scroll(Scroll {
+        steps_y: 3.0,
+        ..Scroll::default()
+    }));
+    ui.draw().unwrap();
+    ui.advance(Duration::from_secs(1));
+    ui.draw().unwrap();
+    until(app, "the wheel in a list", || {
+        Screen::new().find(&ui).is_some()
+    });
+
+    let list = list.get().unwrap();
+    let place = window.tree(|tree| tree.scrolled(list)).unwrap();
+    let start = place.get().position;
+    // Fingers that rest before they are lifted.
+    devices.send("swipe 40");
+    work(app, Duration::from_millis(200));
+    let after = place.get().position;
+    assert!(after > start);
+    devices.send("fingers 0");
+    work(app, Duration::from_millis(200));
+    assert_eq!(place.get().position, after);
+    // Fingers that are lifted while they move.
+    for _ in 0..6 {
+        devices.send("swipe 20");
+        work(app, Duration::from_millis(8));
+    }
+    let lifted = place.get().position;
+    devices.send("fingers 20");
+    let second = Duration::from_secs(1);
+    let far = lifted + 3.0 * (after - start);
+    until(app, "the list goes on", || place.get().position > far);
+    let mut last = 0.0;
+    until(app, "the list stops", || {
+        work(app, second / 5);
+        std::mem::replace(&mut last, place.get().position) == last
+    });
+    let (wakeups, counters) = (app.wakeups(), window.counters());
+    app.turn(Some(second)).unwrap();
+    assert_eq!(app.wakeups(), wakeups + 1);
+    assert_eq!(window.counters(), counters);
     window.close();
 }
 
@@ -928,6 +1016,8 @@ fn windows_on_a_real_compositor() {
     // Inside of another compositor, the keyboard has only one layout.
     let layouts = if has_monitors { 2 } else { 1 };
     use_controls(&app, layouts, |build| show("controls", build));
+    println!("a list with 100,000 rows");
+    scroll_a_list(&app, |build| show("list", build));
 
     println!("popups");
     let blank = |title: &str| show(title, &|_| {});
