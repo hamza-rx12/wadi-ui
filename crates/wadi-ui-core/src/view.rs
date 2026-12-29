@@ -13,7 +13,10 @@ use crate::layout;
 use crate::pixels::{self, ChildSpans, MAX_PIXELS, Margin, Span, Viewport};
 use crate::state::Runtime;
 use crate::tree::{Element, Tree};
-use crate::{Color, Shadow};
+use crate::{Color, Image, ImageLoad, ImageStatus, Shadow};
+
+type Waiting = std::sync::Weak<std::sync::OnceLock<Result<crate::Raster, crate::ImageError>>>;
+type Load<'a> = dyn FnMut(&Image, (u32, u32)) -> ImageLoad + 'a;
 
 /// How long [`View::show_changes`] colours an area, and with what.
 const FLASH: (Duration, Color) = (Duration::from_millis(300), Color::rgba(255, 0, 160, 70));
@@ -90,6 +93,8 @@ pub struct View {
     commands: Vec<Command>,
     /// The commands of the last frame, and its size. The memory is used in turns.
     last_commands: Vec<Command>,
+    images: Vec<ElementId>,
+    waiting: Vec<Waiting>,
     last_size: Option<(u32, u32)>,
     changed: Areas,
     show_changes: bool,
@@ -112,6 +117,8 @@ impl View {
             commands: Vec::new(),
             last_commands: Vec::new(),
             last_size: None,
+            images: Vec::new(),
+            waiting: Vec::new(),
             changed: Areas::new(),
             show_changes: false,
             flashes: Vec::new(),
@@ -137,6 +144,10 @@ impl View {
         let mut new = Tree::new(&self.tree.bindings.runtime);
         new.bindings.runs = self.tree.bindings.runs;
         self.dispatch = Dispatch::default();
+        self.commands.clear();
+        self.last_size = None;
+        self.images.clear();
+        self.waiting.clear();
         std::mem::replace(&mut self.tree, new)
     }
 
@@ -246,6 +257,18 @@ impl View {
     ///
     /// `now` is the time since any fixed moment. The view never reads a clock itself.
     pub fn frame(&mut self, now: Duration, fonts: &mut Fonts) -> Option<Frame<'_>> {
+        self.frame_with_images(now, fonts, |_, _| ImageLoad::default())
+    }
+
+    /// Like [frame](Self::frame), asking the backend for each visible picture
+    /// at its final physical size. A load that completes after collection will
+    /// be noticed on the next call, even when the tree has not changed.
+    pub fn frame_with_images(
+        &mut self,
+        now: Duration,
+        fonts: &mut Fonts,
+        mut load: impl FnMut(&Image, (u32, u32)) -> ImageLoad,
+    ) -> Option<Frame<'_>> {
         self.tree.update();
         self.lay_out(fonts);
         let picture = self.viewport.with(self.margin).unwrap_or(self.viewport);
@@ -257,8 +280,13 @@ impl View {
             let is_flash = |command: &Command| command.element == ElementId::NONE;
             self.commands.retain(|command| !is_flash(command));
         }
-        if std::mem::take(&mut self.tree.changed) {
-            self.collect(size);
+        if std::mem::take(&mut self.tree.changed)
+            || self
+                .waiting
+                .iter()
+                .any(|w| w.upgrade().is_some_and(|l| l.get().is_some()))
+        {
+            self.collect(size, &mut load);
         }
         if self.show_changes || !self.flashes.is_empty() {
             self.flash(now, PixelRect::sized(size.0, size.1));
@@ -280,7 +308,19 @@ impl View {
     }
 
     /// Makes the commands, and finds out where they differ from the last ones.
-    fn collect(&mut self, size: (u32, u32)) {
+    fn collect(&mut self, size: (u32, u32), load: &mut Load<'_>) {
+        self.waiting.clear();
+        for id in self.images.drain(..) {
+            if let Some(picture) = self
+                .tree
+                .elements
+                .get_mut(id)
+                .and_then(Element::picture_mut)
+            {
+                picture.status = ImageStatus::Hidden;
+                picture.load = None;
+            }
+        }
         std::mem::swap(&mut self.commands, &mut self.last_commands);
         self.commands.clear();
         if self.last_size != Some(size) {
@@ -291,6 +331,9 @@ impl View {
         let root = self.tree.root();
         let ring = self.tree.ringed().zip(self.tree.focus_ring);
         let mut collector = Collector {
+            load,
+            images: &mut self.images,
+            waiting: &mut self.waiting,
             elements: &mut self.tree.elements,
             scale: self.viewport.scale(),
             ring,
@@ -308,6 +351,7 @@ impl View {
         let picture = PixelRect::sized(size.0, size.1);
         collector.visit(root, x, y, picture);
         collector.changes.skip_to(self.last_commands.len());
+        self.last_commands.clear();
     }
 }
 
@@ -341,7 +385,16 @@ impl View {
     }
 }
 
+impl Element {
+    fn picture_mut(&mut self) -> Option<&mut crate::image::Picture> {
+        self.extras.as_mut()?.picture.as_deref_mut()
+    }
+}
+
 struct Collector<'a> {
+    load: &'a mut Load<'a>,
+    images: &'a mut Vec<ElementId>,
+    waiting: &'a mut Vec<Waiting>,
     elements: &'a mut Arena<Element>,
     scale: f64,
     /// The element that the keyboard is used on.
@@ -382,7 +435,10 @@ impl Changes<'_> {
 
     /// Finds an equal command among the old ones of an element, which began around `hint`.
     fn keep(&mut self, new: &Command, hint: usize) -> Option<&Command> {
-        let is_group = matches!(new.shape, Shape::Fade(_) | Shape::Clip(_));
+        let is_group = matches!(
+            new.shape,
+            Shape::Fade(_) | Shape::Clip(_) | Shape::Outline(..)
+        );
         let is_same = |at: &usize| {
             let old = &self.last[*at];
             // What is inside of a group is compared on its own.
@@ -443,7 +499,13 @@ impl Collector<'_> {
         let (inner_x, inner_y) = (x.inside(border), y.inside(border));
         let mut visible = visible;
         let mut clip = None;
-        if style.clip {
+        let extras = self.elements.at(id.index()).extras.as_deref();
+        let is_image = extras.is_some_and(|e| e.picture.is_some());
+        let mut outline = None;
+        if style.clip || is_image {
+            if let Some(corners) = extras.and_then(|e| e.outline.clone()) {
+                outline = Some(self.start(id, hint, Shape::Outline(shape.rect, corners)));
+            }
             let shape = ClipShape {
                 rect: PixelRect::between(inner_x, inner_y),
                 radius: (radius - border as f32).max(0.0),
@@ -457,6 +519,9 @@ impl Collector<'_> {
         }
         if let Some(clip) = clip {
             self.end(id, clip, Shape::ClipEnd, content);
+        }
+        if let Some(outline) = outline {
+            self.end(id, outline, Shape::ClipEnd, content);
         }
         covered = covered.union(content);
         if let Some(fade) = fade {
@@ -513,6 +578,32 @@ impl Collector<'_> {
             };
             let bounds = text.bounds().intersect(visible);
             covered = self.push(id, hint, Shape::Text(text), bounds);
+        }
+        if let Some(picture) = self.elements.at_mut(id.index()).picture_mut() {
+            let rect = PixelRect::between(inner_x, inner_y);
+            let size = (
+                (rect.right - rect.left) as u32,
+                (rect.bottom - rect.top) as u32,
+            );
+            let load = (self.load)(&picture.image, size);
+            let raster = match load.get() {
+                Some(Ok(data)) => {
+                    picture.status = ImageStatus::Ready;
+                    Some(data.clone())
+                }
+                Some(Err(error)) => {
+                    picture.status = ImageStatus::Failed(*error);
+                    None
+                }
+                None => {
+                    self.waiting.push(Arc::downgrade(&load));
+                    picture.status = ImageStatus::Loading;
+                    None
+                }
+            };
+            self.images.push(id);
+            picture.load = Some(load);
+            covered = self.push(id, hint, Shape::Image { rect, raster }, visible);
         }
         let mut children = ChildSpans::new((x, y), (inner_x, inner_y));
         let mut ring = None;

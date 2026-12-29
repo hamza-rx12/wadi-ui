@@ -268,3 +268,10 @@ These decide pass or fail in the tests.
 | A list of 4 notes: one new, one removed, one new text, two moved | 3 | not tested | not tested |
 
 `vello_cpu` allocates 4 times for each frame, with 100 boxes as well as with 2000.
+
+## Images and icons
+
+A picture arriving in a 10 by 10 box at scale 1.5 changes one frame and adds no layout.
+The same picture again adds neither. With images and polygon clips in the random partial
+drawing test, 3000 seeds of 150 changes and 600,000 individual areas gave the same bytes as
+complete drawings, including transparent windows and changes of buffer.

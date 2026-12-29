@@ -33,7 +33,8 @@ fn visit(
     let is_inside = outline.is_none_or(|corners| is_between(corners, rect, point));
     let border = pixels::border(style.border, scale);
     let inner = (x.inside(border), y.inside(border));
-    let is_visible = !style.clip || {
+    let is_image = tree.extras(id).is_some_and(|e| e.picture.is_some());
+    let is_visible = !(style.clip || is_image) || {
         let radius = (radius - border as f32).max(0.0);
         is_inside && pixels::contains(PixelRect::between(inner.0, inner.1), radius, point)
     };

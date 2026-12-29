@@ -16,11 +16,11 @@ use std::sync::Arc;
 use damage::Font;
 use glifo::FontEmbolden;
 use vello_cpu::color::{AlphaColor, Srgb};
-use vello_cpu::kurbo::{BezPath, Diagonal2, Rect, RoundedRect, Shape as _, Vec2};
-use vello_cpu::peniko::{Blob, Fill, FontData};
+use vello_cpu::kurbo::{Affine, BezPath, Diagonal2, Rect, RoundedRect, Shape as _, Vec2};
+use vello_cpu::peniko::{Blob, Fill, FontData, ImageQuality, ImageSampler};
 use vello_cpu::{
-    Glyph, HintCacheConfig, PixmapMut, RasterizerSettings, RenderContext, RenderSettings,
-    ResetOptions, Resources, TargetInit,
+    Glyph, HintCacheConfig, Image, ImageSource, Pixmap, PixmapMut, RasterizerSettings,
+    RenderContext, RenderSettings, ResetOptions, Resources, TargetInit,
 };
 use wadi_ui_core::{
     Areas, BoxShape, ClipShape, Color, Command, Frame, GlyphRun, MAX_PIXELS, PixelRect,
@@ -109,6 +109,31 @@ impl fmt::Display for PaintError {
 }
 
 impl std::error::Error for PaintError {}
+
+/// Keeps a target-sized picture in the native format of the painter.
+/// Takes rows of premultiplied RGBA, with no padding.
+pub fn raster(
+    (width, height): (u32, u32),
+    bytes: Vec<u8>,
+) -> Result<wadi_ui_core::Raster, wadi_ui_core::ImageError> {
+    if !(1..=MAX_PIXELS).contains(&width)
+        || !(1..=MAX_PIXELS).contains(&height)
+        || bytes.len() != width as usize * height as usize * 4
+        || !bytes.capacity().is_multiple_of(4)
+    {
+        return Err(wadi_ui_core::ImageError::Invalid);
+    }
+    let metadata = vello_cpu::PixelMetadata {
+        alpha_type: vello_cpu::peniko::ImageAlphaType::AlphaPremultiplied,
+        may_have_transparency: true,
+    };
+    Ok(wadi_ui_core::Raster::new(Pixmap::from_parts(
+        bytes,
+        width as u16,
+        height as u16,
+        metadata,
+    )))
+}
 
 /// Draws frames on the CPU, on the calling thread.
 ///
@@ -216,6 +241,18 @@ impl Painter {
                 self.painted_pixels += area.pixels();
             }
         }
+        // Encoded paints would otherwise keep evicted pictures alive until another frame.
+        if frame.commands.iter().any(|c| {
+            matches!(
+                c.shape,
+                Shape::Image {
+                    raster: Some(_),
+                    ..
+                }
+            )
+        }) {
+            self.context.reset();
+        }
         self.limit_glyphs();
         Ok(())
     }
@@ -246,6 +283,7 @@ impl Painter {
         // panics when a round clip and something in it go on behind the right side, unless there
         // is another clip around them.
         let goes_on = |command: &Command| match &command.shape {
+            Shape::Outline(area, _) => area.right >= scene.right,
             Shape::Clip(clip) => clip.radius > 0.0 && clip.rect.right >= scene.right,
             _ => false,
         };
@@ -315,6 +353,43 @@ impl Painter {
 
     fn draw(&mut self, command: &Command) {
         match &command.shape {
+            Shape::Image { rect: area, raster } => {
+                let area = rect(*area);
+                if let Some(pixmap) = raster.as_ref().and_then(|r| r.pixels::<Pixmap>()) {
+                    self.context
+                        .set_paint_transform(Affine::translate((area.x0, area.y0)));
+                    self.context.set_paint(Image {
+                        image: ImageSource::Pixmap(pixmap),
+                        sampler: ImageSampler {
+                            quality: ImageQuality::Low,
+                            ..Default::default()
+                        },
+                    });
+                    self.context.fill_rect(&area);
+                    self.context.reset_paint_transform();
+                } else {
+                    self.fill(area, 0.0, Color::rgba(128, 128, 128, 48));
+                }
+            }
+            Shape::Outline(area, corners) => {
+                let area = rect(*area);
+                self.path.truncate(0);
+                for (index, &(x, y)) in corners.iter().enumerate() {
+                    let p = (
+                        area.x0 + area.width() * f64::from(x),
+                        area.y0 + area.height() * f64::from(y),
+                    );
+                    if index == 0 {
+                        self.path.move_to(p)
+                    } else {
+                        self.path.line_to(p)
+                    }
+                }
+                self.path.close_path();
+                self.context.set_fill_rule(Fill::EvenOdd);
+                self.context.push_clip_path(&self.path);
+                self.context.set_fill_rule(Fill::NonZero);
+            }
             Shape::Shadow(shape) => self.draw_shadow(shape, command.bounds),
             Shape::Box(shape) => self.draw_box(shape),
             Shape::Text(shape) => self.draw_text(shape, command.bounds),

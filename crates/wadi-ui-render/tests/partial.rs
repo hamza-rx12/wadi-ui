@@ -12,6 +12,7 @@ mod random;
 mod styles;
 
 use std::time::Duration;
+use wadi_ui_core::{Image, ImageLoad};
 
 use random::Random;
 use styles::{random_style, random_text};
@@ -24,6 +25,19 @@ use wadi_ui_render::{Painter, PixelOrder};
 
 const SCALES: [f64; 3] = [1.0, 1.25, 1.6];
 const STEPS: usize = 150;
+
+fn pictures() -> impl FnMut(&Image, (u32, u32)) -> ImageLoad {
+    let mut cache = std::collections::HashMap::new();
+    move |_, size| {
+        let load = cache.entry(size).or_insert_with(ImageLoad::default);
+        load.get_or_init(|| {
+            let count = size.0 as usize * size.1 as usize;
+            let bytes = (0..count).flat_map(|at| [70, at as u8, 150, 255]).collect();
+            wadi_ui_render::raster(size, bytes)
+        });
+        load.clone()
+    }
+}
 
 fn test_fonts() -> Fonts {
     let mut fonts = Fonts::without_system();
@@ -100,6 +114,7 @@ fn compare(seed: u64, scale: f64, buffers: usize, is_opaque: bool, order: PixelO
     let (mut painter, mut reference) = (Painter::new(), Painter::new());
     let (mut kept, mut full) = (Vec::<Buffer>::new(), Vec::new());
     let (mut frames, mut size) = (0, (0, 0));
+    let mut load = pictures();
     let mut rings = 0;
     for step in 0..STEPS {
         for _ in 0..random.pick(&[1, 1, 1, 4]) {
@@ -137,7 +152,7 @@ fn compare(seed: u64, scale: f64, buffers: usize, is_opaque: bool, order: PixelO
             _ => {}
         }
         let now = Duration::from_millis(100 * step as u64);
-        let Some(frame) = view.frame(now, &mut fonts) else {
+        let Some(frame) = view.frame_with_images(now, &mut fonts, &mut load) else {
             continue;
         };
         frames += 1;
@@ -191,7 +206,7 @@ fn any_area_can_be_drawn_alone() {
         for _ in 0..80 {
             change(view.tree_mut(), &mut alive, &mut random);
         }
-        let Some(frame) = view.frame(Duration::ZERO, &mut fonts) else {
+        let Some(frame) = view.frame_with_images(Duration::ZERO, &mut fonts, pictures()) else {
             return;
         };
         let (width, height) = (frame.width as usize, frame.height as usize);
@@ -366,6 +381,16 @@ fn change(tree: &mut Tree, alive: &mut Vec<ElementId>, random: &mut Random) {
             let result = if random.below(2) == 0 {
                 let (text, style) = random_text(random);
                 tree.add_label(element, text, style)
+            } else if random.below(3) == 0 {
+                let image = Image::rgba(1, 1, vec![255; 4]).unwrap();
+                let added = tree.add_image(element, image, random_style(random));
+                if let Ok(id) = added
+                    && random.below(2) == 0
+                {
+                    tree.set_outline(id, &[(0.15, 0.0), (1.0, 0.0), (0.85, 1.0), (0.0, 1.0)])
+                        .unwrap();
+                }
+                added
             } else {
                 tree.add(element, random_style(random))
             };
@@ -407,4 +432,62 @@ fn change(tree: &mut Tree, alive: &mut Vec<ElementId>, random: &mut Random) {
         }
     }
     assert!(alive.len() < MAX_DEPTH, "no element can be too deep");
+}
+
+#[test]
+fn a_picture_arrives_once_inside_its_outline_without_layout() {
+    use wadi_ui_core::{ImageStatus, Length, Property};
+    let mut view = View::new(Viewport::new(20, 20, 1.5).unwrap(), &Runtime::new());
+    let tree = view.tree_mut();
+    let image = Image::rgba(1, 1, vec![160, 0, 0, 128]).unwrap();
+    let id = tree
+        .add_image(
+            tree.root(),
+            image.clone(),
+            BoxStyle {
+                width: Length::Px(10.0),
+                height: Length::Px(10.0),
+                radius: 3.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    tree.set_outline(id, &[(0., 0.), (1., 0.), (0., 1.)])
+        .unwrap();
+    let load = ImageLoad::default();
+    let request = |_: &Image, size| {
+        assert_eq!(size, (15, 15));
+        load.clone()
+    };
+    let mut fonts = Fonts::without_system();
+    let mut pixels = vec![0; 30 * 30 * 4];
+    let mut painter = Painter::new();
+    let mut draw = |view: &mut View| {
+        let frame = view.frame_with_images(Duration::ZERO, &mut fonts, request)?;
+        painter
+            .paint(&frame, frame.changed, PixelOrder::Rgba, &mut pixels)
+            .unwrap();
+        Some(pixels.as_chunks::<4>().0.to_vec())
+    };
+    let first = draw(&mut view).unwrap();
+    assert!(first[5 * 30 + 5][3] > 0);
+    assert_eq!(view.tree().image_status(id), Ok(ImageStatus::Loading));
+    assert!(draw(&mut view).is_none());
+    load.set(wadi_ui_render::raster(
+        (15, 15),
+        [80, 0, 0, 128].repeat(225),
+    ))
+    .unwrap();
+    let after = draw(&mut view).unwrap();
+    assert_eq!(after[5 * 30 + 5], [80, 0, 0, 128]);
+    assert_eq!(
+        [after[0], after[10 * 30 + 10], after[18 * 30 + 2]],
+        [[0; 4]; 3]
+    );
+    assert_eq!(view.tree().image_status(id), Ok(ImageStatus::Ready));
+    view.tree_mut().set(id, Property::Image, image).unwrap();
+    assert!(draw(&mut view).is_none());
+    view.tree_mut().set_outline(id, &[]).unwrap();
+    assert_eq!(draw(&mut view).unwrap()[10 * 30 + 10], [80, 0, 0, 128]);
+    assert_eq!(view.counters().layouts, 1);
 }

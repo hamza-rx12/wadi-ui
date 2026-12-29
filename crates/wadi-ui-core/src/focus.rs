@@ -181,8 +181,22 @@ impl Tree {
         element: ElementId,
         corners: &[(f32, f32)],
     ) -> Result<(), TreeError> {
+        if corners.len() > 4096
+            || corners
+                .iter()
+                .any(|&(x, y)| !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y))
+        {
+            return Err(TreeError::InvalidStyle {
+                property: "outline",
+            });
+        }
         let outline = (!corners.is_empty()).then(|| corners.into());
+        if self.extras(element).and_then(|e| e.outline.as_ref()) == outline.as_ref() {
+            self.element(element)?;
+            return Ok(());
+        }
         self.extras_mut(element)?.outline = outline;
+        self.changed = true;
         self.has_moved = true;
         Ok(())
     }

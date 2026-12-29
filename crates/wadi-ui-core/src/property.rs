@@ -37,7 +37,7 @@ enum Field<T> {
     Box(fn(&mut BoxStyle) -> &mut T),
     Text(fn(&mut TextStyle) -> &mut T),
     Content(fn(&T) -> &str),
-    Input(fn(&mut Tree, ElementId, T) -> Result<(), TreeError>),
+    Set(fn(&mut Tree, ElementId, T) -> Result<(), TreeError>),
 }
 
 /// Makes a [`Property`] of every line, and a comparison of every group. A field that is in a
@@ -121,7 +121,17 @@ impl Property<bool> {
     pub const Disabled: Self = Self(&Definition {
         name: "Disabled",
         affects: Affects::Input,
-        field: Field::Input(Tree::set_disabled),
+        field: Field::Set(Tree::set_disabled),
+    });
+}
+
+#[allow(non_upper_case_globals)]
+impl Property<crate::Image> {
+    /// The picture, including how it fits the box.
+    pub const Image: Self = Self(&Definition {
+        name: "Image",
+        affects: Affects::Paint,
+        field: Field::Set(Tree::set_image),
     });
 }
 
@@ -165,7 +175,7 @@ impl Tree {
                 self.set_text_style(element, style)
             }
             Field::Content(text) => self.set_text(element, text(&value)),
-            Field::Input(set) => set(self, element, value),
+            Field::Set(set) => set(self, element, value),
         }
     }
 }

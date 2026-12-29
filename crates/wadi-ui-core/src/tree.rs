@@ -40,6 +40,8 @@ pub enum TreeError {
     InsideLabel,
     /// The element holds no text. Only [`Tree::add_label`] makes one that does.
     NotALabel,
+    /// The element holds no image.
+    NotAnImage,
     /// More than [`MAX_DEPTH`] elements would be inside of each other.
     TooDeep,
     /// The place is after the end of the children.
@@ -69,6 +71,7 @@ impl fmt::Display for TreeError {
             Self::Root => write!(f, "the root cannot be moved or removed"),
             Self::InsideItself => write!(f, "an element cannot move into itself"),
             Self::InsideLabel => write!(f, "a label cannot hold other elements"),
+            Self::NotAnImage => write!(f, "the element is not an image"),
             Self::NotALabel => write!(f, "the element is not a label"),
             Self::TooDeep => write!(f, "more than {MAX_DEPTH} elements inside of each other"),
             Self::NoSuchPlace { index, len } => {
@@ -93,6 +96,8 @@ pub enum Role {
     Generic,
     /// Text to read.
     Label,
+    /// A picture or icon.
+    Image,
     /// Elements that belong together.
     Group,
     /// Something to press.
@@ -135,12 +140,12 @@ pub(crate) struct Element {
     pub(crate) cache: taffy::Cache,
     /// The place of its first command in the last picture. Only a hint, see `Changes`.
     pub(crate) drawn: u32,
-    role: Role,
+    pub(crate) role: Role,
     pub(crate) focusable: bool,
     pub(crate) disabled: bool,
     pub(crate) cursor: Option<Cursor>,
     /// Most elements have none, so it takes 8 bytes there.
-    extras: Option<Box<Extras>>,
+    pub(crate) extras: Option<Box<Extras>>,
 }
 
 #[derive(Debug, Default)]
@@ -150,7 +155,8 @@ pub(crate) struct Extras {
     pub(crate) handlers: Vec<Handler>,
     pub(crate) states: Option<Derived<States>>,
     /// The corners of its shape, if that is not the box.
-    pub(crate) outline: Option<Box<[(f32, f32)]>>,
+    pub(crate) outline: Option<Arc<[(f32, f32)]>>,
+    pub(crate) picture: Option<Box<crate::image::Picture>>,
 }
 
 impl Element {

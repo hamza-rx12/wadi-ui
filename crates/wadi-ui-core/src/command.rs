@@ -146,6 +146,15 @@ pub enum Shape {
     Shadow(ShadowShape),
     /// Draws a box with a background and a border.
     Box(BoxShape),
+    /// A picture at its final size, or a placeholder.
+    Image {
+        /// The inside of the border.
+        rect: PixelRect,
+        /// The pixels, if available.
+        raster: Option<crate::Raster>,
+    },
+    /// Intersects the clip with a polygon in fractions of the box.
+    Outline(PixelRect, Arc<[(f32, f32)]>),
     /// Draws a text.
     Text(TextShape),
     /// What follows until [`Shape::FadeEnd`] is drawn as one picture, with this opacity between

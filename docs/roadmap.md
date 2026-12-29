@@ -12,8 +12,9 @@ kept outside of this repository.
 | U05 | A real window, and the extension point for panels | Done |
 | U06 | Pointer, keyboard and focus | Done |
 | U07 | Popups, menus, tooltips and monitors | Done |
+| U08 | Images and icons | In progress |
 
-U08 to U15 follow: images, animation, lists, text fields, the GPU, desktop
+U09 to U15 follow: animation, lists, text fields, the GPU, desktop
 windows, accessibility and the first release.
 
 ## What works now
@@ -339,6 +340,13 @@ for the answer. Until the next frame, the pointer and the menus below still coun
 
 **The shadow is in the margin of the picture.** A window with a shadow is larger for the painter, and the
 compositor is told where it really ends. Sizes, positions and the pointer count from there.
+
+## Decisions in U08
+
+**A picture takes the size of its box.** The core asks for the exact number of physical pixels
+inside the border. Loading cannot move another element. It compares the identity of immutable
+pixels, so even a large image costs one comparison. The painter reads its native storage directly.
+A round corner and a polygon from `set_outline` clip the same area for painting and the pointer.
 
 ## Dependencies
 

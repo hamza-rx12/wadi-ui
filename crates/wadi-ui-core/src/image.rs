@@ -1,0 +1,236 @@
+//! An image has the size of its box. Loading one can never move another element.
+
+use std::any::Any;
+use std::fmt;
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+
+use crate::{BoxStyle, ElementId, Property, Role, Tree, TreeError};
+
+/// What to do when a picture and its box have different proportions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Fit {
+    /// Show the whole picture, centred.
+    #[default]
+    Contain,
+    /// Fill the box and cut off what reaches outside, equally on both sides.
+    Cover,
+}
+
+/// A picture to load. Clones share their pixels. A file is identified by its path.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Image {
+    /// How the picture fills its box.
+    pub fit: Fit,
+    source: Source,
+}
+
+/// Where a backend gets a picture.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Source {
+    /// A PNG or JPEG file.
+    File(Arc<PathBuf>),
+    /// Unmultiplied RGBA.
+    Pixels(Pixels),
+}
+
+/// Pixels supplied by an application. Identity avoids comparing megabytes on the UI thread.
+#[derive(Clone)]
+pub struct Pixels {
+    size: (u32, u32),
+    bytes: Arc<Vec<u8>>,
+}
+
+impl Pixels {
+    /// Width and height.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+    /// Rows of red, green, blue and alpha, from the top.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
+impl fmt::Debug for Pixels {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pixels")
+            .field("size", &self.size)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PartialEq for Pixels {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.bytes, &other.bytes)
+    }
+}
+impl Eq for Pixels {}
+impl Hash for Pixels {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        Arc::as_ptr(&self.bytes).hash(state);
+    }
+}
+
+impl Image {
+    /// A PNG or JPEG. No file is opened until the image is visible.
+    pub fn file(path: impl Into<PathBuf>) -> Self {
+        Self {
+            source: Source::File(Arc::new(path.into())),
+            fit: Fit::Contain,
+        }
+    }
+
+    /// Rows of red, green, blue and alpha from the top, with no padding. Alpha is
+    /// not multiplied in. The application owns the source through this handle.
+    pub fn rgba(width: u32, height: u32, bytes: Vec<u8>) -> Result<Self, ImageError> {
+        let count = u64::from(width) * u64::from(height);
+        if count == 0 || count.checked_mul(4) != Some(bytes.len() as u64) {
+            return Err(ImageError::Invalid);
+        }
+        let pixels = Pixels {
+            size: (width, height),
+            bytes: Arc::new(bytes),
+        };
+        Ok(Self {
+            source: Source::Pixels(pixels),
+            fit: Fit::Contain,
+        })
+    }
+
+    /// The source for a backend to read.
+    pub fn source(&self) -> &Source {
+        &self.source
+    }
+
+    /// Centres the picture and crops it to fill the box.
+    pub fn cover(mut self) -> Self {
+        self.fit = Fit::Cover;
+        self
+    }
+}
+
+/// State of the image at the last draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageStatus {
+    /// No pixels needed.
+    Hidden,
+    /// The placeholder is shown.
+    Loading,
+    /// The image is shown.
+    Ready,
+    /// The placeholder remains.
+    Failed(ImageError),
+}
+
+/// Why a picture could not be shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ImageError {
+    /// Invalid, incomplete or unsupported data.
+    Invalid,
+    /// Could not read the file.
+    Read,
+    /// The file or the requested size exceeds a safety limit.
+    TooLarge,
+    /// No room under the application's image limit.
+    NoRoom,
+    /// Loading took too long.
+    Timeout,
+    /// Could not start the worker.
+    Worker,
+}
+
+impl fmt::Display for ImageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Invalid => "invalid or unsupported picture",
+            Self::Read => "cannot read picture",
+            Self::TooLarge => "picture too large",
+            Self::NoRoom => "image cache full",
+            Self::Timeout => "picture took too long to load",
+            Self::Worker => "cannot start image worker",
+        })
+    }
+}
+impl std::error::Error for ImageError {}
+
+/// An immutable picture in the painter's native storage. The core only compares identity.
+#[derive(Clone, Debug)]
+pub struct Raster(Arc<dyn Any + Send + Sync>);
+
+impl Raster {
+    /// Shares one allocation between commands, views and the cache.
+    pub fn new<T: Any + Send + Sync>(pixels: T) -> Self {
+        Self(Arc::new(pixels))
+    }
+
+    /// Returns the pixels if this painter understands their format.
+    pub fn pixels<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        self.0.clone().downcast().ok()
+    }
+}
+
+impl PartialEq for Raster {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Shared by all the elements waiting for one picture at one size.
+pub type ImageLoad = Arc<OnceLock<Result<Raster, ImageError>>>;
+
+#[derive(Debug)]
+pub(crate) struct Picture {
+    pub(crate) image: Image,
+    pub(crate) load: Option<ImageLoad>,
+    pub(crate) status: ImageStatus,
+}
+
+impl Tree {
+    /// Adds a picture. Give its box a size, just as for an empty box. The picture
+    /// stays inside its border, round corners and [outline](Self::set_outline).
+    pub fn add_image(
+        &mut self,
+        parent: ElementId,
+        image: Image,
+        style: BoxStyle,
+    ) -> Result<ElementId, TreeError> {
+        let id = self.add(parent, style)?;
+        self.element_mut(id)?.role = Role::Image;
+        self.extras_mut(id)?.picture = Some(Box::new(Picture {
+            image,
+            load: None,
+            status: ImageStatus::Hidden,
+        }));
+        Ok(id)
+    }
+
+    /// Whether the picture requested at the last draw has loaded. An invisible
+    /// picture needs no pixels. A failure leaves the placeholder visible.
+    pub fn image_status(&self, id: ElementId) -> Result<ImageStatus, TreeError> {
+        self.element(id)?;
+        let picture = self
+            .extras(id)
+            .and_then(|e| e.picture.as_ref())
+            .ok_or(TreeError::NotAnImage)?;
+        Ok(picture.status)
+    }
+
+    pub(crate) fn set_image(&mut self, id: ElementId, image: Image) -> Result<(), TreeError> {
+        self.element(id)?;
+        let picture = self
+            .extras_mut(id)?
+            .picture
+            .as_mut()
+            .ok_or(TreeError::NotAnImage)?;
+        if picture.image != image {
+            picture.image = image;
+            picture.load = None;
+            picture.status = ImageStatus::Hidden;
+            self.mark(id, Property::Image.definition().affects);
+        }
+        Ok(())
+    }
+}

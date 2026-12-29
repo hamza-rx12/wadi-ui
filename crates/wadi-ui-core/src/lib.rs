@@ -15,6 +15,7 @@ mod dispatch;
 mod focus;
 mod fonts;
 mod hit;
+mod image;
 mod ink;
 mod input;
 mod layout;
@@ -34,6 +35,7 @@ pub use command::{BoxShape, ClipShape, Command, PixelRect, ShadowShape, Shape, T
 pub use dispatch::{Answer, Call};
 pub use focus::FocusRing;
 pub use fonts::{FontError, Fonts};
+pub use image::{Fit, Image, ImageError, ImageLoad, ImageStatus, Pixels, Raster, Source};
 pub use input::{
     Bounds, Button, Cursor, Event, Input, Key, KeyCode, KeyPress, Modifiers, Pointer, Reply,
     Scroll, Shortcut, States,
