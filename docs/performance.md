@@ -406,3 +406,62 @@ Measured in turns with U08 on the same day, medians of 3 rounds:
   more properties, and its command has room for a transform.
 - 37 faults were put into the motion code on purpose. The tests noticed 30, and with better tests all of
   them.
+
+## Scrolling
+
+`taskset -c 0 cargo bench --bench scroll`: the processor time for each frame of a list that fills
+900x600 at scale 1.6, so 1440x960 pixels, with a label in each row and a second one in every
+seventh. The processor ran at 4.1 GHz this time and not at 2, so these times are about half of those
+above. At 60 Hz there are 16.7 ms for each frame.
+
+| 100,000 rows, for each frame | Median | 99 % are below | Of that without the painter |
+| --- | --- | --- | --- |
+| 4 pixels further | 0.91 ms | 0.97 ms | 0.01 ms |
+| 20 pixels further | 0.92 ms | 0.99 ms | 0.04 ms |
+| 100 pixels further | 1.04 ms | 1.15 ms | 0.09 ms |
+| A page further, all rows are new | 1.27 ms | 1.40 ms | 0.37 ms |
+| Anywhere, as with a scrollbar | 1.47 ms | 1.66 ms | 0.50 ms |
+| A filter that takes away or brings back every second row | 2.04 ms | 2.10 ms | 1.06 ms |
+
+- Opening the list takes 1.9 ms with 100,000 rows and 2.6 with 100. The second one runs first and
+  finds the letters. Both have 54 elements.
+- Almost all of it is painting. To move the old pixels and draw only the new strip takes 0.11 ms for
+  4 pixels and 0.32 for 100, but gives other pixels. See the [roadmap](roadmap.md#decisions-in-u10).
+
+The example `list` in a hidden session of Sway, 2880x1800 at scale 1.6:
+
+| | At rest, 8 s | 80 events of a touchpad per second, 6 s | 11 s after the last event, 3 s |
+| --- | --- | --- | --- |
+| Processor time | 0 ms | 1040 ms, 17 % of one core | 0 ms |
+| Wakeups | 0 | 173 per second | 0 |
+| PSS | 10.1 MiB | 10.7 MiB | 10.7 MiB |
+
+Power of the whole processor with its graphics, from the sensor of the graphics driver, mean of 4
+turns of 4 s each:
+
+| | |
+| --- | --- |
+| The list at rest | 3.17 W |
+| The same events beside the list, so that nothing scrolls | 3.20 W |
+| The list scrolls | 3.27 W |
+
+- Between the turns of one kind the values differ by at most 0.04 W. The compositor and Python,
+  which makes the events, are part of it. The screen is not.
+- Scrolling 3000 rows to the end and back twice leaves less than 4 KiB more memory. A test decides
+  this.
+
+Measured in turns with U09, medians of 3 rounds, and of 4 for the memory:
+
+| | U09 | U10 |
+| --- | --- | --- |
+| One text among 100 elements, all steps | 35.7 us | 36.6 us |
+| One colour among 100 elements, all steps | 22.0 us | 22.3 us |
+| Paint everything, 1440x900 with 100 elements | 1.18 ms | 1.19 ms |
+| Memory for each binding | 251 bytes | 259 bytes |
+| The stripped notes example | 6.50 MiB | 6.59 MiB |
+| PSS of its window | 12.04 MiB | 12.19 MiB |
+| Private memory of it | 9.50 MiB | 9.65 MiB |
+
+- The window of the notes example is above the limit of 12 MiB, and U10 adds 0.15 MiB to that. Up to
+  1.9 MiB of it are pages of font files, as in U09.
+- Everything costs 1 to 4 % more, because each element is asked whether it scrolls.

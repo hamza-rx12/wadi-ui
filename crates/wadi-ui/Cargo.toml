@@ -43,5 +43,9 @@ harness = false
 name = "motion"
 harness = false
 
+[[bench]]
+name = "scroll"
+harness = false
+
 [lints]
 workspace = true
