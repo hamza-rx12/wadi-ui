@@ -806,6 +806,39 @@ fn whoever_sees_the_start_sees_it_at_every_scale() {
 }
 
 #[test]
+fn a_row_scrolls_too() {
+    let mut stage = Stage::new(200, 200, 1.0);
+    let root = stage.view.tree().root();
+    let tree = stage.tree();
+    let style = BoxStyle {
+        grow: 1.0,
+        ..BoxStyle::default()
+    };
+    let area = tree.add(root, style).unwrap();
+    tree.set_scrollable(area, true).unwrap();
+    let column = BoxStyle {
+        direction: Direction::Column,
+        ..BoxStyle::default()
+    };
+    let column = tree.add(area, column).unwrap();
+    let text = "What is too wide for the area goes on in the next line.";
+    let label = tree.add_label(column, text, TextStyle::default()).unwrap();
+    let part = BoxStyle {
+        height: Length::Px(100.0),
+        ..BoxStyle::default()
+    };
+    let last = (0..7).map(|_| tree.add(column, part).unwrap()).last();
+    stage.draw();
+    let bounds = stage.view.bounds(label).unwrap();
+    assert!(bounds.width <= 200.0 && bounds.height > 30.0, "{bounds:?}");
+    stage.input(Input::PointerMove { x: 9.0, y: 9.0 });
+    stage.wheel(1000.0);
+    stage.rest();
+    assert_eq!(stage.top(last.unwrap()), 100.0);
+    assert_eq!(stage.top(label), 200.0 - 700.0 - bounds.height);
+}
+
+#[test]
 fn scrolling_ends_at_the_same_place_at_every_rate() {
     let run = |steps: &[u64], start: &dyn Fn(&mut Stage)| {
         let mut stage = Stage::new(200, 200, 1.6);

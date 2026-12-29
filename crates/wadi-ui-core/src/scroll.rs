@@ -353,7 +353,7 @@ impl Element {
 /// ```
 impl Tree {
     /// Lets people scroll up and down in an element whose content is higher. Its children keep the
-    /// height that they would like to have, and what does not fit is cut off.
+    /// height that they would like to have, and what does not fit is cut off. A long list always scrolls.
     ///
     /// Wheels and touchpads scroll the innermost element under the pointer that still can. The arrow
     /// keys, Page Up, Page Down, Home and End do the same for what has the focus. When the focus moves

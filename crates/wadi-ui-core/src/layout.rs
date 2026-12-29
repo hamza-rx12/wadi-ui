@@ -224,6 +224,7 @@ impl Pass<'_> {
             style: &element.style,
             scale: self.scale,
             clips: element.clips(),
+            scrolls: element.scroller().is_some(),
             keeps_size: false,
         }
     }
@@ -249,6 +250,7 @@ impl Pass<'_> {
             style,
             scale,
             clips,
+            scrolls: false,
             keeps_size: false,
         };
         compute_leaf_layout(
@@ -434,9 +436,11 @@ impl LayoutFlexboxContainer for Pass<'_> {
     fn get_flexbox_child_style(&self, id: NodeId) -> LayoutStyle<'_> {
         let parent = self.elements.at(id.into()).parent;
         let parent = parent.and_then(|parent| self.elements.get(parent));
-        let scrolls = parent.is_some_and(|parent| parent.scroller().is_some());
+        let scrolls = |parent: &Element| {
+            parent.scroller().is_some() && parent.style.direction == Direction::Column
+        };
         LayoutStyle {
-            keeps_size: scrolls,
+            keeps_size: parent.is_some_and(scrolls),
             ..self.style(id)
         }
     }
@@ -462,6 +466,8 @@ struct LayoutStyle<'a> {
     scale: f64,
     /// Whether it can be smaller than its content.
     clips: bool,
+    /// Whether its children can be higher than it is.
+    scrolls: bool,
     /// Whether it does not give way when there is no room, because it can scroll there.
     keeps_size: bool,
 }
@@ -540,6 +546,10 @@ impl FlexboxContainerStyle for LayoutStyle<'_> {
 
     fn align_items(&self) -> AlignItems {
         match self.style.align {
+            // Not higher and not lower than they are, as in a column.
+            Align::Stretch if self.scrolls && self.style.direction == Direction::Row => {
+                AlignItems::START
+            }
             Align::Stretch => AlignItems::STRETCH,
             Align::Start => AlignItems::START,
             Align::Center => AlignItems::CENTER,
