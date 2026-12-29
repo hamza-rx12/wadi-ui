@@ -667,3 +667,49 @@ fn menu_icons_and_submenu_arrows_follow_the_text_without_another_decode() {
     desk.point_at_entry(menu, PASTE);
     assert_eq!(desk.session.app.image_stats(), before);
 }
+
+/// A menu for a screen that has room for a few of its entries.
+#[test]
+fn a_menu_that_is_too_high_scrolls() {
+    let mut desk = Desk::new();
+    desk.session.app.reduce_motion(true);
+    let entries = (0..60).map(|number| (number, Rc::clone(&desk.chosen)));
+    let menu = entries.fold(Menu::new(), |menu, (number, chosen)| {
+        let name = if number == 59 { "last" } else { "other" };
+        menu.item(&format!("Number {number}"), pick(&chosen, name))
+    });
+    let options = PopupOptions::beside(desk.button);
+    let look = Look::default();
+    look.open_menu(&desk.window, options, menu).unwrap();
+    desk.session.settle();
+    let menu = desk.open()[0];
+    let [_, _, _, height] = desk.session.compositor.desk.surfaces[menu]
+        .geometry
+        .unwrap();
+    assert!(height < 1200, "it is {height} high");
+    // The first one is at the top, and the last one at the bottom.
+    let last = height as usize - 4 - (PASTE - COPY);
+    for (key, place) in [(DOWN, COPY), (END, last), (DOWN, COPY), (UP, last)] {
+        desk.press(key);
+        assert_eq!(desk.highlighted(menu), Some(place), "{key}");
+    }
+    // Another entry comes to the pointer, but the pointer was not used.
+    desk.press(HOME);
+    desk.point_at_entry(menu, PASTE);
+    assert_eq!(desk.highlighted(menu), Some(PASTE));
+    for (key, place) in [(END, last), (HOME, COPY), (UP, last)] {
+        desk.press(key);
+        assert_eq!(desk.highlighted(menu), Some(place), "{key}");
+    }
+    // Fingers do use it. Two entries and a half further up, another one is there.
+    desk.session.compositor.desk.swipe(10, -70.0);
+    desk.session.settle();
+    let place = desk.highlighted(menu).unwrap();
+    assert!(
+        (PASTE - 14..=PASTE + 14).contains(&place),
+        "it starts at {place}"
+    );
+    desk.press(END);
+    desk.press(ENTER);
+    assert_eq!(desk.chosen(), ["last"]);
+}

@@ -51,7 +51,7 @@ use wayland_server::protocol::{
     wl_compositor::{self, WlCompositor},
     wl_keyboard::{self, KeyState, KeymapFormat, WlKeyboard},
     wl_output::{self, Mode, Subpixel, Transform, WlOutput},
-    wl_pointer::{self, ButtonState, WlPointer},
+    wl_pointer::{self, Axis, AxisSource, ButtonState, WlPointer},
     wl_region::{self, WlRegion},
     wl_seat::{self, WlSeat},
     wl_shm::{self, WlShm},
@@ -524,6 +524,20 @@ impl Desk {
 
     pub fn move_to(&self, x: f64, y: f64) {
         self.pointer().motion(0, x, y);
+        self.pointer().frame();
+    }
+
+    /// Fingers move on a touchpad, at a time in milliseconds.
+    pub fn swipe(&self, time: u32, by: f64) {
+        self.pointer().axis_source(AxisSource::Finger);
+        self.pointer().axis(time, Axis::VerticalScroll, by);
+        self.pointer().frame();
+    }
+
+    /// The fingers leave the touchpad.
+    pub fn lift(&self, time: u32) {
+        self.pointer().axis_source(AxisSource::Finger);
+        self.pointer().axis_stop(time, Axis::VerticalScroll);
         self.pointer().frame();
     }
 

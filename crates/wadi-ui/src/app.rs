@@ -398,6 +398,6 @@ impl App {
     }
 }
 
-/// So often a frame starts again because something else is under the pointer. A button that jumps
-/// away from the pointer would never settle.
-pub(crate) const MAX_ROUNDS: usize = 3;
+/// So often a frame starts again because something else is under the pointer, or because a long list
+/// needs other rows. A button that jumps away from the pointer would never settle.
+pub(crate) const MAX_ROUNDS: usize = 8;

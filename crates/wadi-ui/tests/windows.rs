@@ -30,8 +30,8 @@ use wadi_ui::wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wadi_ui::wayland_client::protocol::{wl_registry::WlRegistry, wl_surface::WlSurface};
 use wadi_ui::wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wadi_ui::{
-    App, BoxStyle, Color, Cursor, Curve, Direction, Event, Headless, Insets, Justify, Length,
-    Modifiers, Motion, Offset, PopupOptions, Property, Reply, RoleEvent, Shortcut, Signal,
+    App, BoxStyle, Color, Cursor, Curve, Derived, Direction, Event, Headless, Insets, Justify,
+    Length, Modifiers, Motion, Offset, PopupOptions, Property, Reply, RoleEvent, Shortcut, Signal,
     SurfaceRole, TextStyle, Tree, Viewport, WaylandError, Window, WindowError, WindowOptions,
     XdgPopup,
 };
@@ -1435,4 +1435,102 @@ fn motion_can_be_turned_off_for_the_whole_application() {
     session.settle();
     assert_eq!(window.counters().frames, frames + 1);
     assert_eq!(left_of_card(&session), Some(100));
+}
+
+/// Rows of 20 pixels, one of them orange for every 1000.
+fn long_list(session: &mut Session) -> Window {
+    let window = session.open(&options(150, 100));
+    window.tree(|tree| {
+        let style = BoxStyle {
+            grow: 1.0,
+            ..BoxStyle::default()
+        };
+        let list = tree.add(tree.root(), style).unwrap();
+        let items = || (0..100_000).collect::<Vec<usize>>();
+        let row = |tree: &mut Tree, row, number: &Derived<usize>| {
+            let (color, grey) = (ORANGE, (number.get() % 200) as u8);
+            let is_orange = number.get() % 1000 == 999;
+            let color = if is_orange {
+                color
+            } else {
+                Color::rgb(grey, 0, 0)
+            };
+            tree.set(row, Property::Background, color)?;
+            tree.set(row, Property::Height, Length::Px(20.0))
+        };
+        tree.bind_long_list(list, items, |number| *number, row)
+            .unwrap();
+        tree.choose_with_keys(
+            list,
+            items,
+            |number| *number,
+            &session.app.signal(None::<usize>),
+        )
+        .unwrap();
+    });
+    session.settle();
+    window
+}
+
+#[test]
+fn a_list_goes_on_after_the_fingers_and_then_everything_sleeps() {
+    let mut session = Session::new(EVERYTHING);
+    let window = long_list(&mut session);
+    session.compositor.desk.point_at(0, 50.0, 50.0);
+    let top = |session: &Session| session.compositor.desk.surfaces[0].screen[2];
+    for (time, by) in [(100, 10.0), (108, 10.0), (116, 10.0)] {
+        session.compositor.desk.swipe(time, by);
+        session.settle();
+    }
+    // 30 pixels are one row and a half.
+    assert_eq!(top(&session), 1);
+    let before = window.counters();
+    session.compositor.desk.lift(120);
+    watch(
+        &mut session,
+        Duration::from_millis(2600),
+        Duration::from_millis(16),
+    );
+    // 1250 pixels in a second, for about a third of one: 406 more, so 436 of them.
+    assert_eq!(top(&session), 21);
+    assert!(window.counters().frames - before.frames > 10);
+    session.settle();
+    let (wakeups, requests) = (session.app.wakeups(), session.compositor.desk.requests);
+    session.app.turn(Some(Duration::from_millis(100))).unwrap();
+    assert_eq!(session.app.wakeups(), wakeups + 1);
+    assert_eq!(session.compositor.desk.requests, requests);
+    // Fingers that rested before they left do not push it.
+    session.compositor.desk.swipe(9000, 10.0);
+    session.compositor.desk.swipe(9008, 10.0);
+    session.settle();
+    let before = top(&session);
+    session.compositor.desk.lift(9200);
+    session.settle();
+    watch(
+        &mut session,
+        Duration::from_millis(100),
+        Duration::from_millis(16),
+    );
+    assert_eq!(top(&session), before);
+}
+
+/// The compositor shows no picture meanwhile, so nothing may need another one.
+#[test]
+fn one_picture_is_enough_to_go_to_the_end_of_a_long_list() {
+    let mut session = Session::new(EVERYTHING);
+    let window = long_list(&mut session);
+    session.compositor.desk.type_into(0, &[]);
+    session.settle();
+    let before = window.counters();
+    session.compositor.desk.key(keymap::TAB, true);
+    session.compositor.desk.key(keymap::TAB, false);
+    session.compositor.desk.key(keymap::END, true);
+    session.compositor.desk.key(keymap::END, false);
+    session.settle();
+    let after = window.counters();
+    let sheet = &session.compositor.desk.surfaces[0];
+    // In the last row, and not in the line around the list.
+    let last = (90 * 150 + 75) * 4;
+    assert_eq!(sheet.screen[last..last + 4], [45, 98, 196, 255]);
+    assert!(after.frames - before.frames <= 2, "{before:?} {after:?}");
 }

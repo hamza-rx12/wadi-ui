@@ -1,4 +1,4 @@
-//! A button, a switch and a slider.
+//! A button, a switch, a slider and a scrollbar.
 //!
 //! They use nothing that an application could not use too, so they are also examples of how to
 //! make others.
@@ -9,12 +9,18 @@ use std::time::Duration;
 
 use wadi_ui_core::{
     Align, BoxStyle, Button, Color, Cursor, Direction, ElementId, Event, Insets, Justify, KeyCode,
-    Length, Modifiers, Motion, Property, Reply, Role, Shadow, Signal, States, TextStyle, Tree,
-    TreeError,
+    Length, Modifiers, Motion, Offset, Property, Reply, Role, Scrolled, Shadow, Signal, States,
+    TextStyle, Tree, TreeError,
 };
 
 /// The diameter of the round part of a slider.
 const KNOB: f32 = 16.0;
+
+/// The width of the thumb of a scrollbar, and its least height, so that somebody can hold it.
+const THUMB: (f32, f32) = (6.0, 24.0);
+
+/// The space beside it. The line around an element with the focus fits into the first one.
+const BESIDE_THUMB: (f32, f32) = (4.0, 2.0);
 
 /// How the ready-made elements look. Everything else follows from these few values.
 ///
@@ -240,6 +246,107 @@ impl Look {
             })
         })
     }
+
+    /// Adds a bar that shows where an element is scrolled to, and that can be dragged. Put it beside
+    /// the element, into the same row. It cannot be seen if there is nothing to scroll.
+    ///
+    /// The element scrolls already, see [`Tree::set_scrollable`] and [`Tree::bind_long_list`]. This
+    /// binds [`Property::ScrollPosition`] of it.
+    pub fn scrollbar(
+        &self,
+        tree: &mut Tree,
+        parent: ElementId,
+        area: ElementId,
+    ) -> Result<ElementId, TreeError> {
+        let place = tree.scrolled(area)?;
+        // Where somebody put the thumb. The number makes the same place something new after each press.
+        let wanted = tree.runtime().signal(None::<(f32, u32)>);
+        let is_held = tree.runtime().signal(false);
+        let bar = BoxStyle {
+            width: Length::Px(BESIDE_THUMB.0 + THUMB.0 + BESIDE_THUMB.1),
+            shrink: 0.0,
+            direction: Direction::Column,
+            padding: Insets {
+                left: BESIDE_THUMB.0,
+                right: BESIDE_THUMB.1,
+                ..Insets::default()
+            },
+            ..BoxStyle::default()
+        };
+        let bar = tree.add(parent, bar)?;
+        let set_up = || {
+            tree.set_role(bar, Role::Scrollbar)?;
+            let position = wanted.map(|wanted| wanted.map(|(position, _)| position));
+            tree.bind(area, Property::ScrollPosition, position)?;
+            let style = BoxStyle {
+                radius: THUMB.0 / 2.0,
+                shrink: 0.0,
+                ..BoxStyle::default()
+            };
+            let knob = tree.add(bar, style)?;
+            tree.bind(
+                knob,
+                Property::Height,
+                place.map(|place| Length::Px(thumb(place))),
+            )?;
+            let opacity = place.map(|place| if place.page < 1.0 { 1.0 } else { 0.0 });
+            tree.bind(knob, Property::Opacity, opacity)?;
+            let (now, held) = (place.clone(), is_held.clone());
+            let there = wanted.clone();
+            tree.bind(knob, Property::Offset, move || {
+                let place = now.get();
+                // A long list finds a place only by whole pixels. The thumb stays under the pointer.
+                let there = there.get().filter(|_| held.get());
+                let position = there.map_or(place.position, |(position, _)| position);
+                Offset {
+                    x: 0.0,
+                    y: position * (place.height - thumb(&place)),
+                }
+            })?;
+            let states = tree.states(bar)?;
+            let (rest, over) = (self.track, self.on_surface);
+            let color = states.map(move |states| react(rest, over, states));
+            tree.bind(knob, Property::Background, color)?;
+            // How far from the top of the thumb somebody holds it.
+            let grip = Cell::new(None);
+            let presses = Cell::new(0_u32);
+            tree.on_event(bar, move |event| {
+                let place = place.get();
+                let (height, room) = (thumb(&place), place.height - thumb(&place));
+                match event {
+                    Event::Press(Button::Primary, _) if place.page >= 1.0 => return Reply::Pass,
+                    Event::Press(Button::Primary, at) => {
+                        let from_top = at.y - place.position * room;
+                        let is_on_thumb = (0.0..=height).contains(&from_top);
+                        grip.set(Some(if is_on_thumb { from_top } else { height / 2.0 }));
+                        presses.set(presses.get().wrapping_add(1));
+                        is_held.set(true);
+                    }
+                    Event::Move(_) if grip.get().is_some() => {}
+                    Event::Release(Button::Primary, _) | Event::Cancel => {
+                        grip.set(None);
+                        is_held.set(false);
+                    }
+                    _ => return Reply::Pass,
+                }
+                if let (Some(grip), Event::Press(_, at) | Event::Move(at)) = (grip.get(), event) {
+                    let position = (at.y - grip) / room.max(1.0);
+                    wanted.set(Some((position.clamp(0.0, 1.0), presses.get())));
+                }
+                Reply::Stop
+            })
+        };
+        if let Err(error) = set_up() {
+            tree.remove(bar)?;
+            return Err(error);
+        }
+        Ok(bar)
+    }
+}
+
+/// How high the thumb of a scrollbar is.
+fn thumb(place: &Scrolled) -> f32 {
+    (place.height * place.page).max(THUMB.1).min(place.height)
 }
 
 /// Adds an element that the pointer and the keyboard can use. If it cannot be finished, nothing

@@ -15,9 +15,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use wadi_ui::{
-    Align, App, BoxStyle, Button, Color, Counters, Curve, Direction, FocusRing, Headless, Input,
-    Insets, Justify, Key, KeyCode, Length, Motion, Offset, Picture, Property, Shadow, TextAlign,
-    TextStyle, Tree, TreeError, Viewport,
+    Align, App, BoxStyle, Button, Color, Counters, Curve, Derived, Direction, FocusRing, Headless,
+    Input, Insets, Justify, Key, KeyCode, Length, Look, Motion, Offset, Picture, Property, Scroll,
+    Shadow, TextAlign, TextStyle, Tree, TreeError, Viewport,
 };
 
 const PAPER: Color = Color::rgb(244, 241, 234);
@@ -751,4 +751,78 @@ fn cards_on_their_way() {
         ui.draw().unwrap();
     }
     assert_matches("motion-1.6", ui.picture());
+}
+
+/// A list somewhere in its middle, with rows of different heights, a chosen one, the line around the
+/// list, and a scrollbar.
+#[test]
+fn a_list_in_its_middle() {
+    let app = app_with_fonts();
+    let mut ui = Headless::new(&app, Viewport::new(220, 170, 1.6).unwrap());
+    let chosen = app.signal(Some(501));
+    let tree = ui.tree_mut();
+    let root = tree.root();
+    let page = BoxStyle {
+        padding: Insets::all(8.0),
+        background: PAPER,
+        ..BoxStyle::default()
+    };
+    tree.set_style(root, page).unwrap();
+    let style = BoxStyle {
+        grow: 1.0,
+        gap: 3.0,
+        border: 1.0,
+        border_color: INK,
+        radius: 8.0,
+        padding: Insets::all(6.0),
+        ..BoxStyle::default()
+    };
+    let list = tree.add(root, style).unwrap();
+    let items = || (0..1000).collect::<Vec<usize>>();
+    let choice = chosen.clone();
+    let row = move |tree: &mut Tree, row, number: &Derived<usize>| {
+        let number = number.get();
+        let high = if number.is_multiple_of(3) { 12.0 } else { 4.0 };
+        let is_chosen = choice.get() == Some(number);
+        let style = BoxStyle {
+            radius: 4.0,
+            background: if is_chosen {
+                YELLOW
+            } else {
+                Color::rgb(255, 255, 255)
+            },
+            padding: Insets::symmetric(6.0, high),
+            ..BoxStyle::default()
+        };
+        tree.set_style(row, style)?;
+        let words = TextStyle {
+            color: INK,
+            size: 12.0,
+            ..TextStyle::default()
+        };
+        tree.add_label(row, &format!("Row {number}"), words)
+            .map(drop)
+    };
+    tree.bind_long_list(list, items, |number| *number, row)
+        .unwrap();
+    tree.choose_with_keys(list, items, |number| *number, &chosen)
+        .unwrap();
+    Look::default().scrollbar(tree, root, list).unwrap();
+    let ring = FocusRing {
+        color: RED,
+        ..FocusRing::default()
+    };
+    tree.set_focus_ring(Some(ring));
+    ui.input(Input::Active(true));
+    let (code, latin) = (KeyCode::Tab, None);
+    ui.input(Input::KeyDown(Key { code, latin }));
+    ui.draw().unwrap();
+    // A place between two rows, so that both ends are cut.
+    ui.input(Input::PointerMove { x: 50.0, y: 50.0 });
+    ui.input(Input::Scroll(Scroll {
+        y: 37.0,
+        ..Scroll::default()
+    }));
+    ui.draw().unwrap();
+    assert_matches("list-1.6", ui.picture());
 }

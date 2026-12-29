@@ -159,6 +159,9 @@ struct Level {
     timer: RefCell<Option<Timer>>,
     /// The menu opened under a pointer that nobody uses. Showing up there is not a movement.
     ignores_pointer: Cell<bool>,
+    /// Whether the pointer was used last, and not the keyboard. Only then an entry that comes to it, or
+    /// goes away from it, means something.
+    is_pointed: Cell<bool>,
 }
 
 fn open(
@@ -183,6 +186,7 @@ fn open(
         submenu: RefCell::default(),
         timer: RefCell::default(),
         ignores_pointer: Cell::new(by_keyboard),
+        is_pointed: Cell::new(false),
     });
     if let Err(error) = popup.tree(|tree| level.build(tree)) {
         popup.close();
@@ -203,11 +207,11 @@ impl Level {
             radius: self.look.radius,
             background: self.look.surface,
             shadow: self.look.shadow,
-            // On a screen that is too small for all entries.
-            clip: true,
             ..BoxStyle::default()
         };
         tree.set_style(root, sheet)?;
+        // On a screen that is too small for all entries.
+        tree.set_scrollable(root, true)?;
         tree.set_role(root, Role::Menu)?;
         let entries = self.menu.entries.iter().enumerate();
         let rows = entries.map(|(at, entry)| self.add(tree, at, entry));
@@ -316,7 +320,8 @@ impl Level {
         tree.on_event(row, move |event| {
             match event {
                 Event::Move(_) => level.point_at(Some(at)),
-                Event::Leave => level.point_at(None),
+                Event::Enter if level.is_pointed.get() => level.point_at(Some(at)),
+                Event::Leave if level.is_pointed.get() => level.point_at(None),
                 Event::Click => level.choose(at, false),
                 _ => {}
             }
@@ -333,6 +338,10 @@ impl Level {
                 if let Some((parent, at)) = self.parent() {
                     parent.point_at(Some(at));
                 }
+                Reply::Pass
+            }
+            Event::Scroll(..) => {
+                self.is_pointed.set(true);
                 Reply::Pass
             }
             Event::KeyDown(press) if press.modifiers == Modifiers::NONE => self.press(press),
@@ -378,7 +387,18 @@ impl Level {
         let mut others = steps.map(|n| (if back { from + count - n } else { from + n }) % count);
         let can_choose = |at: &usize| matches!(entries[*at], Entry::Item(..) | Entry::Submenu(..));
         self.stop_timer();
-        self.highlighted.set(others.find(can_choose));
+        self.is_pointed.set(false);
+        let next = others.find(can_choose);
+        self.highlighted.set(next);
+        let row = self
+            .rows
+            .get()
+            .zip(next)
+            .and_then(|(rows, at)| rows.get(at));
+        if let (Some(row), Some(window)) = (row, self.window.upgrade()) {
+            // It exists as long as the menu does.
+            let _ = window.tree(|tree| tree.scroll_into_view(*row));
+        }
     }
 
     /// The pointer moved over an entry, or left it.
@@ -386,6 +406,7 @@ impl Level {
         if at.is_some() && self.ignores_pointer.take() {
             return;
         }
+        self.is_pointed.set(true);
         let open = self.open_entry();
         // Beside the entries, the one of the submenu that is open stays highlighted.
         let at = at.or(open);

@@ -16,7 +16,7 @@ use std::time::Duration;
 use wadi_ui::{
     App, BoxStyle, Button, Color, Cursor, Curve, Direction, ElementId, Event, Headless, Input, Key,
     KeyCode, Length, Look, Modifiers, Motion, Property, Reply, Scroll, Shadow, Shortcut, States,
-    TextStyle, Viewport,
+    TextStyle, TreeError, Viewport,
 };
 
 const RED: Color = Color::rgb(214, 74, 58);
@@ -816,6 +816,107 @@ fn a_slider_can_be_dragged() {
     assert!((volume.get() - 4.2).abs() < 1e-5);
 }
 
+/// A page that is five times as high as its place, with a scrollbar beside it.
+fn page_with_bar(ui: &mut Headless) -> (ElementId, ElementId, ElementId) {
+    let tree = ui.tree_mut();
+    let root = tree.root();
+    let page = BoxStyle {
+        grow: 1.0,
+        direction: Direction::Column,
+        ..BoxStyle::default()
+    };
+    let page = tree.add(root, page).unwrap();
+    tree.set_scrollable(page, true).unwrap();
+    let content = tree.add(page, px(50.0, 1000.0)).unwrap();
+    let bar = Look::default().scrollbar(tree, root, page).unwrap();
+    (page, content, bar)
+}
+
+#[test]
+fn a_scrollbar_can_be_dragged() {
+    let (_, mut ui) = window(1.0);
+    let (_, content, bar) = page_with_bar(&mut ui);
+    ui.draw().unwrap();
+    let thumb = ui.tree().children(bar).unwrap()[0];
+    let place = |ui: &Headless| {
+        let bounds = ui.bounds(thumb).unwrap();
+        let content = ui.bounds(content).unwrap();
+        (bounds.y, bounds.height, content.y)
+    };
+    let x = f64::from(ui.bounds(thumb).unwrap().x) + 3.0;
+    assert_eq!(place(&ui), (0.0, 40.0, 0.0));
+    // The wheel moves it, and does so over the bar too.
+    ui.input(to(20.0, 20.0));
+    ui.input(Input::Scroll(Scroll {
+        y: 400.0,
+        ..Scroll::default()
+    }));
+    ui.draw().unwrap();
+    assert_eq!(place(&ui), (80.0, 40.0, -400.0));
+    // Whoever holds it does not move it yet.
+    ui.input(to(x, 90.0));
+    ui.input(Input::ButtonDown(PRIMARY));
+    ui.draw().unwrap();
+    assert_eq!(place(&ui), (80.0, 40.0, -400.0));
+    ui.input(to(x + 90.0, 110.0));
+    ui.draw().unwrap();
+    assert_eq!(place(&ui), (100.0, 40.0, -500.0));
+    ui.input(to(x, 1000.0));
+    ui.draw().unwrap();
+    assert_eq!(place(&ui), (160.0, 40.0, -800.0));
+    ui.input(Input::ButtonUp(PRIMARY));
+    ui.input(to(x, 20.0));
+    ui.draw().unwrap();
+    assert_eq!(place(&ui), (160.0, 40.0, -800.0));
+    // Beside the thumb, its middle goes there.
+    ui.input(Input::ButtonDown(PRIMARY));
+    ui.input(Input::ButtonUp(PRIMARY));
+    ui.draw().unwrap();
+    assert_eq!(place(&ui), (0.0, 40.0, 0.0));
+    // The same place again, after somebody scrolled away.
+    ui.input(to(20.0, 20.0));
+    ui.input(Input::Scroll(Scroll {
+        y: 400.0,
+        ..Scroll::default()
+    }));
+    ui.input(to(x, 20.0));
+    ui.input(Input::ButtonDown(PRIMARY));
+    ui.input(Input::ButtonUp(PRIMARY));
+    ui.draw().unwrap();
+    assert_eq!(place(&ui), (0.0, 40.0, 0.0));
+}
+
+#[test]
+fn a_scrollbar_with_nothing_to_do_cannot_be_seen() {
+    let (_, mut ui) = window(1.0);
+    let (page, content, bar) = page_with_bar(&mut ui);
+    let height = Property::Height;
+    ui.tree_mut()
+        .set(content, height, Length::Px(200.0))
+        .unwrap();
+    ui.draw().unwrap();
+    let thumb = ui.tree().children(bar).unwrap()[0];
+    let opacity = |ui: &Headless| ui.tree().style(thumb).unwrap().opacity;
+    assert_eq!(opacity(&ui), 0.0);
+    let bounds = ui.bounds(bar).unwrap();
+    click(&mut ui, f64::from(bounds.x) + 5.0, 150.0);
+    ui.draw().unwrap();
+    assert_eq!(ui.bounds(content).unwrap().y, 0.0);
+    ui.tree_mut()
+        .set(content, height, Length::Px(100_000.0))
+        .unwrap();
+    ui.draw().unwrap();
+    assert_eq!(opacity(&ui), 1.0);
+    assert_eq!(ui.bounds(thumb).unwrap().height, 24.0);
+    // Without something that scrolls, there is none.
+    let tree = ui.tree_mut();
+    let root = tree.root();
+    let count = tree.len();
+    let refused = Look::default().scrollbar(tree, page, root);
+    assert_eq!(refused, Err(TreeError::CannotScroll));
+    assert_eq!(tree.len(), count);
+}
+
 #[test]
 fn a_disabled_button_does_nothing() {
     let (app, mut ui) = window(1.0);
@@ -986,6 +1087,20 @@ fn what_can_be_seen_is_what_the_pointer_finds() {
             ui.tree_mut().on_event(*element, find).unwrap();
         }
         ui.draw().unwrap();
+        if seed % 2 == 0 {
+            for element in &elements {
+                if random.below(3) == 0 {
+                    ui.tree_mut().set_scrollable(*element, true).unwrap();
+                }
+            }
+            ui.draw().unwrap();
+            for element in &elements {
+                // Refused if it does not scroll.
+                let position = random.below(101) as f32 / 100.0;
+                let _ = ui.tree_mut().scroll_to(*element, position);
+            }
+            ui.draw().unwrap();
+        }
         let (width, height) = ui.viewport().physical_size();
         for _ in 0..500 {
             let (x, y) = (random.below(width as usize), random.below(height as usize));
