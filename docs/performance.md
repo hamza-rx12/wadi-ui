@@ -271,33 +271,30 @@ These decide pass or fail in the tests.
 
 ## Images and icons
 
-A picture arriving in a 10 by 10 box at scale 1.5 changes one frame and adds no layout.
-The same picture again adds neither. With images and polygon clips in the random partial
-drawing test, 3000 seeds of 150 changes and 600,000 individual areas gave the same bytes as
-complete drawings, including transparent windows and changes of buffer.
+A picture that arrives costs one frame and no layout. The same picture somewhere else costs neither
+loading nor memory. Of 61 faults that were put into the code on purpose, the tests notice 60. The last
+one only makes the library look at an unchanged outline again.
 
 ### Loading a grid
 
-A release experiment with one 3840 by 2160 JPEG gradient. Decoding to full RGB took 42.0 ms
-and returned 24,883,200 bytes. Asking for 80 by 80 gave the smallest native size, 480 by
-270, in 18.5 ms and 388,800 bytes. The final resize comes afterwards.
+200 different JPEG files of 3840x2160 pixels, shown as 20 by 10 pictures of 64x36 that are all visible,
+while the pointer moves:
 
-The headless grid has 20 columns of 10 pictures each at 64 by 36, kept visible throughout.
-The 200 distinct 4K files took 3.65 s. The application reserved exactly 1,843,200 bytes
-and started and completed 200 decodes. All 221 pointer moves changed the expected pixel
-while loading. Input through drawing took 0.21 ms at the median and 0.39 ms at worst,
-including pictures that arrived meanwhile. One thread remained. No frame or layout followed
-in ten seconds.
+| | |
+| --- | --- |
+| All pictures loaded | 4.2 s, by one thread |
+| Input until the new picture, while loading | 0.17 ms, 0.35 ms at worst |
+| Room for the pictures | 1,843,200 bytes, exactly the limit |
+| Ten seconds after | no thread, no frame, no layout |
 
-| Process, including the grid | PSS | Private | GPU |
-| --- | --- | --- | --- |
-| Before loading | 4688 KiB | 4648 KiB | 0 |
-| Largest sample while loading | 7939 KiB | 7892 KiB | 0 |
-| Ten seconds after | 8080 KiB | 8032 KiB | 0 |
+| Whole process | PSS | Private |
+| --- | --- | --- |
+| Before loading | 4.9 MiB | 4.8 MiB |
+| Largest while loading | 8.1 MiB | 8.1 MiB |
+| Ten seconds after | 8.2 MiB | 8.2 MiB |
 
-Samples are from `smaps_rollup` and `fdinfo` about every 16 ms. They can miss short peaks.
-The cache limit is for the output pixels. The process also holds the window, painter, decoder
-and allocator memory. To repeat with ImageMagick, in a new temporary directory:
+One of these pictures has 33 MB when it is decoded completely. The memory is looked at every 16 ms, so a
+shorter peak can be missed. To repeat it with ImageMagick:
 
 ```sh
 export WADI_UI_PICTURES=$(mktemp -d)
@@ -308,28 +305,38 @@ done
 cargo bench --bench images
 ```
 
-### SVG icons and the notes example
+### Files that are damaged or made to do harm
 
-Each scale gets its own raster. A thin stripe at scale 10 covers exactly the eight columns
-of the vector reference. Two colours and a third tint at the same size use one decode and
-retinting adds no layout. The two arrows of a menu share their pixels too.
+| | Files | Panics | Slowest |
+| --- | --- | --- | --- |
+| Damaged PNG and JPEG | 14.9 million | 0 | 84 ms |
+| Damaged SVG, from real icons | 3 million | 0 | 1.7 s |
 
-Release builds of U07 and U08 on the same machine, at scale 1.6 in the private Sway session
-above with `for_window [app_id=".*"] floating enable, border none` added to keep the notes
-window at 896 by 576. Eight seconds to settle and ten to measure.
+The largest amount of work that an SVG may ask for takes about 3 seconds at 1000x1000 pixels. It
+happens on the thread for pictures.
 
-| Notes | Stripped bytes | PSS | Private | GPU | Threads | Context switches |
-| --- | --- | --- | --- | --- | --- | --- |
-| U07 | 5,429,672 | 11.1 MiB | 9.2 MiB | 0 | 1 | 0 |
-| U08 | 5,833,576 | 11.5 MiB | 9.6 MiB | 0 | 1 | 0 |
+### SVG icons
 
-The icon and image support cost 0.4 MiB of PSS and 404 KB on disk. The window stays
-below 12 MiB. The default tiled session uses nearly the whole output instead and gave
-20.0 MiB even for U07.
+All 16,809 SVG files of the icon themes on this machine, each on one of 12 threads:
 
-With the two release binaries of `taskset -c 0 cargo bench --bench windows` run one after
-the other, changing one label among 100 elements took 69.5 us before and 71.2 us after.
-Of these, commands took 39.2 and 40.7 us. One colour rose from 41.8 to 43.5 us. Painting
-everything took 2.44 and 2.41 ms. The extra checks for images and clips cost time even
-without images. Both label results are below 0.2 ms. A run during compilation gave
-106.8 us for U08 and much more variation in the full drawing.
+| Size | Median | 99 % are below | Slowest |
+| --- | --- | --- | --- |
+| 48x48 | 0.1 ms | 1.4 ms | 24 ms |
+| 1000x1000, every 12th file | 1.6 ms | 47 ms | 0.9 s |
+
+### The notes example
+
+It has icons on a button and in its menus now. In the hidden session from above at scale 1.6, floating at
+896x576. Medians of six runs, each with its own copy of the program:
+
+| Notes | Program | PSS | Private | Written by the program | Context switches |
+| --- | --- | --- | --- | --- | --- |
+| U07 | 5.2 MiB | 9.4 MiB | 7.8 MiB | 3.2 MiB | 0 |
+| U08 | 6.4 MiB | 10.5 MiB | 8.9 MiB | 3.3 MiB | 0 |
+
+- The limit of 12 MiB holds. The 1.1 MiB more are parts of the program file, most of them `resvg`. The
+  system can drop these at any time.
+- One of the six runs of U08 had 12.6 MiB. The 2.2 MiB more were neither written by the program nor part
+  of its file. Probably they are fonts that no other program had open at that moment.
+- One changed label among 74 elements takes 68 us and took 67 before. A changed colour takes 41 and
+  took 39. The limit is 200.
