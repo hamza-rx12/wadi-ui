@@ -368,23 +368,22 @@ impl View {
         self.ask_again(load);
     }
 
-    /// Asks for the pictures that had no room, in their order, until one has none again.
+    /// Asks again for the pictures that had no room.
     fn ask_again(&mut self, load: &mut Load<'_>) {
-        let mut asked = 0;
-        for &(id, size) in &self.refused {
-            let element = self.tree.elements.get_mut(id);
-            if let Some(picture) = element.and_then(Element::picture_mut) {
-                let new = load(&picture.image, size);
-                if let Some(Err(ImageError::NoRoom)) = new.get() {
-                    break;
-                }
-                self.waiting.push(Arc::downgrade(&new));
-                picture.status = ImageStatus::Loading;
-                picture.load = Some(new);
+        let (elements, waiting) = (&mut self.tree.elements, &mut self.waiting);
+        self.refused.retain(|&(id, size)| {
+            let Some(picture) = elements.get_mut(id).and_then(Element::picture_mut) else {
+                return false;
+            };
+            let new = load(&picture.image, size);
+            if let Some(Err(ImageError::NoRoom)) = new.get() {
+                return true;
             }
-            asked += 1;
-        }
-        self.refused.drain(..asked);
+            waiting.push(Arc::downgrade(&new));
+            picture.status = ImageStatus::Loading;
+            picture.load = Some(new);
+            false
+        });
     }
 }
 

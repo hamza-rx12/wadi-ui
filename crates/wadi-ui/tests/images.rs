@@ -2,7 +2,13 @@
 
 #![allow(missing_docs)]
 
+#[path = "../../../tests/support/random.rs"]
+mod random;
+
+use std::collections::HashMap;
 use std::path::PathBuf;
+
+use random::Random;
 use wadi_ui::{
     App, BoxStyle, Color, ElementId, Headless, Image, ImageError, ImageStatus, Length, Property,
     TreeError, Viewport,
@@ -429,4 +435,128 @@ fn a_picture_stays_while_the_one_for_a_new_size_loads() {
     assert_eq!(app.image_stats().bytes, 4 * 14 * 14);
     finish(&app, &mut ui);
     assert_eq!(ui.picture().pixel(7, 7), Some([90, 0, 0, 255]));
+}
+
+/// Every picture is shown if there is room for it, and never one that somebody does not want. Run
+/// more with `WADI_UI_SEEDS=5000 cargo test --release --test images`.
+#[test]
+fn random_pictures_keep_the_limit() {
+    let seeds = std::env::var("WADI_UI_SEEDS").map_or(60, |seeds| seeds.parse().unwrap());
+    let (mut shown, mut refused) = (0, 0);
+    for seed in 0..seeds {
+        let (ready, no_room) = random_pictures(seed);
+        shown += ready;
+        refused += no_room;
+    }
+    assert!(shown > seeds * 20 && refused > seeds, "{shown} {refused}");
+}
+
+/// The elements from the left, each with the number of its image and its side.
+type Pictures = Vec<(ElementId, usize, usize)>;
+
+/// Returns how many pictures were shown and refused, over all steps.
+fn random_pictures(seed: u64) -> (u64, u64) {
+    let mut random = Random(seed);
+    let app = App::without_system_fonts();
+    let images: Vec<_> = (1..=6).map(color).collect();
+    let mut limit = 2000;
+    app.set_image_limit(limit).unwrap();
+    let mut uis: Vec<(Headless, Pictures)> = Vec::new();
+    let (mut shown, mut refused) = (0, 0);
+    for step in 0..40 {
+        let context = format!("seed {seed}, step {step}");
+        match random.below(8) {
+            0 if uis.len() < 3 => {
+                let viewport = Viewport::new(600, 20, 1.0).unwrap();
+                uis.push((Headless::new(&app, viewport), Vec::new()));
+            }
+            1 if uis.len() > 1 => drop(uis.swap_remove(random.below(uis.len()))),
+            2 => {
+                let new = 400 * random.below(12);
+                limit = app.set_image_limit(new).map_or(limit, |()| new);
+            }
+            _ if !uis.is_empty() => {
+                let at = random.below(uis.len());
+                let (ui, all) = &mut uis[at];
+                let (image, side) = (random.below(6), random.pick(&[8, 9, 10, 11]));
+                let place = random.below(all.len() + 1);
+                let tree = ui.tree_mut();
+                if place == all.len() || all.is_empty() {
+                    let root = tree.root();
+                    let style = BoxStyle {
+                        shrink: 0.0,
+                        ..square(side as f32)
+                    };
+                    let id = tree.add_image(root, images[image].clone(), style).unwrap();
+                    let first = random.below(2) == 0;
+                    tree.move_to(id, root, if first { 0 } else { all.len() })
+                        .unwrap();
+                    all.insert(if first { 0 } else { all.len() }, (id, image, side));
+                } else if random.below(3) == 0 {
+                    tree.remove(all.remove(place).0).unwrap();
+                } else if random.below(2) == 0 {
+                    let (id, old, _) = &mut all[place];
+                    tree.set(*id, Property::Image, images[image].clone())
+                        .unwrap();
+                    *old = image;
+                } else {
+                    let (id, _, old) = &mut all[place];
+                    let length = Length::Px(side as f32);
+                    tree.set(*id, Property::Width, length).unwrap();
+                    tree.set(*id, Property::Height, length).unwrap();
+                    *old = side;
+                }
+            }
+            _ => {}
+        }
+        // Sometimes the next change comes while the worker is still busy.
+        if random.below(3) > 0 {
+            for (ui, _) in &mut uis {
+                ui.draw().unwrap();
+            }
+            assert!(app.image_stats().bytes <= limit, "{context}");
+            continue;
+        }
+        // The first ones can hold what the last ones still need.
+        for _ in 0..3 {
+            for (ui, _) in &mut uis {
+                finish(&app, ui);
+            }
+        }
+        let status = |ui: &Headless, id| ui.tree().image_status(id).unwrap();
+        let mut used = HashMap::new();
+        for (ui, all) in &uis {
+            for &(id, image, side) in all {
+                if status(ui, id) == ImageStatus::Ready {
+                    used.insert((image, side), 4 * side * side);
+                }
+            }
+        }
+        let used: usize = used.values().sum();
+        assert!(used <= app.image_stats().bytes, "{context}");
+        assert!(app.image_stats().bytes <= limit, "{context}");
+        for (ui, all) in &uis {
+            let mut left = 0;
+            for &(id, image, side) in all {
+                let middle = ui.picture().pixel((left + side / 2) as u32, 4);
+                left += side;
+                match status(ui, id) {
+                    ImageStatus::Ready => {
+                        assert_eq!(middle, Some([image as u8 + 1, 0, 0, 255]), "{context}");
+                        shown += 1;
+                    }
+                    ImageStatus::Failed(ImageError::NoRoom) => {
+                        assert!(used + 4 * side * side > limit, "{context}: room for {side}");
+                        refused += 1;
+                    }
+                    other => panic!("{context}: {other:?}"),
+                }
+            }
+        }
+    }
+    drop(uis);
+    app.wait_for_images();
+    app.set_image_limit(0).unwrap();
+    assert_eq!(app.image_stats().bytes, 0, "seed {seed}");
+    (shown, refused)
 }

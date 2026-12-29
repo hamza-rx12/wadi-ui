@@ -43,6 +43,11 @@ impl Entry {
         let is_shown = |load: &Decoded| load.as_ref().is_ok_and(Raster::is_shared);
         Arc::strong_count(&self.load) > 1 || self.load.get().is_some_and(is_shown)
     }
+
+    /// Whoever shows a failure does not try again with every frame. A new element does.
+    fn is_useful(&self) -> bool {
+        !matches!(self.load.get(), Some(Err(_))) || self.is_used()
+    }
 }
 
 #[derive(Default)]
@@ -158,15 +163,11 @@ impl State {
         }
         let key = (image.key(), size);
         self.clock += 1;
-        // Who still shows a failure does not try again with every frame. A new one does.
-        self.entries.retain(|_, entry| {
-            let has_failed = matches!(entry.load.get(), Some(Err(_)));
-            !has_failed || entry.is_used()
-        });
-        if let Some(entry) = self.entries.get_mut(&key) {
+        if let Some(entry) = self.entries.get_mut(&key).filter(|entry| entry.is_useful()) {
             entry.used = self.clock;
             return entry.load.clone();
         }
+        self.entries.retain(|_, entry| entry.is_useful());
         let bytes = size.0 as usize * size.1 as usize * 4;
         let Some(left) = self.stats.limit.checked_sub(bytes) else {
             return error(ImageError::NoRoom);
