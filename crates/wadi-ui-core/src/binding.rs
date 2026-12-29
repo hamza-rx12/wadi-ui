@@ -22,7 +22,7 @@ const MAX_ERRORS: usize = 100;
 pub struct Run {
     /// The element that the binding belongs to.
     pub element: ElementId,
-    /// The name of the [`Property`], or `rows` for [`Tree::bind_list`].
+    /// The name of the [`Property`], or `rows` for [`Tree::bind_list`] and [`Tree::bind_long_list`].
     pub property: &'static str,
     /// The line that made the binding.
     pub bound_at: &'static Location<'static>,

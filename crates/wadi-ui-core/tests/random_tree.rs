@@ -30,6 +30,7 @@ struct Node {
     children: Vec<ElementId>,
     style: BoxStyle,
     label: Option<(&'static str, TextStyle)>,
+    scrolls: bool,
 }
 
 fn test_fonts() -> Fonts {
@@ -85,6 +86,9 @@ impl Model {
             let node = &self.0[&old];
             let tree = view.tree_mut();
             tree.set_style(new, node.style).unwrap();
+            if node.scrolls {
+                tree.set_scrollable(new, true).unwrap();
+            }
             for child in &node.children {
                 let added = match &self.0[child].label {
                     Some((text, style)) => tree.add_label(new, text, style.clone()),
@@ -112,6 +116,7 @@ fn change_at_random(view: &mut View, fonts: &mut Fonts, seed: u64, steps: usize)
             children: Vec::new(),
             style: *view.tree().style(root).unwrap(),
             label: None,
+            scrolls: false,
         },
     );
     let mut picture = Vec::new();
@@ -122,6 +127,16 @@ fn change_at_random(view: &mut View, fonts: &mut Fonts, seed: u64, steps: usize)
         let mut style = random_style(&mut random);
         let (text, text_style) = random_text(&mut random);
         let tree = view.tree_mut();
+        if random.below(4) == 0 {
+            let scrolls = random.below(2) == 0;
+            let result = tree.set_scrollable(other, scrolls);
+            if model.0[&other].label.is_some() {
+                assert_eq!(result, Err(TreeError::InsideLabel), "{context}");
+            } else {
+                assert_eq!(result, Ok(()), "{context}");
+                model.node(other).scrolls = scrolls;
+            }
+        }
         // Stays around 60 elements, so slots are reused often.
         match random.below(if alive.len() < 60 { 8 } else { 10 }) {
             0..=3 => {
@@ -143,6 +158,7 @@ fn change_at_random(view: &mut View, fonts: &mut Fonts, seed: u64, steps: usize)
                             children: Vec::new(),
                             style,
                             label: is_label.then_some((text, text_style)),
+                            scrolls: false,
                         };
                         model.0.insert(new, node);
                         alive.push(new);

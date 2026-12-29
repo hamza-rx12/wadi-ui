@@ -223,7 +223,8 @@ impl View {
     /// Whether something is on its way, so that the next frame can look different although nothing
     /// changes.
     pub fn is_moving(&self) -> bool {
-        self.tree.motions.any()
+        let scrolls = &self.tree.scrolls;
+        self.tree.motions.any() || scrolls.is_moving || scrolls.waits
     }
 
     /// Work done so far.
@@ -236,14 +237,17 @@ impl View {
     }
 
     /// Gets ready for the frame at `now`: moves what is on its way, lays out, and finds out what is
-    /// under the pointer now. If that is something else than before, this returns `true`. Then call
-    /// [`Tree::update`] and this once more, so that everything follows.
+    /// under the pointer now. If that is something else than before, this returns `true`, and also if a
+    /// long list needs other rows. Then call [`Tree::update`] and this once more, so that everything
+    /// follows.
     ///
     /// Something that moves away when the pointer is over it never settles. Give up at some time.
     pub fn arrange(&mut self, now: Duration, fonts: &mut Fonts) -> bool {
         self.tree.advance(now);
         self.lay_out(fonts);
-        std::mem::take(&mut self.tree.has_moved) && self.hover()
+        let is_other = std::mem::take(&mut self.tree.has_moved) && self.hover();
+        // A long list can need other rows, and a scrollbar can follow.
+        is_other || self.tree.scrolls.waits
     }
 
     fn lay_out(&mut self, fonts: &mut Fonts) {
@@ -252,10 +256,12 @@ impl View {
         self.tree.show_in(&self.identity, fonts);
         let shaped = fonts.shaped;
         let size = self.viewport.physical_size();
+        self.tree.rescale_scrolls(self.viewport.scale());
         let work = layout::run(&mut self.tree, fonts, size, self.viewport.scale());
         if work.any {
             self.tree.follow_places();
         }
+        self.tree.settle_scrolls();
         self.placed_for = self.viewport;
         self.counters.layouts += u64::from(work.any);
         self.counters.placed += work.placed;
@@ -280,7 +286,7 @@ impl View {
     /// Returns what to draw now, or `None` if the last frame still looks the same.
     ///
     /// Bindings that wait run first. Call [`Tree::update`] before, if something is borrowed that
-    /// their closures could need, and [`View::arrange`], if there is a pointer.
+    /// their closures could need, and [`View::arrange`], if there is a pointer or something scrolls.
     ///
     /// `now` is the time since any fixed moment. The view never reads a clock itself.
     pub fn frame(&mut self, now: Duration, fonts: &mut Fonts) -> Option<Frame<'_>> {
@@ -595,10 +601,11 @@ impl Collector<'_> {
         let (inner_x, inner_y) = (x.inside(border), y.inside(border));
         let mut visible = visible;
         let mut clip = None;
-        let extras = self.elements.at(id.index()).extras.as_deref();
+        let element = self.elements.at(id.index());
+        let extras = element.extras.as_deref();
         let is_image = extras.is_some_and(|e| e.picture.is_some());
         let mut outline = None;
-        if style.clip || is_image {
+        if element.clips() || is_image {
             if let Some(corners) = extras.and_then(|e| e.outline.clone()) {
                 outline = Some(self.start(id, hint, Shape::Outline(shape.rect, corners)));
             }
@@ -716,8 +723,9 @@ impl Collector<'_> {
             let rect = raster.as_ref().map_or(rect, place);
             covered = self.push(id, hint, Shape::Image { rect, raster, tint }, visible);
         }
-        let has_leaving = !self.elements.at(id.index()).leaving().is_empty();
-        let mut children = ChildSpans::new((x, y), (inner_x, inner_y));
+        let element = self.elements.at(id.index());
+        let has_leaving = !element.leaving().is_empty();
+        let mut children = ChildSpans::new((x, y), (inner_x, inner_y)).scrolled(element.scrolled());
         let mut ring = None;
         let mut index = 0;
         while let Some(child) = self.elements.at(id.index()).children.get(index).copied() {

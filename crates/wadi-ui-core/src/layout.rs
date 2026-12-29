@@ -14,6 +14,7 @@ use taffy::{
 use crate::arena::{Arena, ElementId};
 use crate::fonts::Fonts;
 use crate::pixels;
+use crate::rows::Rows;
 use crate::style::{Align, BoxStyle, Direction, Justify, Length};
 use crate::tree::{Element, Place, Tree};
 
@@ -156,6 +157,9 @@ fn is_fixed(tree: &Tree, id: ElementId, along: Direction) -> bool {
         // The root fills the view.
         return true;
     };
+    if element.rows().is_some() {
+        return true;
+    }
     let style = &element.style;
     let length = match along {
         Direction::Row => style.width,
@@ -164,7 +168,7 @@ fn is_fixed(tree: &Tree, id: ElementId, along: Direction) -> bool {
     let around = &tree.elements.at(parent.index()).style;
     if around.direction == along {
         // One that gives way stops at the size of its content, unless that is clipped.
-        length != Length::Auto && (style.shrink == 0.0 || style.clip)
+        length != Length::Auto && (style.shrink == 0.0 || element.clips())
     } else {
         let fills = around.align == Align::Stretch;
         length != Length::Auto || (fills && is_fixed(tree, parent, along))
@@ -215,9 +219,12 @@ impl Pass<'_> {
     }
 
     fn style(&self, id: NodeId) -> LayoutStyle<'_> {
+        let element = self.elements.at(id.into());
         LayoutStyle {
-            style: &self.elements.at(id.into()).style,
+            style: &element.style,
             scale: self.scale,
+            clips: element.clips(),
+            keeps_size: false,
         }
     }
 
@@ -228,12 +235,22 @@ impl Pass<'_> {
     /// Lays out an element without looking into the cache.
     fn compute(&mut self, id: NodeId, inputs: LayoutInput) -> LayoutOutput {
         self.placed += 1;
-        let Element { style, label, .. } = self.elements.at_mut(id.into());
+        let element = self.elements.at_mut(id.into());
+        if element.rows().is_some() {
+            return self.compute_rows(id, inputs);
+        }
+        let clips = element.clips();
+        let Element { style, label, .. } = element;
         let Some(label) = label else {
             return compute_flexbox_layout(self, id, inputs);
         };
         let (fonts, scale) = (&mut *self.fonts, self.scale);
-        let style = LayoutStyle { style, scale };
+        let style = LayoutStyle {
+            style,
+            scale,
+            clips,
+            keeps_size: false,
+        };
         compute_leaf_layout(
             inputs,
             &style,
@@ -243,6 +260,105 @@ impl Pass<'_> {
                 Size { width, height }
             },
         )
+    }
+}
+
+/// Long lists. `taffy` sees them as empty boxes.
+impl Pass<'_> {
+    fn compute_rows(&mut self, id: NodeId, inputs: LayoutInput) -> LayoutOutput {
+        let output = compute_leaf_layout(inputs, &self.style(id), |_, _| 0.0, |_, _| Size::ZERO);
+        if inputs.run_mode == RunMode::PerformLayout {
+            let list = self.elements.at_mut(id.into());
+            let rows = list.scroller_mut().and_then(|list| list.rows.take());
+            if let Some(mut rows) = rows {
+                self.place_rows(id, &mut rows, output.size.width);
+                if let Some(list) = self.elements.at_mut(id.into()).scroller_mut() {
+                    list.rows = Some(rows);
+                }
+            }
+        }
+        output
+    }
+
+    /// Puts rows with a whole height below each other.
+    fn place_rows(&mut self, id: NodeId, rows: &mut Rows, width: f32) {
+        let list: usize = id.into();
+        let scale = self.scale;
+        let style = &self.elements.at(list).style;
+        let border = pixels::border(style.border, scale) as f32;
+        let left = pixels::scaled(style.padding.left, scale) + border;
+        let right = pixels::scaled(style.padding.right, scale) + border;
+        let gap = pixels::nearest_place(pixels::scaled(style.gap, scale).into());
+        let start = border + pixels::scaled(style.padding.top, scale);
+        let width = (width - left - right).max(0.0);
+        let elements: Vec<_> = rows.elements().collect();
+        let is_here = |pass: &Self, row: &ElementId| {
+            let parent = pass.elements.get(*row).and_then(|row| row.parent);
+            parent.is_some_and(|parent| parent.index() == list)
+        };
+        let mut found = Vec::with_capacity(elements.len());
+        for (at, row) in elements.into_iter().enumerate() {
+            let Some(row) = row.filter(|row| is_here(self, row)) else {
+                continue;
+            };
+            let inputs = |height: Option<f32>, run_mode| LayoutInput {
+                known_dimensions: Size {
+                    width: Some(width),
+                    height,
+                },
+                known_dimensions_are_definite: Size {
+                    width: true,
+                    height: height.is_some(),
+                },
+                parent_size: Size {
+                    width: Some(width),
+                    height: None,
+                },
+                available_space: Size {
+                    width: AvailableSpace::Definite(width),
+                    height: height.map_or(AvailableSpace::MaxContent, AvailableSpace::Definite),
+                },
+                sizing_mode: SizingMode::InherentSize,
+                axis: RequestedAxis::Both,
+                run_mode,
+                vertical_margins_are_collapsible: Line::FALSE,
+            };
+            let size = self.compute_child_layout(node(row), inputs(None, RunMode::ComputeSize));
+            let height = pixels::row(size.size.height);
+            self.compute_child_layout(node(row), inputs(Some(height), RunMode::PerformLayout));
+            rows.measure(at, height.into());
+            found.push((at, row, height));
+        }
+        let has_jumped = rows.line_up(start.into(), gap);
+        let children = &self.elements.at(list).children;
+        if children.len() > found.len() {
+            // Somebody added others, and nobody knows where they belong.
+            let is_row = |child: &ElementId| found.iter().any(|(_, row, _)| row == child);
+            let others = children.iter().filter(|child| !is_row(child)).copied();
+            for other in others.collect::<Vec<_>>() {
+                let element = self.elements.at_mut(other.index());
+                element.place = Place {
+                    y: rows.out_of_sight() as f32,
+                    ..Place::default()
+                };
+                element.forget_place();
+            }
+        }
+        for (at, row, height) in found {
+            let (y, is_far) = rows.place(at);
+            let element = self.elements.at_mut(row.index());
+            element.place = Place {
+                x: left,
+                y: y as f32,
+                // One that nobody can see has no place to glide from.
+                width: if is_far { 0.0 } else { width },
+                height,
+            };
+            if has_jumped {
+                element.forget_place();
+            }
+            self.note_label(node(row));
+        }
     }
 }
 
@@ -316,7 +432,13 @@ impl LayoutFlexboxContainer for Pass<'_> {
     }
 
     fn get_flexbox_child_style(&self, id: NodeId) -> LayoutStyle<'_> {
-        self.style(id)
+        let parent = self.elements.at(id.into()).parent;
+        let parent = parent.and_then(|parent| self.elements.get(parent));
+        let scrolls = parent.is_some_and(|parent| parent.scroller().is_some());
+        LayoutStyle {
+            keeps_size: scrolls,
+            ..self.style(id)
+        }
     }
 }
 
@@ -338,6 +460,10 @@ impl CacheTree for Pass<'_> {
 struct LayoutStyle<'a> {
     style: &'a BoxStyle,
     scale: f64,
+    /// Whether it can be smaller than its content.
+    clips: bool,
+    /// Whether it does not give way when there is no room, because it can scroll there.
+    keeps_size: bool,
 }
 
 impl LayoutStyle<'_> {
@@ -364,7 +490,7 @@ impl CoreStyle for LayoutStyle<'_> {
     }
 
     fn overflow(&self) -> Point<Overflow> {
-        let overflow = match self.style.clip {
+        let overflow = match self.clips {
             true => Overflow::Hidden,
             false => Overflow::Visible,
         };
@@ -437,6 +563,10 @@ impl FlexboxItemStyle for LayoutStyle<'_> {
     }
 
     fn flex_shrink(&self) -> f32 {
-        self.style.shrink
+        if self.keeps_size {
+            0.0
+        } else {
+            self.style.shrink
+        }
     }
 }

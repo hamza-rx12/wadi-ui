@@ -1,5 +1,7 @@
 //! Counts the memory that the current thread allocates. Shared by tests and benchmarks.
 
+#![allow(dead_code)]
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 

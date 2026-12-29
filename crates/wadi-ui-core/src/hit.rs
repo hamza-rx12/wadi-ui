@@ -39,12 +39,12 @@ fn visit(
     let border = pixels::border(style.border, scale);
     let inner = (x.inside(border), y.inside(border));
     let is_image = tree.extras(id).is_some_and(|e| e.picture.is_some());
-    let is_visible = !(style.clip || is_image) || {
+    let is_visible = !(element.clips() || is_image) || {
         let radius = (radius - border as f32).max(0.0);
         is_inside && pixels::contains(PixelRect::between(inner.0, inner.1), radius, point)
     };
     if is_visible {
-        let mut children = ChildSpans::new((x, y), inner);
+        let mut children = ChildSpans::new((x, y), inner).scrolled(element.scrolled());
         let places: Vec<_> = element
             .children
             .iter()

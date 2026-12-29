@@ -101,6 +101,7 @@ impl View {
                     y: last.y + more.y,
                     steps_x: last.steps_x + more.steps_x,
                     steps_y: last.steps_y + more.steps_y,
+                    time: more.time,
                 };
             }
             _ => waiting.push_back(input),
@@ -231,9 +232,11 @@ impl View {
     fn seat(&self, element: ElementId) -> Option<((f64, f64), Option<Transform>)> {
         let element = self.tree.elements.get(element)?;
         let by = element.shift(self.placed_for.scale());
+        let parent = element.parent.and_then(|id| self.tree.elements.get(id));
+        let scrolled = f64::from(parent.map_or(0, |parent| parent.scrolled()));
         let place = element.place;
         let [x, y, width, height] = [place.x, place.y, place.width, place.height].map(f64::from);
-        let (x, y) = (x + by.0, y + by.1);
+        let (x, y) = (x + by.0, y + by.1 - scrolled);
         let middle = (x + width / 2.0, y + height / 2.0);
         Some(((x, y), element.transform(middle)))
     }
@@ -341,6 +344,7 @@ impl View {
                 let enabled = path.iter().rposition(is_disabled).map_or(0, |at| at + 1);
                 self.send(Event::Scroll(scroll, NOWHERE), path[enabled..].to_vec());
             }
+            Input::ScrollEnd(time) => self.tree.lift_fingers(time),
             Input::KeyDown(key) => self.key(key, false),
             Input::KeyRepeat(key) => self.key(key, true),
             Input::KeyUp(key) => {
@@ -378,6 +382,7 @@ impl View {
             return;
         }
         let path = self.held();
+        self.tree.hold(&path);
         if button == Button::Primary {
             let reacts = |id: &&ElementId| !self.tree.handlers(**id).is_empty();
             let pressed = path.iter().find(reacts).copied();
@@ -506,6 +511,10 @@ impl View {
     /// Does what the view does itself, after no function stopped the event.
     fn finish(&mut self, done: &Step) -> Option<Call> {
         let press = match (done.event, done.keys) {
+            (Event::Scroll(scroll, _), _) => {
+                self.tree.scroll(&done.path, scroll);
+                return None;
+            }
             (Event::KeyDown(press), _) => press,
             (Event::Click, Some(press)) => {
                 // Nobody was interested in the click.
@@ -524,6 +533,7 @@ impl View {
             return None;
         }
         if press.is_repeat {
+            self.tree.scroll_by_key(&done.path, &press);
             return None;
         }
         let uses = [KeyCode::Enter, KeyCode::Character(' ')].contains(&press.key.code);
@@ -535,8 +545,11 @@ impl View {
             }
             return None;
         }
-        let handler = self.tree.shortcut(&press)?;
-        Some(self.call(handler, done.event))
+        if let Some(handler) = self.tree.shortcut(&press) {
+            return Some(self.call(handler, done.event));
+        }
+        self.tree.scroll_by_key(&done.path, &press);
+        None
     }
 
     /// The event with the position of the pointer in this element.

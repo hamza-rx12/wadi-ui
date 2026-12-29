@@ -20,10 +20,13 @@ mod ink;
 mod input;
 mod layout;
 mod list;
+mod long_list;
 mod motion;
 mod moves;
 mod pixels;
 mod property;
+mod rows;
+mod scroll;
 mod state;
 mod style;
 mod text;
@@ -45,6 +48,7 @@ pub use input::{
 pub use motion::{Animate, Curve, Motion};
 pub use pixels::{MAX_PIXELS, Margin, Samples, Transform, Viewport, ViewportError, jpeg_extent};
 pub use property::Property;
+pub use scroll::Scrolled;
 pub use state::{Derived, Runtime, Signal};
 pub use style::{
     Align, BoxStyle, Color, Direction, Insets, Justify, Length, MAX_LENGTH, MAX_SCALE, Offset,

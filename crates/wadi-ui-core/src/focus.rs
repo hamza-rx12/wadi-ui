@@ -231,7 +231,7 @@ impl Tree {
             }
         }
         self.attend(|attention| attention.focused = element);
-        Ok(())
+        element.map_or(Ok(()), |element| self.scroll_into_view(element))
     }
 
     /// Moves the focus to the next element that can have it, or to the one before. After the last
@@ -249,6 +249,10 @@ impl Tree {
         };
         let next = next.copied();
         self.attend(|attention| attention.focused = next);
+        if let Some(next) = next {
+            // It exists, so this cannot fail.
+            let _ = self.scroll_into_view(next);
+        }
     }
 
     /// Finds a new place for the focus if its element is about to go with others, or can no longer

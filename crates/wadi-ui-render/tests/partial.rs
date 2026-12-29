@@ -20,9 +20,9 @@ use motions::{move_somehow, random_motion};
 use random::Random;
 use styles::{random_style, random_text};
 use wadi_ui_core::{
-    Areas, BoxShape, BoxStyle, ClipShape, Color, Command, ElementId, Fonts, Frame, Input, Key,
-    KeyCode, Length, MAX_DEPTH, Margin, Offset, PixelRect, Property, Runtime, Shadow, Shape,
-    TextStyle, Tree, TreeError, View, Viewport,
+    Areas, BoxShape, BoxStyle, ClipShape, Color, Command, Derived, ElementId, Fonts, Frame, Input,
+    Key, KeyCode, Length, MAX_DEPTH, Margin, Offset, PixelRect, Property, Runtime, Scroll, Shadow,
+    Shape, TextStyle, Tree, TreeError, View, Viewport,
 };
 use wadi_ui_render::{Painter, PixelOrder};
 
@@ -160,7 +160,39 @@ fn compare(seed: u64, scale: f64, buffers: usize, is_opaque: bool, order: PixelO
             }
             _ => {}
         }
+        match random.below(6) {
+            0 => {
+                let (x, y) = (random.below(180) as f64, random.below(130) as f64);
+                view.input(Input::PointerMove { x, y });
+                view.input(Input::Scroll(Scroll {
+                    steps_y: random.pick(&[1.0, -1.0, 3.0]),
+                    ..Scroll::default()
+                }));
+                assert!(view.next_call(true).is_none());
+            }
+            1 => {
+                for y in [13.0, 7.7] {
+                    let time = now + Duration::from_millis(y as u64);
+                    view.input(Input::Scroll(Scroll {
+                        y,
+                        time,
+                        ..Scroll::default()
+                    }));
+                    assert!(view.next_call(true).is_none());
+                }
+                view.input(Input::ScrollEnd(now + Duration::from_millis(14)));
+                assert!(view.next_call(true).is_none());
+            }
+            _ => {}
+        }
         now += Duration::from_millis(random.pick(&[0, 7, 16, 16, 90, 400]));
+        // An application does this until everything is there. Whoever does not still gets a right picture.
+        for _ in 0..random.pick(&[0, 1, 8]) {
+            view.tree_mut().update();
+            if !view.arrange(now, &mut fonts) {
+                break;
+            }
+        }
         let Some(frame) = view.frame_with_images(now, &mut fonts, &mut load) else {
             continue;
         };
@@ -545,6 +577,29 @@ fn damaged_fonts_draw_nothing_outside_of_the_bounds() {
     });
 }
 
+/// Lets things scroll, or scrolls them. Some of this is refused, such as scrolling a label.
+fn scroll_somehow(tree: &mut Tree, element: ElementId, random: &mut Random) {
+    let position = random.below(101) as f32 / 100.0;
+    let _ = match random.below(30) {
+        0..=2 => tree.set_scrollable(element, true),
+        3 => tree.set_scrollable(element, false),
+        4..=8 => tree.scroll_to(element, position),
+        9 => tree.scroll_into_view(element),
+        10 => tree.show_row(element, random.below(300)),
+        11 if tree.children(element).unwrap().is_empty() => {
+            let items = || (0..300).collect::<Vec<usize>>();
+            let row = |tree: &mut Tree, row, number: &Derived<usize>| {
+                let random = &mut Random(number.get() as u64);
+                tree.set_style(row, random_style(random))?;
+                let (text, style) = random_text(random);
+                tree.add_label(row, text, style).map(drop)
+            };
+            tree.bind_long_list(element, items, |number| *number, row)
+        }
+        _ => Ok(()),
+    };
+}
+
 /// One change of any kind.
 fn change(tree: &mut Tree, alive: &mut Vec<ElementId>, random: &mut Random) {
     let root = tree.root();
@@ -553,6 +608,7 @@ fn change(tree: &mut Tree, alive: &mut Vec<ElementId>, random: &mut Random) {
         let moved = random.pick(alive);
         move_somehow(tree, moved, random);
     }
+    scroll_somehow(tree, other, random);
     match random.below(if alive.len() < 40 { 10 } else { 13 }) {
         0..=2 => {
             let result = if random.below(2) == 0 {

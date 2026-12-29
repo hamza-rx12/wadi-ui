@@ -1,6 +1,7 @@
 //! What people do with a pointer and a keyboard, in words that no window system has a part in.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::ElementId;
 
@@ -25,6 +26,8 @@ pub enum Input {
     ButtonUp(Button),
     /// A wheel turned, or fingers moved on a touchpad.
     Scroll(Scroll),
+    /// The fingers that scrolled left the touchpad, at a time on the same clock as [`Scroll::time`].
+    ScrollEnd(Duration),
     /// A key went down.
     KeyDown(Key),
     /// A key is held, and counts as pressed again.
@@ -61,6 +64,8 @@ pub struct Scroll {
     pub steps_x: f32,
     /// Steps of a wheel down.
     pub steps_y: f32,
+    /// When it happened, since any fixed moment. How fast fingers are follows from this.
+    pub time: Duration,
 }
 
 /// The keys that change what others do.
@@ -199,7 +204,7 @@ pub struct KeyPress {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reply {
     /// Others may use it too: the parents, and then the view itself, which moves the focus with
-    /// Tab and looks for shortcuts.
+    /// Tab, looks for shortcuts, and scrolls.
     Pass,
     /// It was meant for this element, and nobody else gets it.
     Stop,

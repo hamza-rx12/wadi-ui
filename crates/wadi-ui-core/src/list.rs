@@ -90,6 +90,43 @@ impl Tree {
     }
 }
 
+/// Makes a row. If that fails, also by a panic, nothing of it stays. A row that is not new is there
+/// at once, whatever it does to appear.
+pub(crate) fn build_row<T: 'static>(
+    tree: &mut Tree,
+    list: ElementId,
+    item: T,
+    build: &impl Fn(&mut Tree, ElementId, &Derived<T>) -> Result<(), TreeError>,
+    is_new: bool,
+) -> Result<(ElementId, Derived<T>), TreeError> {
+    struct Unfinished<'a> {
+        tree: &'a mut Tree,
+        row: Option<ElementId>,
+        was_still: bool,
+    }
+    impl Drop for Unfinished<'_> {
+        fn drop(&mut self) {
+            self.tree.motions.is_still = self.was_still;
+            if let Some(row) = self.row {
+                // It fails if the application removed the row itself.
+                let _ = self.tree.remove(row);
+            }
+        }
+    }
+    let item = Derived(tree.bindings.runtime.value(item));
+    let element = tree.add(list, BoxStyle::default())?;
+    let was_still = tree.motions.is_still;
+    tree.motions.is_still |= !is_new;
+    let mut unfinished = Unfinished {
+        tree,
+        row: Some(element),
+        was_still,
+    };
+    build(unfinished.tree, element, &item)?;
+    unfinished.row = None;
+    Ok((element, item))
+}
+
 impl<K, T, I, F, B> List<K, T, I, F, B>
 where
     T: PartialEq + 'static,
@@ -98,35 +135,6 @@ where
     F: Fn(&T) -> K,
     B: Fn(&mut Tree, ElementId, &Derived<T>) -> Result<(), TreeError>,
 {
-    /// Makes a row. If that fails, also by a panic, nothing of it stays.
-    fn build(&self, tree: &mut Tree, list: ElementId, item: T) -> Result<Row<T>, TreeError> {
-        struct Unfinished<'a> {
-            tree: &'a mut Tree,
-            row: Option<ElementId>,
-        }
-        impl Drop for Unfinished<'_> {
-            fn drop(&mut self) {
-                if let Some(row) = self.row {
-                    // It fails if the application removed the row itself.
-                    let _ = self.tree.remove(row);
-                }
-            }
-        }
-        let item = Derived(tree.bindings.runtime.value(item));
-        let element = tree.add(list, BoxStyle::default())?;
-        let mut unfinished = Unfinished {
-            tree,
-            row: Some(element),
-        };
-        (self.build)(unfinished.tree, element, &item)?;
-        unfinished.row = None;
-        Ok(Row {
-            element,
-            item,
-            seen: 0,
-        })
-    }
-
     /// The row for a key, unless the application removed it or put it somewhere else.
     fn known(&self, tree: &Tree, list: ElementId, key: &K) -> Option<(ElementId, Derived<T>)> {
         let rows = self.rows.borrow();
@@ -175,8 +183,12 @@ where
                     seen: now,
                 }
             } else {
-                match self.build(tree, list, item) {
-                    Ok(row) => Row { seen: now, ..row },
+                match build_row(tree, list, item, &self.build, true) {
+                    Ok((element, item)) => Row {
+                        element,
+                        item,
+                        seen: now,
+                    },
                     Err(error) => {
                         result = result.and(Err(Failure::Refused(error)));
                         continue;

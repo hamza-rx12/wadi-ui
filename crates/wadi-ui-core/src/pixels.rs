@@ -179,6 +179,33 @@ pub(crate) fn contains(rect: PixelRect, radius: f32, (x, y): (f64, f64)) -> bool
     past <= radius
 }
 
+/// The nearest whole pixel of something that scrolls.
+pub(crate) fn nearest(place: f64) -> i32 {
+    round(place)
+}
+
+/// The same for places that can be far away, in a long list.
+pub(crate) fn nearest_place(place: f64) -> f64 {
+    place.round()
+}
+
+/// The height of a row in a long list: whole, so that its place does not depend on the rows before
+/// it, and never 0.
+pub(crate) fn row(height: f32) -> f32 {
+    (height - HAIR).ceil().max(1.0)
+}
+
+/// How far something has to scroll so that the place `end` in it is at the bottom, `height` below the
+/// top. A whole number, so that the pixels are the same as at the start.
+pub(crate) fn rest(end: f64, height: f64) -> f64 {
+    (end - height - f64::from(HAIR)).ceil()
+}
+
+/// How far something has to scroll so that the place `start` in it is at the top.
+pub(crate) fn top(start: f64) -> f64 {
+    (start + f64::from(HAIR)).floor()
+}
+
 /// The width of a border in physical pixels: whole, and visible if there is one at all.
 pub(crate) fn border(width: f32, scale: f64) -> i32 {
     if width > 0.0 {
@@ -303,6 +330,16 @@ impl ChildSpans {
             inner,
             before: None,
         }
+    }
+
+    /// The same for children that are drawn so many pixels higher.
+    pub(crate) fn scrolled(mut self, by: i32) -> Self {
+        if by != 0 {
+            let up = by.saturating_neg();
+            self.outer.1 = self.outer.1.moved(up);
+            self.inner.1 = self.inner.1.moved(up);
+        }
+        self
     }
 
     /// The edges of an element that these are no neighbours of.

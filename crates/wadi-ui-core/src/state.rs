@@ -128,6 +128,10 @@ impl Queue {
         })
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.waiting.borrow().is_empty()
+    }
+
     pub(crate) fn pop(&self) -> Option<Waiting> {
         self.waiting.borrow_mut().pop_first().map(|(_, next)| next)
     }
@@ -545,7 +549,7 @@ pub(crate) struct Source<T> {
 
 impl<T> Source<T> {
     /// The current value, or `None` if it is being computed right now.
-    fn read(&self) -> Option<Rc<T>> {
+    pub(crate) fn read(&self) -> Option<Rc<T>> {
         /// Connects the two after the value is computed, so the reader is not told about that.
         /// Also after a panic, because a reader that catches it must hear of later changes.
         struct Read<'a>(&'a Shared, u32);

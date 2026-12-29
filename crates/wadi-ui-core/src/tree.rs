@@ -14,6 +14,7 @@ use crate::fonts::Fonts;
 use crate::input::{Attention, Cursor, Shortcut, States};
 use crate::moves::{Motions, Moves};
 use crate::property::{Affects, Property};
+use crate::scroll::{Scroller, Scrolls};
 use crate::state::{Derived, Runtime};
 use crate::style::BoxStyle;
 use crate::text::{Label, TextStyle};
@@ -43,6 +44,9 @@ pub enum TreeError {
     NotALabel,
     /// The element holds no image.
     NotAnImage,
+    /// The element does not scroll, or it is no long list. See [`Tree::set_scrollable`] and
+    /// [`Tree::bind_long_list`].
+    CannotScroll,
     /// More than [`MAX_DEPTH`] elements would be inside of each other.
     TooDeep,
     /// The place is after the end of the children.
@@ -79,6 +83,7 @@ impl fmt::Display for TreeError {
             Self::InsideItself => write!(f, "an element cannot move into itself"),
             Self::InsideLabel => write!(f, "a label cannot hold other elements"),
             Self::NotAnImage => write!(f, "the element is not an image"),
+            Self::CannotScroll => write!(f, "the element does not scroll like this"),
             Self::NotALabel => write!(f, "the element is not a label"),
             Self::TooDeep => write!(f, "more than {MAX_DEPTH} elements inside of each other"),
             Self::NoSuchPlace { index, len } => {
@@ -126,6 +131,8 @@ pub enum Role {
     MenuItem,
     /// A few words about something else.
     Tooltip,
+    /// Shows where something is scrolled to.
+    Scrollbar,
 }
 
 /// Where layout put an element: in physical pixels, not rounded, relative to its parent.
@@ -140,7 +147,7 @@ pub(crate) struct Place {
 /// Everything about one element, including its layout. Dropping it releases all of it.
 #[derive(Debug)]
 pub(crate) struct Element {
-    parent: Option<ElementId>,
+    pub(crate) parent: Option<ElementId>,
     pub(crate) children: Vec<ElementId>,
     pub(crate) style: BoxStyle,
     /// The text, if the element is a label. Most elements are not, so it takes 8 bytes there.
@@ -168,6 +175,7 @@ pub(crate) struct Extras {
     pub(crate) outline: Option<Arc<[(f32, f32)]>>,
     pub(crate) picture: Option<Box<crate::image::Picture>>,
     pub(crate) moves: Option<Box<Moves>>,
+    pub(crate) scroller: Option<Box<Scroller>>,
 }
 
 impl Extras {
@@ -224,6 +232,7 @@ pub struct Tree {
     /// an element count too.
     pub(crate) has_moved: bool,
     pub(crate) motions: Motions,
+    pub(crate) scrolls: Scrolls,
     /// The view that used this tree last, and the state of its fonts. An application can swap
     /// the trees of two views, and then neither the layout nor `changed` belongs to the view
     /// that shows it now.
@@ -248,8 +257,14 @@ impl Tree {
             focus_ring: Some(FocusRing::default()),
             has_moved: false,
             motions: Motions::default(),
+            scrolls: Scrolls::default(),
             shown_by: None,
         }
+    }
+
+    /// What all state belongs to that the elements can use.
+    pub fn runtime(&self) -> &Runtime {
+        &self.bindings.runtime
     }
 
     /// The element that holds all others.

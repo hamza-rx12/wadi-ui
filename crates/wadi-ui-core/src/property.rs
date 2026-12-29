@@ -130,6 +130,20 @@ impl Property<bool> {
 }
 
 #[allow(non_upper_case_globals)]
+impl Property<Option<f32>> {
+    /// Where an element is scrolled to, see [`Tree::scroll_to`]. `None` leaves it where it is, and so
+    /// does the same value again.
+    pub const ScrollPosition: Self = Self(&Definition {
+        name: "ScrollPosition",
+        affects: Affects::Paint,
+        field: Field::Set(|tree, element, position| match position {
+            Some(position) => tree.scroll_to(element, position),
+            None => tree.scroller_mut(element).map(drop),
+        }),
+    });
+}
+
+#[allow(non_upper_case_globals)]
 impl Property<crate::Image> {
     /// The picture, including how it fits the box.
     pub const Image: Self = Self(&Definition {

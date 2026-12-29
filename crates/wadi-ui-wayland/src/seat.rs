@@ -1,6 +1,6 @@
 //! The pointers and keyboards of the people in front of the computer.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::compositor::CompositorState;
 use smithay_client_toolkit::dispatch2::Dispatch2;
@@ -11,7 +11,7 @@ use smithay_client_toolkit::seat::pointer::{
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use wadi_ui_core::{Button, Cursor, Input, Scroll};
 use wayland_client::protocol::wl_keyboard::{self, KeyState, KeymapFormat, WlKeyboard};
-use wayland_client::protocol::wl_pointer::WlPointer;
+use wayland_client::protocol::wl_pointer::{AxisSource, WlPointer};
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Proxy, QueueHandle, WEnum};
@@ -260,20 +260,25 @@ impl PointerHandler for State {
                 PointerEventKind::Press { button, .. } => Input::ButtonDown(name(button)),
                 PointerEventKind::Release { button, .. } => Input::ButtonUp(name(button)),
                 PointerEventKind::Axis {
+                    time,
                     horizontal,
                     vertical,
-                    ..
+                    source,
                 } => {
+                    let time = Duration::from_millis(time.into());
                     let scroll = Scroll {
                         x: horizontal.absolute as f32,
                         y: vertical.absolute as f32,
                         steps_x: steps(&horizontal),
                         steps_y: steps(&vertical),
+                        time: Duration::ZERO,
                     };
-                    if scroll == Scroll::default() {
-                        continue; // Fingers were lifted.
+                    match scroll == Scroll::default() {
+                        false => Input::Scroll(Scroll { time, ..scroll }),
+                        // Only fingers let go of something that goes on alone.
+                        true if source == Some(AxisSource::Finger) => Input::ScrollEnd(time),
+                        true => continue,
                     }
-                    Input::Scroll(scroll)
                 }
             };
             self.events.push(Event::Input(id, input));

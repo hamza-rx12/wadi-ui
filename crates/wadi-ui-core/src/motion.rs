@@ -18,7 +18,12 @@ pub struct Motion(Kind);
 enum Kind {
     Jump,
     Over(Duration, Curve),
-    Spring { response: Duration, bounce: f32 },
+    Spring {
+        response: Duration,
+        bounce: f32,
+    },
+    /// Gets slower and slower, for the time that it takes to stop.
+    Coast(Duration),
 }
 
 /// How fast a motion is at its start and at its end.
@@ -41,6 +46,11 @@ const MAX_BOUNCE: f32 = 0.8;
 /// After this many times its slowest part, a spring is less than 1/3800 of the way from its end.
 /// That is less than a pixel for everything that fits on a screen.
 const SETTLED: f64 = 10.7;
+
+/// So many seconds something that coasts would go on if it stayed as fast as it was, and at less than
+/// this many pixels from its end it is there.
+const COAST: f64 = 0.325;
+const ARRIVED: f64 = 0.5;
 
 /// So many seconds after a new end was set, nothing is left of the old speed. Otherwise a slow motion
 /// after a quick one would go on the wrong way for long, and far.
@@ -68,11 +78,19 @@ impl Motion {
         Self(Kind::Spring { response, bounce })
     }
 
+    /// How something goes on that nobody pushes any more, and how far. The speed is in pixels for each
+    /// second.
+    pub(crate) fn coast(speed: f32) -> (Self, f32) {
+        let way = speed * COAST as f32;
+        let time = COAST * (f64::from(way.abs()) / ARRIVED).max(1.0).ln();
+        (Self(Kind::Coast(Duration::from_secs_f64(time))), way)
+    }
+
     /// The time from the start to the end, in seconds.
     fn length(self) -> f64 {
         match self.0 {
             Kind::Jump => 0.0,
-            Kind::Over(time, _) => time.as_secs_f64(),
+            Kind::Over(time, _) | Kind::Coast(time) => time.as_secs_f64(),
             Kind::Spring { response, bounce } => {
                 SETTLED / (1.0 - f64::from(bounce)) * response.as_secs_f64() / TAU
             }
@@ -205,6 +223,10 @@ impl Motion {
                 let (part, left) = (time / carried, 1.0 - time / carried);
                 let value = value + extra * time * left * left;
                 (value, pace + extra * left * (1.0 - 3.0 * part))
+            }
+            Kind::Coast(_) => {
+                let left = (from - to) * (-time / COAST).exp();
+                (to + left, -left / COAST)
             }
             Kind::Spring { response, bounce } => {
                 // The exact answer for a weight on a spring with friction, so no step is too long.
