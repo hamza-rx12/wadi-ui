@@ -899,3 +899,42 @@ fn rows_of_a_list_leave_and_others_glide() {
     stage.rest();
     assert_eq!(stage.tree().len(), 1);
 }
+
+/// A curve can be so close to its end that the numbers are the same already. The frame after it then
+/// changes nothing, but it has to ask for the picture.
+#[test]
+fn a_picture_gets_its_last_size_even_if_the_last_frame_changes_nothing() {
+    let mut stage = Stage::new();
+    let photo = Image::rgba(1, 1, vec![255; 4]).unwrap();
+    let style = boxed(20.0, 20.0);
+    let root = stage.tree().root();
+    let photo = stage.tree().add_image(root, photo, style).unwrap();
+    let motion = Motion::over(ms(200), Curve::EaseOut);
+    stage
+        .tree()
+        .animate(photo, Property::Height, motion)
+        .unwrap();
+    let asked = RefCell::new(Vec::new());
+    let frame = |stage: &mut Stage, time| {
+        stage.now += time;
+        let load = |_: &Image, size| {
+            asked.borrow_mut().push(size);
+            let load = ImageLoad::default();
+            load.set(Ok(Raster::new(size, ()))).unwrap();
+            load
+        };
+        let _ = stage
+            .view
+            .frame_with_images(stage.now, &mut stage.fonts, load);
+    };
+    frame(&mut stage, ms(0));
+    stage
+        .tree()
+        .set(photo, Property::Height, Length::Px(60.0))
+        .unwrap();
+    for time in [ms(0), ms(100), Duration::from_micros(99_900), ms(16)] {
+        frame(&mut stage, time);
+    }
+    assert!(!stage.view.is_moving());
+    assert_eq!(asked.take(), [(20, 20), (20, 60)]);
+}

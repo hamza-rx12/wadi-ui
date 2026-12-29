@@ -420,10 +420,12 @@ impl Tree {
     /// Brings everything that moves to where it is at this time.
     pub(crate) fn advance(&mut self, now: Duration) {
         self.motions.now = now;
-        self.motions.resizes = false;
+        let resized = std::mem::take(&mut self.motions.resizes);
         let mut moving = std::mem::take(&mut self.motions.moving);
         moving.retain(|id| self.step(*id, now));
         self.motions.moving = moving;
+        // Pictures waited for this, and the last step can be too small to change anything else.
+        self.changed |= resized && !self.motions.resizes;
     }
 
     /// Returns whether it still moves.
