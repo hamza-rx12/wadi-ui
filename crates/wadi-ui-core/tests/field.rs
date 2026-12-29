@@ -1742,3 +1742,28 @@ fn a_style_without_sense_does_no_harm() {
         }
     }
 }
+
+/// All of these consist of several code points.
+#[test]
+fn one_key_deletes_what_a_reader_sees_as_one() {
+    for character in [
+        "e\u{301}",
+        "\u{645}\u{64e}",
+        "👩\u{200d}🚀",
+        "👍🏽",
+        "🇲🇦",
+        "\u{1112}\u{1161}\u{11ab}",
+    ] {
+        let mut desk = Desk::new(&format!("a{character}b"));
+        desk.press("left");
+        desk.expect(&format!("a{character}|b"));
+        desk.press("back");
+        desk.expect("a|b");
+        desk.press("ctrl+z");
+        desk.press("home");
+        desk.press("right");
+        desk.expect(&format!("a|{character}b"));
+        desk.press("delete");
+        desk.expect("a|b");
+    }
+}
