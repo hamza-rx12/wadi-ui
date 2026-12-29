@@ -29,6 +29,8 @@ struct Shared {
     reader: Cell<Option<u32>>,
     /// Counts the bindings, so they can run in the order in which they were made.
     made: Cell<u64>,
+    /// Whether nothing may move.
+    is_still: Cell<bool>,
 }
 
 #[derive(Default)]
@@ -310,6 +312,16 @@ impl Runtime {
     /// A runtime without any state.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Makes every new value appear at once, in all trees with this runtime. What is on its way is
+    /// there with the next frame.
+    pub fn reduce_motion(&self, reduce: bool) {
+        self.0.is_still.set(reduce);
+    }
+
+    pub(crate) fn is_still(&self) -> bool {
+        self.0.is_still.get()
     }
 
     /// State that can be changed.

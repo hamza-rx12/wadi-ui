@@ -6,6 +6,8 @@
 
 #[path = "../../../tests/support/fonts.rs"]
 mod fonts;
+#[path = "../../../tests/support/motions.rs"]
+mod motions;
 #[path = "../../../tests/support/random.rs"]
 mod random;
 #[path = "../../../tests/support/styles.rs"]
@@ -14,6 +16,7 @@ mod styles;
 use std::time::Duration;
 use wadi_ui_core::{Image, ImageLoad};
 
+use motions::move_somehow;
 use random::Random;
 use styles::{random_style, random_text};
 use wadi_ui_core::{
@@ -101,8 +104,9 @@ fn a_partial_picture_equals_a_full_one() {
     let steps = (results.len() * STEPS) as u64;
     assert!(frames > steps / 2, "{frames} frames in {steps} steps");
     assert!(rings > steps / 20, "{rings} rings in {steps} steps");
-    // Shadows are often larger than what throws them.
-    assert!(drawn < all * 4 / 5, "{drawn} of {all} pixels");
+    // Shadows are often larger than what throws them, and some elements are three times as large. The
+    // tests of the core say how much one motion draws.
+    assert!(drawn < all * 9 / 10, "{drawn} of {all} pixels");
 }
 
 /// Returns the number of frames, how often an element got the focus, and the pixels drawn for the
@@ -120,6 +124,7 @@ fn compare(seed: u64, scale: f64, buffers: usize, is_opaque: bool, order: PixelO
     let (mut frames, mut size) = (0, (0, 0));
     let mut load = pictures();
     let mut rings = 0;
+    let mut now = Duration::ZERO;
     for step in 0..STEPS {
         for _ in 0..random.pick(&[1, 1, 1, 4]) {
             change(view.tree_mut(), &mut alive, &mut random);
@@ -155,7 +160,7 @@ fn compare(seed: u64, scale: f64, buffers: usize, is_opaque: bool, order: PixelO
             }
             _ => {}
         }
-        let now = Duration::from_millis(100 * step as u64);
+        now += Duration::from_millis(random.pick(&[0, 7, 16, 16, 90, 400]));
         let Some(frame) = view.frame_with_images(now, &mut fonts, &mut load) else {
             continue;
         };
@@ -435,6 +440,10 @@ fn damaged_fonts_draw_nothing_outside_of_the_bounds() {
 fn change(tree: &mut Tree, alive: &mut Vec<ElementId>, random: &mut Random) {
     let root = tree.root();
     let (element, other) = (random.pick(alive), random.pick(alive));
+    if random.below(2) == 0 {
+        let moved = random.pick(alive);
+        move_somehow(tree, moved, random);
+    }
     match random.below(if alive.len() < 40 { 10 } else { 13 }) {
         0..=2 => {
             let result = if random.below(2) == 0 {

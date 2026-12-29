@@ -9,6 +9,7 @@ use crate::input::{
     Attention, Bounds, Button, Cursor, Event, Input, KeyCode, KeyPress, Pointer, Reply,
 };
 use crate::input::{Modifiers, Scroll};
+use crate::pixels::{self, Transform};
 use crate::{ElementId, TreeError, View};
 
 /// What waits, and where the pointer is.
@@ -204,20 +205,52 @@ impl View {
         self.tree.parent(element)?;
         let scale = self.placed_for.scale();
         let logical = |length: f64| (length / scale) as f32;
-        let places = self.tree.ancestors(element);
-        let places = places.filter_map(|id| self.tree.elements.get(id));
-        let (mut x, mut y) = (0.0, 0.0);
-        for above in places {
-            x += f64::from(above.place.x);
-            y += f64::from(above.place.y);
-        }
         let place = self.tree.elements.at(element.index()).place;
+        let (width, height) = (f64::from(place.width), f64::from(place.height));
+        let mut corners = [(0.0, 0.0), (width, 0.0), (0.0, height), (width, height)];
+        for id in self.tree.ancestors(element) {
+            let Some(((left, top), transform)) = self.seat(id) else {
+                continue;
+            };
+            for corner in &mut corners {
+                let moved = (corner.0 + left, corner.1 + top);
+                *corner = transform.map_or(moved, |transform| transform.apply(moved));
+            }
+        }
+        let ((left, top), (right, bottom)) = pixels::extent(corners);
         Ok(Bounds {
-            x: logical(x),
-            y: logical(y),
-            width: logical(place.width.into()),
-            height: logical(place.height.into()),
+            x: logical(left),
+            y: logical(top),
+            width: logical(right - left),
+            height: logical(bottom - top),
         })
+    }
+
+    /// Where the last frame drew an element in its parent, in physical pixels that are not rounded.
+    /// The transform counts from the parent too.
+    fn seat(&self, element: ElementId) -> Option<((f64, f64), Option<Transform>)> {
+        let element = self.tree.elements.get(element)?;
+        let by = element.shift(self.placed_for.scale());
+        let place = element.place;
+        let [x, y, width, height] = [place.x, place.y, place.width, place.height].map(f64::from);
+        let (x, y) = (x + by.0, y + by.1);
+        let middle = (x + width / 2.0, y + height / 2.0);
+        Some(((x, y), element.transform(middle)))
+    }
+
+    /// The same point, seen from the corner of an element. Both are in logical pixels.
+    fn point_in(&self, element: ElementId, (x, y): (f64, f64)) -> (f32, f32) {
+        let scale = self.placed_for.scale();
+        let mut point = (x * scale, y * scale);
+        let path: Vec<_> = self.tree.ancestors(element).collect();
+        for id in path.into_iter().rev() {
+            let Some(((left, top), transform)) = self.seat(id) else {
+                continue;
+            };
+            let inside = transform.map_or(point, |transform| transform.undo(point));
+            point = (inside.0 - left, inside.1 - top);
+        }
+        ((point.0 / scale) as f32, (point.1 / scale) as f32)
     }
 
     /// Finds the element under the pointer again, because the pointer or the elements moved.
@@ -509,14 +542,17 @@ impl View {
     /// The event with the position of the pointer in this element.
     fn seen_from(&self, event: Event, element: ElementId) -> Event {
         let pointer = || {
-            let bounds = self.bounds(element).unwrap_or_default();
             let (x, y) = self.dispatch.position.unwrap_or_default();
-            let (left, top) = (self.margin.left as f32, self.margin.top as f32);
+            let (left, top) = (f64::from(self.margin.left), f64::from(self.margin.top));
+            let (x, y) = self.point_in(element, (x - left, y - top));
+            let place = self.tree.elements.get(element).map(|e| e.place);
+            let place = place.unwrap_or_default();
+            let logical = |length: f32| (f64::from(length) / self.placed_for.scale()) as f32;
             Pointer {
-                x: x as f32 - left - bounds.x,
-                y: y as f32 - top - bounds.y,
-                width: bounds.width,
-                height: bounds.height,
+                x,
+                y,
+                width: logical(place.width),
+                height: logical(place.height),
                 modifiers: self.dispatch.modifiers,
             }
         };
@@ -625,7 +661,8 @@ mod tests {
             handle(&view);
             let left: Vec<_> = (0..gone).rev().collect();
             assert_eq!(who(&log, |e| matches!(e, Event::Move(_))), left);
-            view.borrow_mut().arrange(&mut Fonts::without_system());
+            view.borrow_mut()
+                .arrange(Duration::ZERO, &mut Fonts::without_system());
             view.borrow_mut().input(Input::ButtonUp(Button::Primary));
             handle(&view);
             assert_eq!(who(&log, |e| matches!(e, Event::Release(..))), left);
@@ -725,7 +762,8 @@ mod tests {
         let states = second.borrow_mut().tree_mut().states(elements[0]).unwrap();
         assert!(states.get().focused);
         let frame = |view: &Shared| {
-            view.borrow_mut().arrange(&mut Fonts::without_system());
+            view.borrow_mut()
+                .arrange(Duration::ZERO, &mut Fonts::without_system());
             handle(view);
         };
         frame(&first);

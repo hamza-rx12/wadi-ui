@@ -217,7 +217,7 @@ struct Edge {
 
 /// Layout adds up `f32` values, so an element that touches its parent or the element before it
 /// can miss that edge by a tiny amount. Edges closer than this, in physical pixels, are the same.
-const SAME_EDGE: f64 = 1.0 / 64.0;
+pub(crate) const SAME_EDGE: f64 = 1.0 / 64.0;
 
 impl Span {
     /// The span of a whole view.
@@ -305,6 +305,11 @@ impl ChildSpans {
         }
     }
 
+    /// The edges of an element that these are no neighbours of.
+    pub(crate) fn alone(&self, place: Place) -> (Span, Span) {
+        Self::new(self.outer, self.inner).next(place)
+    }
+
     pub(crate) fn next(&mut self, place: Place) -> (Span, Span) {
         let (inner, outer) = (self.inner, self.outer);
         let (before_x, before_y) = self.before.unzip();
@@ -313,6 +318,90 @@ impl ChildSpans {
         self.before = Some((x, y));
         (x, y)
     }
+}
+
+/// The two spans of an element that is drawn somewhere else than where layout put it. `by` is not
+/// rounded.
+pub(crate) fn shifted((x, y): (Span, Span), by: (f64, f64)) -> (Span, Span) {
+    (x.moved(round(by.0)), y.moved(round(by.1)))
+}
+
+/// The middle of a box.
+pub(crate) fn middle(rect: PixelRect) -> (f64, f64) {
+    let middle = |start: i32, end: i32| (f64::from(start) + f64::from(end)) / 2.0;
+    (middle(rect.left, rect.right), middle(rect.top, rect.bottom))
+}
+
+/// Scales, turns and moves what is drawn. With `[a, b, c, d, e, f]`, a point goes from `(x, y)` to
+/// `(a x + c y + e, b x + d y + f)`. These are physical pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transform(pub [f64; 6]);
+
+impl Transform {
+    /// Scales and turns around a point.
+    pub(crate) fn about((x, y): (f64, f64), scale: f32, degrees: f32) -> Self {
+        let (sin, cos) = f64::from(degrees).to_radians().sin_cos();
+        let [a, b] = [cos, sin].map(|part| part * f64::from(scale));
+        Self([a, b, -b, a, x - a * x + b * y, y - b * x - a * y])
+    }
+
+    /// Both: first this one, and then the one around it.
+    pub(crate) fn then(self, outer: Self) -> Self {
+        let Self([a, b, c, d, e, f]) = self;
+        let (e, f) = outer.apply((e, f));
+        let Self([oa, ob, oc, od, ..]) = outer;
+        Self([
+            oa * a + oc * b,
+            ob * a + od * b,
+            oa * c + oc * d,
+            ob * c + od * d,
+            e,
+            f,
+        ])
+    }
+
+    pub(crate) fn apply(self, (x, y): (f64, f64)) -> (f64, f64) {
+        let Self([a, b, c, d, e, f]) = self;
+        (a * x + c * y + e, b * x + d * y + f)
+    }
+
+    /// The point that goes to this one. The scale may not be 0.
+    pub(crate) fn undo(self, (x, y): (f64, f64)) -> (f64, f64) {
+        let Self([a, b, c, d, e, f]) = self;
+        let (x, y) = (x - e, y - f);
+        let area = a * d - b * c;
+        ((d * x - c * y) / area, (a * y - b * x) / area)
+    }
+
+    /// Every pixel that the content of a box can touch.
+    pub(crate) fn cover(self, rect: PixelRect) -> PixelRect {
+        if rect.is_empty() {
+            return PixelRect::EMPTY;
+        }
+        let [left, top, right, bottom] =
+            [rect.left, rect.top, rect.right, rect.bottom].map(f64::from);
+        let corners = [(left, top), (right, top), (left, bottom), (right, bottom)];
+        let (min, max) = extent(corners.map(|corner| self.apply(corner)));
+        // One more, because a painter rounds too.
+        PixelRect {
+            left: min.0.floor() as i32,
+            top: min.1.floor() as i32,
+            right: max.0.ceil() as i32,
+            bottom: max.1.ceil() as i32,
+        }
+        .grown(1)
+    }
+}
+
+/// The smallest and the largest numbers of some points.
+pub(crate) fn extent(points: [(f64, f64); 4]) -> ((f64, f64), (f64, f64)) {
+    let less = |a: (f64, f64), b: (f64, f64)| (a.0.min(b.0), a.1.min(b.1));
+    let more = |a: (f64, f64), b: (f64, f64)| (a.0.max(b.0), a.1.max(b.1));
+    points[1..]
+        .iter()
+        .fold((points[0], points[0]), |(min, max), point| {
+            (less(min, *point), more(max, *point))
+        })
 }
 
 /// Where something of this size is, in the middle of a box that can be smaller.

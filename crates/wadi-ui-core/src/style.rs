@@ -5,6 +5,9 @@ use crate::TreeError;
 /// The largest length a style accepts, in logical pixels.
 pub const MAX_LENGTH: f32 = 1_000_000.0;
 
+/// The largest scale a style accepts.
+pub const MAX_SCALE: f32 = 100.0;
+
 /// A colour in sRGB. The alpha value is not multiplied into the others.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Color {
@@ -68,6 +71,21 @@ impl Insets {
             bottom: vertical,
             left: horizontal,
         }
+    }
+}
+
+/// A distance to the right and down, in logical pixels. Negative numbers go left and up.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+#[allow(missing_docs)]
+pub struct Offset {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Offset {
+    /// To the right and down.
+    pub const fn new(x: f32, y: f32) -> Self {
+        Self { x, y }
     }
 }
 
@@ -163,6 +181,15 @@ pub struct BoxStyle {
     ///
     /// They fade as one picture, so what is hidden behind a child stays hidden.
     pub opacity: f32,
+    /// How far the element is drawn from the place that layout gave it, with everything inside of
+    /// it. Nothing else gives way. It moves by whole pixels, so that text stays sharp.
+    pub offset: Offset,
+    /// How large the element is drawn, with everything inside of it, from 0 to [`MAX_SCALE`]. Its
+    /// middle stays where it is, and nothing else gives way.
+    pub scale: f32,
+    /// How far the element is turned around its middle, with everything inside of it, in degrees and
+    /// clockwise.
+    pub rotation: f32,
     /// Hides what reaches over the inner edge of the border. The content then no longer keeps
     /// the element from shrinking.
     pub clip: bool,
@@ -186,6 +213,9 @@ impl Default for BoxStyle {
             background: Color::TRANSPARENT,
             shadow: Shadow::default(),
             opacity: 1.0,
+            offset: Offset::default(),
+            scale: 1.0,
+            rotation: 0.0,
             clip: false,
         }
     }
@@ -217,8 +247,19 @@ impl BoxStyle {
                 property: "opacity",
             });
         }
+        if !(0.0..=MAX_SCALE).contains(&self.scale) {
+            return Err(TreeError::InvalidStyle { property: "scale" });
+        }
         let Shadow { x, y, blur, .. } = self.shadow;
         let offsets = -MAX_LENGTH..=MAX_LENGTH;
+        if !(offsets.contains(&self.offset.x) && offsets.contains(&self.offset.y)) {
+            return Err(TreeError::InvalidStyle { property: "offset" });
+        }
+        if !offsets.contains(&self.rotation) {
+            return Err(TreeError::InvalidStyle {
+                property: "rotation",
+            });
+        }
         if !(offsets.contains(&x) && offsets.contains(&y) && (0.0..=MAX_LENGTH).contains(&blur)) {
             return Err(TreeError::InvalidStyle { property: "shadow" });
         }
@@ -228,6 +269,33 @@ impl BoxStyle {
         {
             Some((property, _)) => Err(TreeError::InvalidStyle { property }),
             None => Ok(()),
+        }
+    }
+
+    /// Makes the nearest numbers that can be used out of those that a motion made. One that bounces
+    /// goes over its end, and that can be the end of what is possible.
+    pub(crate) fn make_usable(&mut self) {
+        for length in [&mut self.width, &mut self.height] {
+            if let Length::Px(value) = length {
+                *value = value.clamp(0.0, MAX_LENGTH);
+            }
+        }
+        let Insets {
+            top,
+            right,
+            bottom,
+            left,
+        } = &mut self.padding;
+        let (grow, shrink) = (&mut self.grow, &mut self.shrink);
+        let (gap, border, radius) = (&mut self.gap, &mut self.border, &mut self.radius);
+        for value in [grow, shrink, top, right, bottom, left, gap, border, radius] {
+            *value = value.clamp(0.0, MAX_LENGTH);
+        }
+        self.opacity = self.opacity.clamp(0.0, 1.0);
+        self.scale = self.scale.clamp(0.0, MAX_SCALE);
+        let Offset { x, y } = &mut self.offset;
+        for value in [x, y, &mut self.rotation] {
+            *value = value.clamp(-MAX_LENGTH, MAX_LENGTH);
         }
     }
 }
@@ -266,6 +334,29 @@ mod tests {
             };
             assert_eq!(style.check(), Err(refused));
         }
+        for bad in [f32::NAN, -0.1, MAX_SCALE * 2.0] {
+            let style = BoxStyle {
+                scale: bad,
+                ..BoxStyle::default()
+            };
+            let refused = TreeError::InvalidStyle { property: "scale" };
+            assert_eq!(style.check(), Err(refused));
+        }
+        for bad in [f32::NAN, f32::INFINITY, -MAX_LENGTH * 2.0] {
+            let turned = BoxStyle {
+                rotation: bad,
+                ..BoxStyle::default()
+            };
+            let refused = |property| Err(TreeError::InvalidStyle { property });
+            assert_eq!(turned.check(), refused("rotation"));
+            for offset in [Offset::new(bad, 0.0), Offset::new(0.0, bad)] {
+                let style = BoxStyle {
+                    offset,
+                    ..BoxStyle::default()
+                };
+                assert_eq!(style.check(), refused("offset"));
+            }
+        }
         let shadow = |x, blur| BoxStyle {
             shadow: Shadow {
                 x,
@@ -284,5 +375,37 @@ mod tests {
             ..BoxStyle::default()
         };
         assert_eq!(largest.check(), Ok(()));
+    }
+
+    #[test]
+    fn a_motion_that_goes_too_far_ends_in_a_style_that_can_be_used() {
+        for far in [-1e9, 1e9] {
+            let mut style = BoxStyle {
+                width: Length::Px(far),
+                height: Length::Px(far),
+                grow: far,
+                shrink: far,
+                padding: Insets::all(far),
+                gap: far,
+                border: far,
+                radius: far,
+                opacity: far,
+                offset: Offset::new(far, far),
+                scale: far,
+                rotation: far,
+                ..BoxStyle::default()
+            };
+            style.make_usable();
+            assert_eq!(style.check(), Ok(()));
+        }
+        let mut usable = BoxStyle {
+            height: Length::Px(3.0),
+            offset: Offset::new(-2.0, 4.0),
+            opacity: 0.3,
+            ..BoxStyle::default()
+        };
+        let before = usable;
+        usable.make_usable();
+        assert_eq!(usable, before);
     }
 }

@@ -12,6 +12,7 @@ use crate::binding::{Binding, Bindings};
 use crate::focus::{FocusRing, Handler};
 use crate::fonts::Fonts;
 use crate::input::{Attention, Cursor, Shortcut, States};
+use crate::moves::{Motions, Moves};
 use crate::property::{Affects, Property};
 use crate::state::{Derived, Runtime};
 use crate::style::BoxStyle;
@@ -56,6 +57,12 @@ pub enum TreeError {
         /// The name of the property.
         property: &'static str,
     },
+    /// An element that was removed keeps its size, so this property cannot change then. See
+    /// [`Tree::leave_to`].
+    NeedsLayout {
+        /// The name of the property.
+        property: &'static str,
+    },
     /// Two items of a list have the same key. See [`Tree::bind_list`].
     SameKey,
     /// The element cannot have the focus, or it is disabled or invisible.
@@ -78,6 +85,9 @@ impl fmt::Display for TreeError {
                 write!(f, "place {index} does not exist among {len} children")
             }
             Self::InvalidStyle { property } => write!(f, "{property} is not a usable number"),
+            Self::NeedsLayout { property } => {
+                write!(f, "{property} cannot change after an element was removed")
+            }
             Self::SameKey => write!(f, "two items of a list have the same key"),
             Self::CannotFocus => write!(f, "the element cannot have the focus now"),
             Self::Full => write!(f, "too many elements"),
@@ -157,6 +167,16 @@ pub(crate) struct Extras {
     /// The corners of its shape, if that is not the box.
     pub(crate) outline: Option<Arc<[(f32, f32)]>>,
     pub(crate) picture: Option<Box<crate::image::Picture>>,
+    pub(crate) moves: Option<Box<Moves>>,
+}
+
+impl Extras {
+    /// Ends everything that runs functions of the application.
+    pub(crate) fn end(&mut self) {
+        self.bindings = Vec::new();
+        self.handlers = Vec::new();
+        self.states = None;
+    }
 }
 
 impl Element {
@@ -175,6 +195,10 @@ impl Element {
             cursor: None,
             extras: None,
         }
+    }
+
+    pub(crate) fn set_parent(&mut self, parent: ElementId) {
+        self.parent = Some(parent);
     }
 }
 
@@ -199,6 +223,7 @@ pub struct Tree {
     /// Whether something else can be under the pointer now. The clip, the opacity and the shape of
     /// an element count too.
     pub(crate) has_moved: bool,
+    pub(crate) motions: Motions,
     /// The view that used this tree last, and the state of its fonts. An application can swap
     /// the trees of two views, and then neither the layout nor `changed` belongs to the view
     /// that shows it now.
@@ -222,6 +247,7 @@ impl Tree {
             shortcuts: Vec::new(),
             focus_ring: Some(FocusRing::default()),
             has_moved: false,
+            motions: Motions::default(),
             shown_by: None,
         }
     }
@@ -231,7 +257,7 @@ impl Tree {
         self.root
     }
 
-    /// The number of elements, including the root.
+    /// The number of elements, including the root and those that were removed but can still be seen.
     #[allow(clippy::len_without_is_empty)] // The root is always there.
     pub fn len(&self) -> usize {
         self.elements.len()
@@ -307,12 +333,16 @@ impl Tree {
 
     /// The style of the text of a label.
     pub fn text_style(&self, label: ElementId) -> Result<&TextStyle, TreeError> {
-        Ok(&self.label(label)?.style)
+        let style = self.element(label)?.wanted_text();
+        style.ok_or(TreeError::NotALabel)
     }
 
     /// Replaces the style of the text of a label. A new colour shapes nothing again.
     pub fn set_text_style(&mut self, label: ElementId, style: TextStyle) -> Result<(), TreeError> {
         style.check()?;
+        if self.element(label)?.has_tracks() && self.text_style(label)? != &style {
+            return self.aim(label, |wanted| wanted.text = Some(style));
+        }
         let current = self.label_mut(label)?;
         if let Some(affects) = current.style.change(&style) {
             current.style = style;
@@ -351,18 +381,24 @@ impl Tree {
         self.unlink(element, old_parent);
         self.element_mut(parent)?.children.insert(index, element);
         self.element_mut(element)?.parent = Some(parent);
+        if old_parent != parent {
+            self.element_mut(element)?.forget_place();
+        }
         self.mark(old_parent, Affects::Content);
         self.mark(parent, Affects::Content);
         Ok(())
     }
 
-    /// Removes an element and everything inside of it.
+    /// Removes an element and everything inside of it. It can still be seen for a while if it has a
+    /// way to leave, see [`Tree::leave_to`].
     pub fn remove(&mut self, element: ElementId) -> Result<(), TreeError> {
         let parent = self.parent(element)?.ok_or(TreeError::Root)?;
         self.settle_focus(&[element]);
+        let mut siblings = self.children(parent)?.iter();
+        let at = siblings.position(|child| *child == element).unwrap_or(0);
         self.unlink(element, parent);
         self.mark(parent, Affects::Content);
-        self.discard(vec![element]);
+        self.let_go(parent, vec![(at, element)]);
         Ok(())
     }
 
@@ -376,15 +412,22 @@ impl Tree {
         Ok(&self.element(element)?.children)
     }
 
-    /// The current style.
+    /// The current style. What can be seen may still be on the way to it, see [`Tree::animate`].
     pub fn style(&self, element: ElementId) -> Result<&BoxStyle, TreeError> {
-        Ok(&self.element(element)?.style)
+        Ok(self.element(element)?.wanted())
     }
 
     /// Replaces the style. Layout runs again only if it can be affected, and only as far out as
     /// sizes can follow from it. So a part with a fixed size keeps its changes to itself.
     pub fn set_style(&mut self, element: ElementId, style: BoxStyle) -> Result<(), TreeError> {
         style.check()?;
+        let found = self.element(element)?;
+        if found.has_tracks() {
+            if *found.wanted() == style {
+                return Ok(());
+            }
+            return self.aim(element, |wanted| wanted.own = style);
+        }
         let current = &mut self.element_mut(element)?.style;
         if let Some(affects) = current.change(&style) {
             *current = style;
@@ -431,6 +474,7 @@ impl Tree {
 
     /// Forgets every result of layout and shaping, because each one depends on the scale.
     pub(crate) fn forget_layout(&mut self) {
+        self.finish_all();
         for element in self.elements.iter_mut() {
             element.cache.clear();
             if let Some(label) = &mut element.label {
@@ -445,6 +489,7 @@ impl Tree {
         self.place(self.root);
         self.changed = true;
         self.has_moved = true;
+        self.motions.jumps = true;
     }
 
     /// Lays out the content of an element the next time.
@@ -535,19 +580,29 @@ impl Tree {
         }
         self.settle_focus(&gone);
         let children = self.children(list)?;
+        let gone: HashSet<_> = gone.into_iter().collect();
         let known: HashSet<_> = rows.iter().chain(&gone).copied().collect();
         rows.extend(children.iter().filter(|child| !known.contains(child)));
+        let mut stay = 0;
+        let mut leave = Vec::with_capacity(gone.len());
+        for child in children {
+            match gone.contains(child) {
+                true => leave.push((stay, *child)),
+                false => stay += 1,
+            }
+        }
         self.element_mut(list)?.children = rows;
         self.mark(list, Affects::Content);
-        self.discard(gone);
+        self.let_go(list, leave);
         Ok(())
     }
 
     /// Drops elements that nothing holds any more, and everything inside of them.
-    fn discard(&mut self, mut doomed: Vec<ElementId>) {
+    pub(crate) fn discard(&mut self, mut doomed: Vec<ElementId>) {
         while let Some(id) = doomed.pop() {
             if let Some(gone) = self.elements.remove(id) {
                 doomed.extend_from_slice(&gone.children);
+                doomed.extend(gone.leaving().iter().map(|(_, id)| id));
             }
         }
     }
@@ -596,8 +651,12 @@ impl Tree {
 
     /// The number of levels, counting the element itself. Never more than [`MAX_DEPTH`].
     fn height(&self, id: ElementId) -> usize {
-        let children = self.elements.get(id).map_or(&[][..], |e| &e.children);
-        1 + children.iter().map(|c| self.height(*c)).max().unwrap_or(0)
+        let Some(element) = self.elements.get(id) else {
+            return 1;
+        };
+        let leaving = element.leaving().iter().map(|(_, id)| id);
+        let inside = element.children.iter().chain(leaving);
+        1 + inside.map(|id| self.height(*id)).max().unwrap_or(0)
     }
 }
 

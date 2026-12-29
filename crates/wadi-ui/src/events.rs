@@ -355,7 +355,7 @@ impl Events {
     }
 
     /// Brings the elements up to date, together with what is under the pointer.
-    fn arrange(&self, app: &App, window: &Shown, viewport: Viewport) {
+    fn arrange(&self, app: &App, window: &Shown, viewport: Viewport, now: Duration) {
         let has_room = app.with_backend(|wayland| wayland.has_room(window.id));
         for _ in 0..MAX_ROUNDS {
             let Ok(mut view) = window.view.try_borrow_mut() else {
@@ -363,7 +363,7 @@ impl Events {
             };
             view.set_viewport(viewport);
             view.set_room(has_room == Some(true));
-            app.arrange(&mut view);
+            app.arrange(now, &mut view);
             let is_settled = !view.has_input();
             drop(view);
             if is_settled {
@@ -377,7 +377,9 @@ impl Events {
     fn draw_window(&self, app: &App, window: &Rc<Shown>) -> Result<(), WindowError> {
         self.deliver(app, window);
         app.place(window);
-        let is_quiet = self.now().saturating_sub(window.drawn_at.get()) >= self.quiet.get();
+        // One time for everything in this frame.
+        let now = self.now();
+        let is_quiet = now.saturating_sub(window.drawn_at.get()) >= self.quiet.get();
         let time = |wayland: &mut Wayland| {
             if is_quiet {
                 wayland.drop_spare(window.id);
@@ -387,14 +389,13 @@ impl Events {
         let Some(viewport) = app.with_backend(time).flatten() else {
             return Ok(());
         };
-        self.arrange(app, window, viewport);
+        self.arrange(app, window, viewport, now);
         let Ok(mut view) = window.view.try_borrow_mut() else {
             // The function that uses the elements made the loop turn. It will be back.
             return Ok(());
         };
         let errors = view.tree_mut().take_errors();
         if window.is_open.get() {
-            let now = self.now();
             let mut shared = app.shared();
             let shared = &mut *shared;
             let mut wayland = self.wayland.borrow_mut();
@@ -417,6 +418,8 @@ impl Events {
                     .painted_pixels
                     .set(window.painted_pixels.get() + drawn);
                 window.drawn_at.set(now);
+            } else if view.is_moving() {
+                wayland.wait(window.id);
             } else {
                 wayland.skip(window.id);
             }

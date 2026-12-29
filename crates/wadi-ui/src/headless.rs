@@ -127,7 +127,8 @@ impl Headless {
     }
 
     /// When the picture changes by itself, if nothing else happens until then. `None` means
-    /// never.
+    /// never. While something moves, it is due at once: a window would draw it as soon as the last
+    /// picture was shown.
     pub fn next_frame(&self) -> Option<Duration> {
         self.view.next_frame()
     }
@@ -170,7 +171,7 @@ impl Headless {
     /// anything. A binding that fails does not stop it, see [`Tree::take_errors`].
     pub fn draw(&mut self) -> Result<bool, PaintError> {
         for _ in 0..MAX_ROUNDS {
-            self.app.arrange(&mut self.view);
+            self.app.arrange(self.now, &mut self.view);
             // Something else can be under the pointer now.
             if !self.view.has_input() {
                 break;

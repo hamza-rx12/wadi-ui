@@ -29,6 +29,11 @@ fn visit(
     }
     let radius = pixels::scaled(style.radius, scale);
     let rect = PixelRect::between(x, y);
+    if style.scale == 0.0 {
+        return None;
+    }
+    let transform = element.transform(pixels::middle(rect));
+    let point = transform.map_or(point, |transform| transform.undo(point));
     let outline = tree.extras(id).and_then(|extras| extras.outline.as_deref());
     let is_inside = outline.is_none_or(|corners| is_between(corners, rect, point));
     let border = pixels::border(style.border, scale);
@@ -43,7 +48,11 @@ fn visit(
         let places: Vec<_> = element
             .children
             .iter()
-            .filter_map(|child| Some((*child, children.next(tree.elements.get(*child)?.place))))
+            .filter_map(|child| {
+                let element = tree.elements.get(*child)?;
+                let place = children.next(element.place);
+                Some((*child, pixels::shifted(place, element.shift(scale))))
+            })
             .collect();
         // The last one is drawn over the others.
         let mut places = places.into_iter().rev();

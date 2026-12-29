@@ -245,12 +245,19 @@ impl App {
         }
     }
 
+    /// Makes every new value appear at once, for people who do not like things to move. It counts for
+    /// all windows, also for those that are open. An application asks the system, or a setting of its
+    /// own, whether somebody wants this.
+    pub fn reduce_motion(&self, reduce: bool) {
+        self.runtime().reduce_motion(reduce);
+    }
+
     /// Brings a view up to date before it is drawn, also with what is under the pointer now.
-    pub(crate) fn arrange(&self, view: &mut View) {
+    pub(crate) fn arrange(&self, now: Duration, view: &mut View) {
         for _ in 0..MAX_ROUNDS {
             // Before the fonts are borrowed, because closures can use them too.
             view.tree_mut().update();
-            if !view.arrange(&mut self.shared().fonts) {
+            if !view.arrange(now, &mut self.shared().fonts) {
                 return;
             }
         }

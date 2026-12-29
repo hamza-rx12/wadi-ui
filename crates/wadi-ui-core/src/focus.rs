@@ -294,7 +294,7 @@ impl Tree {
         let mut path = self.ancestors(element);
         let is_out = |id| {
             let element = self.elements.get(id);
-            element.is_none_or(|e| e.disabled || e.style.opacity == 0.0)
+            element.is_none_or(|e| e.disabled || e.wanted().opacity == 0.0)
         };
         is_focusable && !path.any(is_out)
     }

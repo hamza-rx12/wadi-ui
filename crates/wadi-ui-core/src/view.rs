@@ -10,7 +10,7 @@ use crate::dispatch::Dispatch;
 use crate::focus::FocusRing;
 use crate::fonts::Fonts;
 use crate::layout;
-use crate::pixels::{self, ChildSpans, MAX_PIXELS, Margin, Span, Viewport};
+use crate::pixels::{self, ChildSpans, MAX_PIXELS, Margin, Span, Transform, Viewport};
 use crate::state::Runtime;
 use crate::tree::{Element, Tree};
 use crate::{Color, Image, ImageError, ImageLoad, ImageStatus, Raster, Shadow};
@@ -68,7 +68,8 @@ impl Frame<'_> {
     /// covers everything, which is what the root of most windows is.
     pub fn is_opaque(&self) -> bool {
         // Everything else is drawn over the first command.
-        let Some(Shape::Box(first)) = self.commands.first().map(|command| &command.shape) else {
+        let first = self.commands.first().filter(|c| c.transform.is_none());
+        let Some(Shape::Box(first)) = first.map(|command| &command.shape) else {
             return false;
         };
         let picture = PixelRect::sized(self.width, self.height);
@@ -210,8 +211,19 @@ impl View {
     }
 
     /// When the next frame is due, if nothing else changes until then. `None` means never.
+    ///
+    /// While something moves, this is the time of the last frame, because the next one is due as soon
+    /// as it can be seen.
     pub fn next_frame(&self) -> Option<Duration> {
-        self.flashes.iter().map(|(_, end)| *end).min()
+        let moves = self.is_moving().then_some(self.tree.motions.now);
+        let flashes = self.flashes.iter().map(|(_, end)| *end).min();
+        [moves, flashes].into_iter().flatten().min()
+    }
+
+    /// Whether something is on its way, so that the next frame can look different although nothing
+    /// changes.
+    pub fn is_moving(&self) -> bool {
+        self.tree.motions.any()
     }
 
     /// Work done so far.
@@ -223,12 +235,13 @@ impl View {
         }
     }
 
-    /// Gets ready for a frame: lays out, and finds out what is under the pointer now. If that is
-    /// something else than before, this returns `true`. Then call [`Tree::update`] and this once
-    /// more, so that everything follows.
+    /// Gets ready for the frame at `now`: moves what is on its way, lays out, and finds out what is
+    /// under the pointer now. If that is something else than before, this returns `true`. Then call
+    /// [`Tree::update`] and this once more, so that everything follows.
     ///
     /// Something that moves away when the pointer is over it never settles. Give up at some time.
-    pub fn arrange(&mut self, fonts: &mut Fonts) -> bool {
+    pub fn arrange(&mut self, now: Duration, fonts: &mut Fonts) -> bool {
+        self.tree.advance(now);
         self.lay_out(fonts);
         std::mem::take(&mut self.tree.has_moved) && self.hover()
     }
@@ -240,12 +253,18 @@ impl View {
         let shaped = fonts.shaped;
         let size = self.viewport.physical_size();
         let work = layout::run(&mut self.tree, fonts, size, self.viewport.scale());
+        if work.any {
+            self.tree.follow_places();
+        }
         self.placed_for = self.viewport;
         self.counters.layouts += u64::from(work.any);
         self.counters.placed += work.placed;
         self.counters.shaped += fonts.shaped - shaped;
-        let style = &self.tree.elements.at(self.tree.root().index()).style;
-        let margin = match self.has_room && style.opacity > 0.0 {
+        let root = self.tree.elements.at(self.tree.root().index());
+        let style = &root.style;
+        // One that fades in or out keeps its size.
+        let is_visible = style.opacity > 0.0 || root.wanted().opacity > 0.0;
+        let margin = match self.has_room && is_visible {
             true => Margin::of(&style.shadow),
             false => Margin::default(),
         };
@@ -278,6 +297,7 @@ impl View {
         mut load: impl FnMut(&Image, (u32, u32)) -> ImageLoad,
     ) -> Option<Frame<'_>> {
         self.tree.update();
+        self.tree.advance(now);
         self.lay_out(fonts);
         let picture = self.viewport.with(self.margin).unwrap_or(self.viewport);
         let radius = self.tree.elements.at(self.tree.root().index()).style.radius;
@@ -340,6 +360,8 @@ impl View {
             refused: &mut self.refused,
             elements: &mut self.tree.elements,
             scale: self.viewport.scale(),
+            resizes: self.tree.motions.resizes,
+            transform: None,
             ring,
             commands: &mut self.commands,
             changes: Changes {
@@ -431,6 +453,10 @@ struct Collector<'a> {
     refused: &'a mut Vec<(ElementId, (u32, u32))>,
     elements: &'a mut Arena<Element>,
     scale: f64,
+    /// Whether some size is on its way. Pictures wait for the last one then.
+    resizes: bool,
+    /// Where everything goes that is added now.
+    transform: Option<Arc<Transform>>,
     /// The element that the keyboard is used on.
     ring: Option<(ElementId, FocusRing)>,
     commands: &'a mut Vec<Command>,
@@ -476,7 +502,8 @@ impl Changes<'_> {
         let is_same = |at: &usize| {
             let old = &self.last[*at];
             // What is inside of a group is compared on its own.
-            (is_group || old.bounds == new.bounds) && old.shape == new.shape
+            let is_there = old.transform == new.transform;
+            is_there && (is_group || old.bounds == new.bounds) && old.shape == new.shape
         };
         let is_ours = |at: &usize| {
             self.last
@@ -497,8 +524,40 @@ impl Changes<'_> {
 
 impl Collector<'_> {
     /// Adds an element and everything inside of it, as far as it shows in `visible`. Returns
-    /// what they cover. The tree limits how deep this goes.
+    /// what they cover. Both are areas of the picture, whatever transform there is. The tree limits
+    /// how deep this goes.
     fn visit(&mut self, id: ElementId, x: Span, y: Span, visible: PixelRect) -> PixelRect {
+        let element = self.elements.at(id.index());
+        if !element.is_transformed() {
+            return self.visit_box(id, x, y, visible);
+        }
+        if element.style.scale == 0.0 {
+            return PixelRect::EMPTY;
+        }
+        let outer = self.transform.clone();
+        self.transform = self.transform_of(id, PixelRect::between(x, y));
+        let covered = self.visit_box(id, x, y, visible);
+        self.transform = outer;
+        covered
+    }
+
+    /// Where an element with this box goes, together with what is inside of it.
+    fn transform_of(&self, id: ElementId, rect: PixelRect) -> Option<Arc<Transform>> {
+        let own = self.elements.at(id.index()).transform(pixels::middle(rect));
+        match (own, &self.transform) {
+            (Some(own), Some(outer)) => Some(Arc::new(own.then(**outer))),
+            (Some(own), None) => Some(Arc::new(own)),
+            (None, outer) => outer.clone(),
+        }
+    }
+
+    /// The pixels of the picture that an area can touch.
+    fn cover(&self, area: PixelRect) -> PixelRect {
+        let transform = self.transform.as_deref();
+        transform.map_or(area, |transform| transform.cover(area))
+    }
+
+    fn visit_box(&mut self, id: ElementId, x: Span, y: Span, visible: PixelRect) -> PixelRect {
         let next = self.commands.len();
         let element = self.elements.at_mut(id.index());
         let hint = std::mem::replace(&mut element.drawn, next as u32) as usize;
@@ -519,15 +578,17 @@ impl Collector<'_> {
         let mut covered = PixelRect::EMPTY;
         if style.shadow.color.a > 0 && !shape.rect.is_empty() {
             let (shadow, bounds) = self.shadow_of(&shape, &style.shadow);
-            let bounds = bounds.intersect(visible);
+            let bounds = self.cover(bounds).intersect(visible);
             // Around most windows there is no room for it.
-            let is_hidden = shape.radius == 0.0 && bounds.union(shape.rect) == shape.rect;
+            let is_hidden = shape.radius == 0.0
+                && self.transform.is_none()
+                && bounds.union(shape.rect) == shape.rect;
             if !is_hidden {
                 covered = self.push(id, hint, Shape::Shadow(shadow), bounds);
             }
         }
         if shape.is_visible() {
-            let bounds = shape.rect.intersect(visible);
+            let bounds = self.cover(shape.rect).intersect(visible);
             covered = covered.union(self.push(id, hint, Shape::Box(shape), bounds));
         }
         let (inner_x, inner_y) = (x.inside(border), y.inside(border));
@@ -544,7 +605,7 @@ impl Collector<'_> {
                 rect: PixelRect::between(inner_x, inner_y),
                 radius: (radius - border as f32).max(0.0),
             };
-            visible = visible.intersect(shape.rect);
+            visible = visible.intersect(self.cover(shape.rect));
             clip = Some(self.start(id, hint, Shape::Clip(shape)));
         }
         let mut content = PixelRect::EMPTY;
@@ -610,7 +671,7 @@ impl Collector<'_> {
                 color: label.style.color,
                 glyphs: Arc::clone(glyphs),
             };
-            let bounds = text.bounds().intersect(visible);
+            let bounds = self.cover(text.bounds()).intersect(visible);
             covered = self.push(id, hint, Shape::Text(text), bounds);
         }
         if let Some(picture) = self.elements.at_mut(id.index()).picture_mut() {
@@ -619,7 +680,12 @@ impl Collector<'_> {
                 (rect.right - rect.left) as u32,
                 (rect.bottom - rect.top) as u32,
             );
-            let load = (self.load)(&picture.image, size);
+            let load = match &picture.load {
+                // Every size on the way would be loaded, and nobody would see it for long.
+                Some(old) if self.resizes => old.clone(),
+                // The old one stays until this one is there, or its work would be lost.
+                _ => (self.load)(&picture.image, size),
+            };
             let raster = match load.get() {
                 Some(Ok(data)) => {
                     picture.status = ImageStatus::Ready;
@@ -653,20 +719,55 @@ impl Collector<'_> {
         let mut ring = None;
         let mut index = 0;
         while let Some(child) = self.elements.at(id.index()).children.get(index).copied() {
+            covered = covered.union(self.visit_leaving(id, index..index + 1, &children, visible));
             let element = self.elements.at(child.index());
             let radius = element.style.radius;
-            let (child_x, child_y) = children.next(element.place);
+            let place = children.next(element.place);
+            let (child_x, child_y) = pixels::shifted(place, element.shift(self.scale));
             covered = covered.union(self.visit(child, child_x, child_y, visible));
             if let Some((_, style)) = self.ring.filter(|(ringed, _)| *ringed == child) {
                 let rect = PixelRect::between(child_x, child_y);
-                let is_visible = !rect.intersect(visible).is_empty();
-                ring = is_visible.then(|| self.ring_around(rect, radius, style, visible));
+                let transform = self.transform_of(child, rect);
+                let outer = std::mem::replace(&mut self.transform, transform);
+                if !self.cover(rect).intersect(visible).is_empty() {
+                    let shape = self.ring_around(rect, radius, style, visible);
+                    ring = Some((shape, self.transform.clone()));
+                }
+                self.transform = outer;
             }
             index += 1;
         }
+        covered = covered.union(self.visit_leaving(id, index..usize::MAX, &children, visible));
         // Over the neighbours, which can be close.
-        if let Some(ring) = ring {
-            covered = covered.union(self.push(id, hint, Shape::Box(ring), ring.rect));
+        if let Some((ring, transform)) = ring {
+            let outer = std::mem::replace(&mut self.transform, transform);
+            let bounds = self.cover(ring.rect).intersect(visible);
+            covered = covered.union(self.push(id, hint, Shape::Box(ring), bounds));
+            self.transform = outer;
+        }
+        covered
+    }
+
+    /// Adds the children that were removed and can still be seen, and that were before the children
+    /// with these numbers.
+    fn visit_leaving(
+        &mut self,
+        id: ElementId,
+        before: std::ops::Range<usize>,
+        siblings: &ChildSpans,
+        visible: PixelRect,
+    ) -> PixelRect {
+        let mut covered = PixelRect::EMPTY;
+        let mut next = 0;
+        while let Some((at, child)) = self.elements.at(id.index()).leaving().get(next).copied() {
+            next += 1;
+            if !before.contains(&at) {
+                continue;
+            }
+            let element = self.elements.at(child.index());
+            let place = siblings.alone(element.place);
+            let (x, y) = pixels::shifted(place, element.shift(self.scale));
+            covered = covered.union(self.visit(child, x, y, visible));
         }
         covered
     }
@@ -686,8 +787,12 @@ impl Collector<'_> {
             true => pixels::scaled(radius, self.scale) + by as f32,
             false => 0.0,
         };
+        let around = rect.grown(by);
         BoxShape {
-            rect: rect.grown(by).intersect(visible),
+            rect: match self.transform {
+                Some(_) => around,
+                None => around.intersect(visible),
+            },
             radius,
             background: Color::TRANSPARENT,
             border: width,
@@ -709,6 +814,7 @@ impl Collector<'_> {
         let command = Command {
             shape,
             bounds,
+            transform: self.transform.clone(),
             element,
             end: 0,
         };
@@ -723,6 +829,7 @@ impl Collector<'_> {
         let command = Command {
             shape,
             bounds: PixelRect::EMPTY,
+            transform: self.transform.clone(),
             element,
             end: 0,
         };
@@ -756,6 +863,7 @@ impl Collector<'_> {
         self.commands.push(Command {
             shape,
             bounds,
+            transform: None,
             element,
             end: 0,
         });

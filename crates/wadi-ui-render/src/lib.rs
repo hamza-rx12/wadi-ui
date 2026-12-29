@@ -56,15 +56,19 @@ const SHARPEST: f32 = 0.4;
 /// `vello_cpu` works on tiles of this many pixels on each side.
 const TILE: i32 = 4;
 
-/// Extends an area to the left over texts with emoji.
+/// Extends an area to the left over texts with emoji, and over everything that is scaled or turned.
 ///
 /// Glyphs with colours are pictures or gradients. `vello_cpu` adds up the place in them from the
-/// first pixel that it draws, and the sum is rounded. So it has to begin at the same pixel always.
-fn cover_colors(frame: &Frame<'_>, mut area: PixelRect) -> PixelRect {
+/// first pixel that it draws, and the sum is rounded. The same happens with stretched pictures, and
+/// with edges that are not where pixels meet. So it has to begin at the same pixel always.
+fn cover_uneven(frame: &Frame<'_>, mut area: PixelRect) -> PixelRect {
     while let Some(left) = frame
         .commands
         .iter()
-        .filter(|c| matches!(&c.shape, Shape::Text(text) if text.glyphs.has_colors))
+        .filter(|c| {
+            let has_colors = matches!(&c.shape, Shape::Text(text) if text.glyphs.has_colors);
+            has_colors || c.transform.is_some()
+        })
         .filter(|c| !c.bounds.intersect(area).is_empty())
         .map(|c| c.bounds.left.max(0) / TILE * TILE)
         .find(|left| *left < area.left)
@@ -201,7 +205,8 @@ impl Painter {
     ///
     /// The areas are everything that changed since this buffer was drawn last, see [`Areas`].
     /// The result is the same as if all of it was drawn. Areas outside of the frame are ignored.
-    /// An area that touches a text with emoji is extended to the left side of that text.
+    /// An area that touches a text with emoji, or something that is scaled or turned, is extended to the
+    /// left side of that.
     pub fn paint(
         &mut self,
         frame: &Frame<'_>,
@@ -228,7 +233,7 @@ impl Painter {
         for area in areas.as_slice() {
             let area = area.intersect(picture);
             if !area.is_empty() {
-                let area = cover_colors(frame, area);
+                let area = cover_uneven(frame, area);
                 self.paint_area(frame, area, buffer);
                 if order == PixelOrder::Bgra {
                     // Nothing old is left in the area, so all of it is in the other order.
@@ -279,6 +284,7 @@ impl Painter {
         // panics when a round clip and something in it go on behind the right side, unless there
         // is another clip around them.
         let goes_on = |command: &Command| match &command.shape {
+            Shape::Outline(..) | Shape::Clip(_) if command.transform.is_some() => true,
             Shape::Outline(area, _) => area.right >= scene.right,
             Shape::Clip(clip) => clip.radius > 0.0 && clip.rect.right >= scene.right,
             _ => false,
@@ -348,6 +354,31 @@ impl Painter {
     }
 
     fn draw(&mut self, command: &Command) {
+        let transform = command.transform.as_deref();
+        let transform = transform.map(|transform| Affine::new(transform.0));
+        // What a shape draws outside of its bounds would stay behind. The bounds do not turn with it.
+        // `vello_cpu` 0.5 can draw a faint pixel beside an edge that is almost upright.
+        let is_cut = match &command.shape {
+            Shape::Text(_) | Shape::Shadow(_) => true,
+            Shape::Box(_) | Shape::Image { .. } => transform.is_some(),
+            _ => false,
+        };
+        if is_cut {
+            self.context.push_clip_rect(&rect(command.bounds));
+        }
+        if let Some(transform) = transform {
+            self.context.set_transform(transform);
+        }
+        self.draw_shape(command, transform);
+        if transform.is_some() {
+            self.context.reset_transform();
+        }
+        if is_cut {
+            self.context.pop_clip();
+        }
+    }
+
+    fn draw_shape(&mut self, command: &Command, transform: Option<Affine>) {
         match &command.shape {
             Shape::Image {
                 rect: area,
@@ -365,7 +396,10 @@ impl Painter {
                     self.context.set_paint(Image {
                         image: ImageSource::Pixmap(pixmap),
                         sampler: ImageSampler {
-                            quality: ImageQuality::Low,
+                            quality: match transform {
+                                Some(_) => ImageQuality::Medium,
+                                None => ImageQuality::Low,
+                            },
                             ..Default::default()
                         },
                     });
@@ -395,9 +429,16 @@ impl Painter {
                 self.context.push_clip_path(&self.path);
                 self.context.set_fill_rule(Fill::NonZero);
             }
-            Shape::Shadow(shape) => self.draw_shadow(shape, command.bounds),
+            Shape::Shadow(shape) => self.draw_shadow(shape, command.bounds, transform),
             Shape::Box(shape) => self.draw_box(shape),
-            Shape::Text(shape) => self.draw_text(shape, command.bounds),
+            // Nobody knows how far a glyph really reaches: hinting moves its edges, `vello_cpu` can
+            // draw spikes when it makes thin letters bolder, and fonts can be damaged. So this one is
+            // cut off at its bounds.
+            Shape::Text(shape) => {
+                for run in &shape.glyphs.runs {
+                    self.draw_glyphs(run, shape, transform.is_some());
+                }
+            }
             Shape::Fade(opacity) => self.context.push_opacity_layer(*opacity),
             Shape::FadeEnd => self.context.pop_layer(),
             Shape::Clip(ClipShape { rect: area, radius }) => {
@@ -427,18 +468,7 @@ impl Painter {
         }
     }
 
-    fn draw_text(&mut self, shape: &TextShape, bounds: PixelRect) {
-        // Nobody knows how far a glyph really reaches: hinting moves its edges, `vello_cpu` can
-        // draw spikes when it makes thin letters bolder, and fonts can be damaged. Ink outside of
-        // the bounds would stay behind when the text changes.
-        self.context.push_clip_rect(&rect(bounds));
-        for run in &shape.glyphs.runs {
-            self.draw_glyphs(run, shape);
-        }
-        self.context.pop_clip();
-    }
-
-    fn draw_glyphs(&mut self, run: &GlyphRun, shape: &TextShape) {
+    fn draw_glyphs(&mut self, run: &GlyphRun, shape: &TextShape, is_transformed: bool) {
         let (color, left, top) = (shape.color, shape.left as f32, shape.top as f32);
         let (id, index) = (run.font.id(), run.font.index());
         let mut hasher = DefaultHasher::new();
@@ -483,9 +513,10 @@ impl Painter {
         let known = &self.glyphs;
         let sound = run.glyphs.iter().filter(|g| known[&(kind, g.id)].is_sound);
         // Damaged glyphs are left out, here and above. The rest of the text is still useful.
-        let _ = self
-            .context
-            .glyph_run(&mut self.resources, &font)
+        let glyphs = self.context.glyph_run(&mut self.resources, &font);
+        let _ = glyphs
+            // With hints, text that grows would need new outlines for every size on its way.
+            .hint(!is_transformed)
             .font_size(run.size)
             .font_embolden(FontEmbolden::new(Diagonal2::new(bolder, bolder)))
             .normalized_coords(&run.variations)
@@ -499,13 +530,15 @@ impl Painter {
         }
     }
 
-    fn draw_shadow(&mut self, shape: &ShadowShape, bounds: PixelRect) {
+    fn draw_shadow(&mut self, shape: &ShadowShape, bounds: PixelRect, transform: Option<Affine>) {
         let (x, y) = shape.offset;
         let shadow = rect(shape.rect) + Vec2::new(x.into(), y.into());
         self.path.truncate(0);
-        // It ends where the bounds do, because more would stay behind when it changes.
+        // It ends where the bounds do.
         self.outline(rect(bounds), 0.0);
-        self.context.push_clip_rect(&rect(bounds));
+        if let Some(transform) = transform {
+            self.path.apply_affine(transform.inverse());
+        }
         if !shape.hole.is_empty() {
             self.outline(rect(shape.hole), shape.hole_radius.into());
         }
@@ -520,7 +553,6 @@ impl Painter {
             false,
         );
         self.context.set_fill_rule(Fill::NonZero);
-        self.context.pop_clip();
     }
 
     fn draw_box(&mut self, shape: &BoxShape) {

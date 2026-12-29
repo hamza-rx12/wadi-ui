@@ -2,7 +2,8 @@
 
 use std::fmt;
 
-use crate::style::{Align, BoxStyle, Color, Direction, Insets, Justify, Length, Shadow};
+use crate::motion::{Animate, Parts};
+use crate::style::{Align, BoxStyle, Color, Direction, Insets, Justify, Length, Offset, Shadow};
 use crate::text::{FontFamily, TextAlign, TextStyle};
 use crate::{ElementId, Tree, TreeError};
 
@@ -93,6 +94,9 @@ table! {
         Background, background: Color, Paint;
         Shadow, shadow: Shadow, Paint;
         Opacity, opacity: f32, Paint;
+        Offset, offset: Offset, Paint;
+        Scale, scale: f32, Paint;
+        Rotation, rotation: f32, Paint;
         Clip, clip: bool, Size;
     }
     TextStyle, Text {
@@ -138,6 +142,73 @@ impl Property<crate::Image> {
 impl<T> Property<T> {
     pub(crate) fn definition(self) -> &'static Definition<T> {
         self.0
+    }
+}
+
+/// The two styles of an element. Only labels have one for text.
+#[derive(Clone, Debug)]
+pub(crate) struct Styles {
+    pub(crate) own: BoxStyle,
+    pub(crate) text: Option<TextStyle>,
+}
+
+/// A property that can move, whatever the type of its value is.
+pub(crate) trait Movable: Sync {
+    fn name(&self) -> &'static str;
+
+    fn affects(&self) -> Affects;
+
+    /// The numbers of the value. `None` if there is nothing between it and others.
+    fn parts(&self, styles: &mut Styles) -> Option<Parts>;
+
+    fn set_parts(&self, styles: &mut Styles, parts: Parts);
+
+    fn copy(&self, from: &mut Styles, to: &mut Styles);
+}
+
+impl<T> Definition<T> {
+    pub(crate) fn has_value(&self, styles: &mut Styles) -> bool {
+        self.value(styles).is_some()
+    }
+
+    fn value<'a>(&self, styles: &'a mut Styles) -> Option<&'a mut T> {
+        match self.field {
+            Field::Box(field) => Some(field(&mut styles.own)),
+            Field::Text(field) => styles.text.as_mut().map(field),
+            Field::Content(_) | Field::Set(_) => None,
+        }
+    }
+}
+
+impl<T: Animate> Movable for Definition<T> {
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn affects(&self) -> Affects {
+        self.affects
+    }
+
+    fn parts(&self, styles: &mut Styles) -> Option<Parts> {
+        self.value(styles)?.parts()
+    }
+
+    fn set_parts(&self, styles: &mut Styles, parts: Parts) {
+        if let Some(value) = self.value(styles) {
+            *value = T::from_parts(parts);
+        }
+    }
+
+    fn copy(&self, from: &mut Styles, to: &mut Styles) {
+        if let (Some(from), Some(to)) = (self.value(from), self.value(to)) {
+            *to = *from;
+        }
+    }
+}
+
+impl fmt::Debug for dyn Movable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
     }
 }
 

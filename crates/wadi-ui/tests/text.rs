@@ -12,7 +12,9 @@ mod random;
 use std::ops::Range;
 
 use random::Random;
-use wadi_ui::{App, BoxStyle, Color, Direction, Headless, MAX_FONT_SIZE, TextStyle, Viewport};
+use wadi_ui::{
+    App, BoxStyle, Color, Direction, Headless, MAX_FONT_SIZE, Property, TextStyle, Viewport,
+};
 
 fn app_with_fonts() -> App {
     let app = App::without_system_fonts();
@@ -75,6 +77,36 @@ fn glyphs_of_many_sizes_do_not_fill_the_memory() {
         most = most.max(allocations::live_bytes() - before);
     }
     assert!(most < 5 * 1024 * 1024, "{most} bytes");
+}
+
+/// Text that is drawn larger is not text in another size. It keeps the letters that it has.
+#[test]
+fn text_that_grows_by_its_scale_needs_no_new_glyphs() {
+    for weight in [400, 700] {
+        let app = app_with_fonts();
+        let mut ui = Headless::new(&app, Viewport::new(300, 80, 1.0).unwrap());
+        let tree = ui.tree_mut();
+        let style = TextStyle {
+            weight,
+            ..TextStyle::default()
+        };
+        let text = "Quick brown fox 今天的笔记 😀";
+        let label = tree.add_label(tree.root(), text, style).unwrap();
+        let mut grow = |first: f32| {
+            let before = allocations::live_bytes();
+            for step in 0..100 {
+                let scale = first + step as f32 / 80.0;
+                ui.tree_mut().set(label, Property::Scale, scale).unwrap();
+                ui.draw().unwrap();
+            }
+            allocations::live_bytes() - before
+        };
+        // The first time also makes room for the largest picture. The scales after it are all new.
+        grow(0.5);
+        let more = grow(0.505);
+        assert_eq!((ui.counters().shaped, ui.counters().layouts), (1, 1));
+        assert!(more < 1024, "{more} bytes");
+    }
 }
 
 #[test]

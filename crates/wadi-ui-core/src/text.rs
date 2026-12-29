@@ -98,6 +98,11 @@ impl TextStyle {
         Err(TreeError::InvalidStyle { property })
     }
 
+    /// Like [`BoxStyle::make_usable`](crate::BoxStyle).
+    pub(crate) fn make_usable(&mut self) {
+        self.size = self.size.clamp(0.1, MAX_FONT_SIZE);
+    }
+
     fn limit(&self) -> usize {
         self.max_lines.map_or(usize::MAX, |lines| lines as usize)
     }

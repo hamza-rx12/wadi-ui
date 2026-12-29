@@ -30,9 +30,10 @@ use wadi_ui::wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wadi_ui::wayland_client::protocol::{wl_registry::WlRegistry, wl_surface::WlSurface};
 use wadi_ui::wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use wadi_ui::{
-    App, BoxStyle, Color, Cursor, Direction, Event, Headless, Insets, Justify, Length, Modifiers,
-    PopupOptions, Property, Reply, RoleEvent, Shortcut, Signal, SurfaceRole, TextStyle, Tree,
-    Viewport, WaylandError, Window, WindowError, WindowOptions, XdgPopup,
+    App, BoxStyle, Color, Cursor, Curve, Direction, Event, Headless, Insets, Justify, Length,
+    Modifiers, Motion, Offset, PopupOptions, Property, Reply, RoleEvent, Shortcut, Signal,
+    SurfaceRole, TextStyle, Tree, Viewport, WaylandError, Window, WindowError, WindowOptions,
+    XdgPopup,
 };
 
 const PAPER: Color = Color::rgb(244, 241, 234);
@@ -1292,4 +1293,146 @@ fn a_picture_that_is_there_wakes_the_loop() {
     let _timer = session.app.after(after, move || late.set(true));
     session.app.turn(Some(2 * after)).unwrap();
     assert!(!is_late.get());
+}
+
+/// A window with a card that moves when `there` changes.
+fn moving_card(session: &mut Session, motion: Motion) -> (Window, Signal<bool>) {
+    let there = session.app.signal(false);
+    let window = session.open(&options(150, 100));
+    window.tree(|tree| {
+        let style = BoxStyle {
+            width: Length::Px(20.0),
+            height: Length::Px(20.0),
+            background: ORANGE,
+            ..BoxStyle::default()
+        };
+        let card = tree.add(tree.root(), style).unwrap();
+        let offset = |there: &bool| Offset::new(if *there { 100.0 } else { 0.0 }, 0.0);
+        tree.bind(card, Property::Offset, there.map(offset))
+            .unwrap();
+        tree.animate(card, Property::Offset, motion).unwrap();
+    });
+    session.settle();
+    (window, there)
+}
+
+/// Lets both sides work until this time is over, with a compositor that shows a picture every
+/// `rate`.
+fn watch(session: &mut Session, time: Duration, rate: Duration) {
+    let start = Instant::now();
+    while start.elapsed() < time {
+        session.app.turn(Some(rate)).unwrap();
+        std::thread::sleep(rate);
+        session.compositor.desk.hide(false);
+        session.compositor.desk.is_hidden = true;
+        session.compositor.turn();
+    }
+    session.compositor.desk.hide(false);
+    assert_eq!(session.compositor.desk.mistakes, [""; 0]);
+}
+
+/// The first column of the picture that has something orange in it.
+fn left_of_card(session: &Session) -> Option<usize> {
+    let sheet = &session.compositor.desk.surfaces[0];
+    let row = &sheet.screen[..sheet.size.0 as usize * 4];
+    row.as_chunks::<4>()
+        .0
+        .iter()
+        .position(|p| *p == [45, 98, 196, 255])
+}
+
+#[test]
+fn the_compositor_drives_the_motion_and_then_everything_sleeps() {
+    let mut session = Session::new(EVERYTHING);
+    let time = Duration::from_millis(120);
+    let (window, there) = moving_card(&mut session, Motion::over(time, Curve::Linear));
+    let before = window.counters();
+    there.set(true);
+    watch(&mut session, time * 2, Duration::from_millis(8));
+    let after = window.counters();
+    assert_eq!(left_of_card(&session), Some(100));
+    let frames = after.frames - before.frames;
+    // How many depends on how busy the computer is, but there are some, and never more than asked for.
+    assert!((2..=16).contains(&frames), "{frames} frames");
+    assert_eq!(after.layouts, before.layouts);
+    // Nothing is left of it, not even a commit.
+    session.settle();
+    let (wakeups, requests) = (session.app.wakeups(), session.compositor.desk.requests);
+    let (start, pause) = (Instant::now(), Duration::from_millis(100));
+    session.app.turn(Some(pause)).unwrap();
+    assert!(start.elapsed() >= pause);
+    assert_eq!(session.app.wakeups(), wakeups + 1);
+    assert_eq!(session.compositor.desk.requests, requests);
+}
+
+#[test]
+fn a_motion_that_shows_nothing_new_yet_asks_for_the_next_frame() {
+    let mut session = Session::new(EVERYTHING);
+    let (window, there) = moving_card(&mut session, Motion::over(DAY, Curve::Linear));
+    let sheet = &session.compositor.desk.surfaces[0];
+    let (pictures, commits) = (sheet.pictures, sheet.commits);
+    let frames = window.counters().frames;
+    there.set(true);
+    for _ in 0..10 {
+        session.app.turn(Some(Duration::ZERO)).unwrap();
+        session.compositor.turn();
+    }
+    // Each answer of the compositor made it look once, and there is no other reason to look.
+    let sheet = &session.compositor.desk.surfaces[0];
+    assert_eq!(sheet.pictures, pictures);
+    let asked = sheet.commits - commits;
+    assert!((4..=10).contains(&asked), "{asked} commits");
+    assert_eq!(window.counters().frames, frames);
+    session.compositor.desk.hide(true);
+    for _ in 0..3 {
+        session.app.turn(Some(Duration::ZERO)).unwrap();
+        session.compositor.turn();
+    }
+    let commits = session.compositor.desk.surfaces[0].commits;
+    let (start, pause) = (Instant::now(), Duration::from_millis(100));
+    session.app.turn(Some(pause)).unwrap();
+    assert!(start.elapsed() >= pause);
+    session.compositor.turn();
+    assert_eq!(session.compositor.desk.surfaces[0].commits, commits);
+}
+
+const DAY: Duration = Duration::from_secs(86_400);
+
+#[test]
+fn a_hidden_window_sleeps_and_its_motion_is_over_when_it_is_shown() {
+    let mut session = Session::new(EVERYTHING);
+    let time = Duration::from_millis(60);
+    let (window, there) = moving_card(&mut session, Motion::over(time, Curve::Linear));
+    // The compositor answers to the first frame of the motion, and then to nothing any more.
+    there.set(true);
+    session.app.turn(Some(Duration::ZERO)).unwrap();
+    session.compositor.turn();
+    session.compositor.desk.hide(true);
+    for _ in 0..3 {
+        session.app.turn(Some(Duration::ZERO)).unwrap();
+        session.compositor.turn();
+    }
+    let (frames, wakeups) = (window.counters().frames, session.app.wakeups());
+    let start = Instant::now();
+    session.app.turn(Some(time * 3)).unwrap();
+    assert!(start.elapsed() >= time * 3);
+    assert_eq!(session.app.wakeups(), wakeups + 1);
+    assert_eq!(window.counters().frames, frames);
+    // One picture brings it to its end.
+    session.compositor.desk.hide(false);
+    session.settle();
+    assert_eq!(window.counters().frames, frames + 1);
+    assert_eq!(left_of_card(&session), Some(100));
+}
+
+#[test]
+fn motion_can_be_turned_off_for_the_whole_application() {
+    let mut session = Session::new(EVERYTHING);
+    let (window, there) = moving_card(&mut session, Motion::spring(DAY, 0.0));
+    session.app.reduce_motion(true);
+    let frames = window.counters().frames;
+    there.set(true);
+    session.settle();
+    assert_eq!(window.counters().frames, frames + 1);
+    assert_eq!(left_of_card(&session), Some(100));
 }

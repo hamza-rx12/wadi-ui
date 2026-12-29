@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crate::pixels::Span;
+use crate::pixels::{Span, Transform};
 use crate::text::Glyphs;
 use crate::{Color, ElementId, pixels};
 
@@ -112,6 +112,9 @@ pub struct Command {
     /// Every pixel that it can change. It is inside of the picture and of all clips around it.
     /// The start and the end of a group have the same.
     pub bounds: PixelRect,
+    /// Where the shape goes, or `None` if it stays where its numbers say. The bounds are not part
+    /// of the shape, they count in the picture.
+    pub transform: Option<Arc<Transform>>,
     pub(crate) element: ElementId,
     /// For the start of a group: the place of its end in the list.
     pub(crate) end: usize,
@@ -126,6 +129,7 @@ impl Command {
         Self {
             shape,
             bounds,
+            transform: None,
             element: ElementId::NONE,
             end: 0,
         }
@@ -135,7 +139,8 @@ impl Command {
 impl PartialEq for Command {
     /// Whether both draw the same. They can come from different elements.
     fn eq(&self, other: &Self) -> bool {
-        (self.bounds, &self.shape) == (other.bounds, &other.shape)
+        (self.bounds, &self.shape, &self.transform)
+            == (other.bounds, &other.shape, &other.transform)
     }
 }
 

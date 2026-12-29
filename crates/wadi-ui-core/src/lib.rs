@@ -20,6 +20,8 @@ mod ink;
 mod input;
 mod layout;
 mod list;
+mod motion;
+mod moves;
 mod pixels;
 mod property;
 mod state;
@@ -40,10 +42,14 @@ pub use input::{
     Bounds, Button, Cursor, Event, Input, Key, KeyCode, KeyPress, Modifiers, Pointer, Reply,
     Scroll, Shortcut, States,
 };
-pub use pixels::{MAX_PIXELS, Margin, Samples, Viewport, ViewportError, jpeg_extent};
+pub use motion::{Animate, Curve, Motion};
+pub use pixels::{MAX_PIXELS, Margin, Samples, Transform, Viewport, ViewportError, jpeg_extent};
 pub use property::Property;
 pub use state::{Derived, Runtime, Signal};
-pub use style::{Align, BoxStyle, Color, Direction, Insets, Justify, Length, MAX_LENGTH, Shadow};
+pub use style::{
+    Align, BoxStyle, Color, Direction, Insets, Justify, Length, MAX_LENGTH, MAX_SCALE, Offset,
+    Shadow,
+};
 pub use text::{Font, FontFamily, Glyph, GlyphRun, Glyphs, MAX_FONT_SIZE, TextAlign, TextStyle};
 pub use tree::{MAX_DEPTH, Role, Tree, TreeError};
 pub use view::{Counters, Frame, View};
