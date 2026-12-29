@@ -13,8 +13,9 @@ kept outside of this repository.
 | U06 | Pointer, keyboard and focus | Done |
 | U07 | Popups, menus, tooltips and monitors | Done |
 | U08 | Images and icons | Done |
+| U09 | Animation | Ready for review |
 
-U09 to U15 follow: animation, lists, text fields, the GPU, desktop
+U10 to U15 follow: lists, text fields, the GPU, desktop
 windows, accessibility and the first release.
 
 ## What works now
@@ -23,6 +24,9 @@ windows, accessibility and the first release.
 - SVG icons in one colour or in their own, also in menus.
 - Pictures from PNG, JPEG and SVG files or from pixels, fitted or cropped to their box. They load on
   another thread, and stay within a limit.
+- Position, scale, rotation, opacity, colours and sizes that move to new values, by a time and a curve or
+  by a spring. Elements appear and leave with a motion, and glide when others make room. One switch
+  turns all of it off.
 - Labels in Latin, Arabic, Chinese and emoji, also mixed. They wrap, or end with an ellipsis
   after a number of lines. Family, size, weight, colour and alignment can be set.
 - State in signals and derived values. Bindings connect it to single properties, and lists follow
@@ -395,11 +399,50 @@ filters are refused, which is why the icon of `btop` is missing. After that, 3 m
 of real icons caused no panic, and none took longer than 1.7 seconds. An icon cannot open other files,
 and its text is not drawn.
 
+## Decisions in U09
+
+**A motion belongs to a property, not to a change.** `Tree::animate` says once how a property gets to
+new values. Bindings and handlers set values like before, and `Tree::style` returns the new one at once.
+So nothing of the application runs while something moves.
+
+**Each place on the way is computed from the time since the start.** Nothing adds up small steps. The
+tests see the same pictures at 1000 and 100 frames per second and with uneven ones, and a frame that
+comes a day late shows the end. A spring uses the exact formula of a weight with friction, and ends when
+less than 1/3800 of the way is left.
+
+**A new end takes over the place and the speed.** Of the old speed nothing is left after a quarter of a
+second. Without this limit, a motion of 10 seconds after one of 50 ms went 30 times too far.
+
+**The compositor is the clock.** While something moves, each frame asks for the next one, also if no pixel
+changed in it. A hidden window gets no answer, so it sleeps. What began before is over when it is shown
+again. There is no timer.
+
+**A removed element is gone for the application at once.** What can still be seen of it has new handles
+that nobody knows, and no bindings or functions. It takes no room, no click and no focus. Otherwise
+every function of an application would have to ask whether its element is only half there. At most 64 can
+be on their way out in one window, because a hidden one has no frames in which they could end.
+
+**`animate_place` moves pictures of the old layout, not the layout.** One layout runs, and then the element
+is drawn at a distance that goes to 0. So a list with 100 rows that make room needs one layout and
+not 20.
+
+**Positions are whole pixels.** Text stays sharp and keeps its letters. Only scale and rotation use
+the transforms of the painter. Letters are drawn without hints there, because `glifo` keeps those with
+hints for each size. 100 sizes took 3.4 MB of letters with them and none without.
+
+**What is scaled or turned is drawn from its left side.** `vello_cpu` adds up places in pictures and along
+slanted edges from the first pixel that it draws. A partial drawing that began in the middle
+differed by 1 of 255 in 7 of 1500 pictures. It can also draw a faint pixel beside a slanted edge, so these
+shapes are cut at their bounds.
+
+**Pictures wait for the last size.** While any size moves, an element keeps the picture that it has. Otherwise
+each frame would load the file once more.
+
 ## Dependencies
 
 All are maintained and under permissive licences, like everything they bring along. The
 library uses 121 crates of others. In U01 it was 27, and 82 before there were windows. The
-stripped notes example has 6.4 MiB, up from 5.2 in U07. Most of it comes from `parley`, with
+stripped notes example has 6.5 MiB, up from 5.2 in U07. Most of it comes from `parley`, with
 the tables of Unicode, and from `resvg`.
 
 | Crate | Licence | For | Instead of |
@@ -421,6 +464,16 @@ the tables of Unicode, and from `resvg`.
 
 ## Known gaps
 
+- A length cannot move from or to `Length::Auto`, because nobody knows its pixels before the layout. It
+  jumps. Shadows, alignment and everything else that `Animate` does not list jump too.
+- Nothing tells the application that a motion is over.
+- Windows and popups appear and close without a motion of their own. Their content can move.
+- A motion that begins shows its first new pixel one frame after the change.
+- Letters lose their hints while they are scaled or turned. They can move by a part of a pixel when that
+  ends.
+- An element that leaves keeps its place in its parent. If the parent gets smaller and clips, it is cut
+  off.
+- A shadow is most of the work for a small panel that slides, because it is computed again for each frame.
 - Touch, gestures, and drag and drop are missing. Dead keys and input methods come with text fields
   (U11).
 - Two seats, for two people at one computer, work like one: they share the focus and the states.

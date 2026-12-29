@@ -166,6 +166,33 @@ app.set_image_limit(32 * 1024 * 1024)?;
 - A file that is damaged, or asks for too much memory or time, ends in an error that `Tree::image_status`
   returns. It costs no other picture anything.
 
+## Motion
+
+Since U09 an application says once how something moves:
+
+```rust
+let quick = Motion::over(Duration::from_millis(150), Curve::EaseOut);
+let soft = Motion::spring(Duration::from_millis(350), 0.0);
+
+tree.animate(card, Property::Background, quick)?; // every new value from now on, also from a binding
+tree.enter_from(card, Property::Opacity, 0.0, quick)?; // now
+tree.leave_to(card, Property::Opacity, 0.0, quick)?; // when it is removed
+tree.animate_place(card, soft)?; // when others come and go
+app.reduce_motion(true); // everywhere, also for what is on its way
+```
+
+- What moves can be turned around at any time. It goes on from where it is and as fast as it is.
+- `Property::Offset`, `Scale` and `Rotation` change only how an element is drawn, with everything inside of
+  it. The others do not give way. The pointer finds it where it is drawn, and gets positions as if it
+  was not turned.
+- Sizes, paddings and the size of a font can move too. They need a layout for each frame.
+- A removed element is gone at once: its handle, its functions, and its place in the layout. Only its
+  picture stays until it has left.
+- An element that appears can have the focus and take clicks from the start. One that fades out has lost
+  the focus already.
+- Opacity fades an element as one picture, so nothing shines through from behind its parts.
+- Time only comes with the frames of the compositor. In `Headless`, only `advance` moves it.
+
 ## From a change to pixels
 
 ```
@@ -177,6 +204,7 @@ Each step runs only for elements that carry its mark.
 | A change of | Text | Layout | Area to draw |
 |---|---|---|---|
 | Colour, radius, opacity | - | - | the element |
+| Offset, scale, rotation | - | - | the element, where it was and where it is |
 | Size, padding, gap, clip | - | from the nearest part with a fixed size | what looks different |
 | Text, font | this label | from the nearest part with a fixed size | what looks different |
 | Order of children | - | from the nearest part with a fixed size | what looks different |
@@ -185,7 +213,7 @@ Each step runs only for elements that carry its mark.
 Since U04 the areas come from the result and not from the marks. The new list of draw commands
 is compared with the last one, and the places of all commands that are not in both are drawn
 again. So a mark that is missing or too much can cost time but cannot leave old pixels behind.
-Position and scrolling come with their first user.
+Scrolling comes with its first user.
 
 ## Partial drawing
 
@@ -268,7 +296,9 @@ the picture. That would turn the expensive text case into the cheap picture case
 - The process waits for events, one timer for the next known deadline, or a message. It has
   no periodic work.
 - A frame is requested only when something changed, and only drawn when the compositor asks.
-- A hidden window gets no frames, so its animations end.
+- A hidden window gets no frames, so its motions do not wake it. They are over when it is shown again.
+- After the last frame of a motion there is one more wakeup, for the answer of the compositor, and then
+  none.
 - Clocks wait for the next moment at which the shown text changes, not one second.
 - A blinking text cursor stops after a few quiet seconds.
 - A window that was quiet for five seconds gives its second buffer back. At 2880x1800 it takes

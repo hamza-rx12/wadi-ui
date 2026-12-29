@@ -256,6 +256,15 @@ These decide pass or fail in the tests.
 | 1000 movements over a box that changes its colour | 1 | 1 | 0 | the box |
 | The ring appears | 1 | not tested | 0 | the box with its ring |
 
+| Motion | Layouts | Frames | Pixels painted |
+| --- | --- | --- | --- |
+| A box of 20x20 that slides by 5 pixels in each frame | 0 | 1 for each new place | 25x20 for each |
+| A size that grows in 20 frames, above another box | 20 | 20 | not tested |
+| A row that glides after one before it was removed | 1 | 1 for each new place | not tested |
+| Text that is scaled 100 times | 0 | 100 | not tested, but it shapes nothing and makes no new letters |
+| After the last picture | 0 | 0 | 0, and 1 wakeup for the answer of the compositor |
+| In a hidden window | 0 | 0 | 0, and no wakeup |
+
 | Popups | Left behind |
 | --- | --- |
 | 1000 popups, closed in four ways, also before their first picture | no element, function, timer or wakeup |
@@ -333,10 +342,67 @@ It has icons on a button and in its menus now. In the hidden session from above 
 | --- | --- | --- | --- | --- | --- |
 | U07 | 5.2 MiB | 9.4 MiB | 7.8 MiB | 3.2 MiB | 0 |
 | U08 | 6.4 MiB | 10.5 MiB | 8.9 MiB | 3.3 MiB | 0 |
+| U08, on the day of U09 | 6.4 MiB | 12.1 MiB | 10.2 MiB | 2.85 MiB | 0 |
+| U09 | 6.5 MiB | 12.1 MiB | 10.2 MiB | 2.86 MiB | 0 |
 
-- The limit of 12 MiB holds. The 1.1 MiB more are parts of the program file, most of them `resvg`. The
-  system can drop these at any time.
+- U09 needs no more than U08, measured in turns. Both were 1.6 MiB above the older number, and so 0.1 MiB
+  above the limit of 12. Up to 1.9 MiB are pages of font files, mostly the Chinese one. The system counts a part
+  of them for each program that has them open, and on that day probably fewer others had. In two
+  single runs they took 1.2 and 1.9 MiB, and the totals were 11.2 and 11.9.
+- The 1.1 MiB that U08 needs more than U07 are parts of the program file, most of them `resvg`. The system
+  can drop these at any time.
 - One of the six runs of U08 had 12.6 MiB. The 2.2 MiB more were neither written by the program nor part
   of its file. Probably they are fonts that no other program had open at that moment.
 - One changed label among 74 elements takes 68 us and took 67 before. A changed colour takes 41 and
   took 39. The limit is 200.
+
+## Motion
+
+`taskset -c 0 cargo bench --bench motion`: the processor time for each frame of a panel that moves, from the
+time of the frame to its pixels. The screen has 2880x1800 pixels at scale 1.6, so the panels have
+672x192 and 1440x960. The processor was limited to 2 GHz. At 60 Hz there are 16.7 ms for each frame.
+
+| Median, and 99 % are below | 420x120, 3 labels | 900x600, 20 labels |
+| --- | --- | --- |
+| Slides | 2.4 and 2.4 ms | 7.8 and 8.2 ms |
+| Fades, as a whole | 2.6 and 2.6 ms | 9.0 and 9.4 ms |
+| Changes its colour | 0.5 and 0.5 ms | 3.3 and 3.4 ms |
+| Is scaled | 2.1 and 2.6 ms | 7.0 and 8.4 ms |
+| Grows, with a layout for each frame | 2.2 and 2.5 ms | 5.6 and 5.9 ms |
+
+- The core needs 2 to 19 us of that. The rest is painting.
+- Both panels have a soft shadow. A change of the colour draws all pixels of the panel but not its shadow. So
+  for the small panel the shadow is most of the time.
+
+The same panels slide for one second in hidden sessions, `scripts/test-sessions.sh` and the test
+`a_panel_slides_at_the_rate_of_the_monitor`:
+
+| Compositor | Window | Panel | Pictures | Longest time between two | Processor for each |
+| --- | --- | --- | --- | --- | --- |
+| Sway, scale 1.6 | 2880x1800 | 420x120 | 61 in 983 ms | 17.8 ms | 2.0 ms |
+| | | 900x600 | 62 in 998 ms | 17.9 ms | 6.7 ms |
+| River with Wadi | 764 wide | 420x120 | 62 in 997 ms | 17.3 ms | 1.1 ms |
+| | | 900x600 | 62 in 986 ms | 17.2 ms | 2.0 ms |
+| Wadi | 1200x660 | 420x120 | 64 in 997 ms | 17.3 ms | 1.1 ms |
+| | | 900x600 | 64 in 1000 ms | 17.1 ms | 3.6 ms |
+
+- **No frame was missed.** A missed one would make a pause of about 32 ms. These hidden monitors have a picture
+  every 16 ms, a little more often than 60 times in a second.
+- No real monitor was used, and none with 120 Hz. There the large panel would have 8.3 ms, which is not enough
+  at 2 GHz if it also fades.
+
+Measured in turns with U08 on the same day, medians of 3 rounds:
+
+| | U08 | U09 |
+| --- | --- | --- |
+| One text among 100 elements, all steps | 72.0 us | 73.6 us |
+| One colour among 100 elements, all steps | 44.3 us | 44.8 us |
+| One colour among 100 and 2000 boxes, commands | 12.6 and 234 us | 13.9 and 260 us |
+| One size among 2000 boxes, with layout | 269 us | 293 us |
+| Paint everything, 1440x900 with 100 elements | 2.43 ms | 2.38 ms |
+| An element without a binding or name, of 2000 | 684 bytes | 709 bytes |
+
+- An element that stands still costs 12 ns more for each frame that makes commands, and 25 bytes: its style has three
+  more properties, and its command has room for a transform.
+- 37 faults were put into the motion code on purpose. The tests noticed 30, and with better tests all of
+  them.
