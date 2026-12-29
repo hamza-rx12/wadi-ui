@@ -14,7 +14,7 @@ kept outside of this repository.
 | U07 | Popups, menus, tooltips and monitors | Done |
 | U08 | Images and icons | Done |
 | U09 | Animation | Done |
-| U10 | Scrolling and long lists | Ready for review |
+| U10 | Scrolling and long lists | Done |
 
 U11 to U15 follow: text fields, the GPU, desktop windows, accessibility and the first release.
 
