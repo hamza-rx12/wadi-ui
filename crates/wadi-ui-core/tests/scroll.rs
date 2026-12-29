@@ -983,6 +983,37 @@ fn a_position_is_found_whatever_the_heights_are() {
 }
 
 #[test]
+fn a_short_list_that_is_turned_around_has_all_its_rows() {
+    let style = BoxStyle {
+        gap: 6.3,
+        padding: Insets::all(9.0),
+        ..BoxStyle::default()
+    };
+    for count in 6..14 {
+        for at in 0..count {
+            let mut stage = Stage::new(120, 200, 1.6);
+            let all = stage.runtime.signal(plain(count));
+            let (list, _) = list(&mut stage, &all, style);
+            stage.tree().scroll_to(list, 1.0).unwrap();
+            stage.rest();
+            let new = Item {
+                id: 99,
+                height: 20.0,
+            };
+            all.update(|all| all.insert(at, new));
+            stage.rest();
+            // The same numbers are wanted as before, but the rows are others.
+            all.update(|all| all.reverse());
+            stage.rest();
+            stage.input(Input::PointerMove { x: 9.0, y: 9.0 });
+            stage.wheel(-1.0);
+            stage.rest();
+            compare_with_new(&mut stage, list, &all, style, &format!("{count} {at}"));
+        }
+    }
+}
+
+#[test]
 fn a_row_that_is_held_stays() {
     let mut stage = Stage::new(200, 200, 1.0);
     let all = stage.runtime.signal(plain(1000));

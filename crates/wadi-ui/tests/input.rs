@@ -900,6 +900,36 @@ fn a_scrollbar_can_be_dragged() {
 }
 
 #[test]
+fn a_jump_in_a_list_of_mixed_heights_takes_one_picture() {
+    let (_, mut ui) = window(1.0);
+    let tree = ui.tree_mut();
+    let style = BoxStyle {
+        grow: 1.0,
+        ..BoxStyle::default()
+    };
+    let list = tree.add(tree.root(), style).unwrap();
+    let items: std::rc::Rc<[usize]> = (0..100_000).collect();
+    let row = |tree: &mut Tree, row, number: &Derived<usize>| {
+        let high = [4.0, 30.0, 170.0][number.get() * 7919 % 101 % 3];
+        tree.set(row, Property::Height, Length::Px(high))
+    };
+    tree.bind_long_list(list, move || items.clone(), |number| *number, row)
+        .unwrap();
+    let place = tree.scrolled(list).unwrap();
+    ui.draw().unwrap();
+    let mut late = Vec::new();
+    for step in 0..100 {
+        let position = (step * 37 % 100) as f32 / 100.0 + 0.003;
+        ui.tree_mut().scroll_to(list, position).unwrap();
+        ui.draw().unwrap();
+        if (place.get().position - position).abs() > 0.00002 {
+            late.push(position);
+        }
+    }
+    assert!(late.len() <= 2, "{late:?}");
+}
+
+#[test]
 fn the_thumb_stays_with_the_pointer_while_a_list_looks_for_the_place() {
     let (_, mut ui) = window(1.0);
     let tree = ui.tree_mut();

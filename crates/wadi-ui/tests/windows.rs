@@ -1518,8 +1518,8 @@ fn a_list_goes_on_after_the_fingers_and_then_everything_sleeps() {
     let stick = AxisSource::Continuous;
     for time in [9300, 9308, 9316] {
         session.compositor.desk.slide(stick, time, 20.0);
+        session.settle();
     }
-    session.settle();
     let before = top(&session);
     session.compositor.desk.stop_sliding(stick, 9320);
     session.settle();

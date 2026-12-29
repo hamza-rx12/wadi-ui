@@ -459,7 +459,9 @@ ones.
 **A place in the middle is searched for.** A thumb that is dragged to 70 % asks for a position, and
 which row is there depends on the heights of the rows around it. The list builds a page, looks where
 that is, and corrects it. In 400 jumps over 100,000 rows of mixed heights, 83 % took at most three
-rounds of building and layout, and 99 % at most eight. More than eight wait for the next frame.
+rounds of building and layout, and 99 % at most eight. More than eight wait for the next frame. In
+a list whose parts have rows of 2, 500 and 4 to 170 pixels, the worst of 100 jumps took 31 rounds,
+so four frames. It always arrives, and the thumb stays with the pointer meanwhile.
 
 **A row that goes out of sight is removed.** It is not kept for another item, because then every row
 would have to forget what it was. What has to last belongs into the state of the application. A row

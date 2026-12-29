@@ -207,7 +207,8 @@ tree.bind_long_list(list, move || items.get(), |id| *id, |tree, row, id| {
 tree.choose_with_keys(list, move || items.get(), |id| *id, &chosen)?;
 ```
 
-- The children of an area that scrolls are as high as they like to be. What does not fit is cut off.
+- The children of an area that scrolls are as high as they like to be, in a row too. What does not fit
+  is cut off. Content that is centred or at the end begins at the start as soon as it is too high.
 - A wheel or touchpad scrolls the innermost area under the pointer that still can. Keys scroll what
   has the focus. An application can answer the event itself with `Reply::Stop`.
 - When the focus moves by keyboard, everything around the new place scrolls so that it can be seen.
