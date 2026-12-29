@@ -558,8 +558,8 @@ fn a_text_with_a_zero_does_no_harm() {
 fn the_other_application_wakes_a_window_that_sleeps() {
     let long = "a".repeat(200_000);
     let mut form = Form::new([&long, ""], Field::default());
-    let soon = Duration::from_millis(30);
-    let second = Duration::from_secs(1);
+    let ms = Duration::from_millis;
+    let soon = ms(30);
 
     form.ctrl(keymap::A);
     let desk = &mut form.session.compositor.desk;
@@ -571,10 +571,12 @@ fn the_other_application_wakes_a_window_that_sleeps() {
         pipe.read_to_string(&mut text).unwrap();
         text.len()
     });
+    // The pipe has to be filled three more times. Without waking up for that, each would take one
+    // sleep. The other application can end during one, so this one may be too much.
     let start = Instant::now();
     while !reader.is_finished() {
-        form.session.app.turn(Some(second)).unwrap();
-        assert!(start.elapsed() < second);
+        form.session.app.turn(Some(ms(800))).unwrap();
+        assert!(start.elapsed() < ms(2000));
     }
     assert_eq!(reader.join().unwrap(), long.len());
 
@@ -588,8 +590,8 @@ fn the_other_application_wakes_a_window_that_sleeps() {
     });
     let start = Instant::now();
     while form.texts[1].with(String::is_empty) {
-        form.session.app.turn(Some(second)).unwrap();
-        assert!(start.elapsed() < second);
+        form.session.app.turn(Some(ms(4000))).unwrap();
+        assert!(start.elapsed() < ms(3500));
     }
     writer.join().unwrap();
     assert_eq!(form.texts[1].get(), "late");

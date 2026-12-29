@@ -2,6 +2,8 @@
 
 #![allow(missing_docs)]
 
+#[path = "../../../tests/support/allocations.rs"]
+mod allocations;
 #[path = "../../../tests/support/fonts.rs"]
 mod fonts;
 #[path = "../../../tests/support/random.rs"]
@@ -1877,4 +1879,36 @@ fn an_input_method_deletes_on_both_sides() {
     // More than there is.
     delete(&mut desk, (usize::MAX, usize::MAX), "");
     desk.expect("|");
+}
+
+/// A shaped line takes some KB, and only the field with the focus needs it.
+#[test]
+fn a_field_without_the_focus_keeps_no_line() {
+    let mut desk = Desk::new("");
+    let fields: Vec<_> = (0..50)
+        .map(|_| {
+            let text = desk.runtime.signal("The quick brown fox jumps".to_owned());
+            let tree = desk.tree();
+            let root = tree.root();
+            let style = TextStyle::default();
+            tree.add_field(root, &text, style, Field::default())
+                .unwrap()
+        })
+        .collect();
+    let visit_all = |desk: &mut Desk| {
+        for field in &fields {
+            desk.tree().focus(Some(*field)).unwrap();
+            desk.draw();
+            // This needs to know where the letters are.
+            desk.press("left");
+            desk.draw();
+        }
+        allocations::live_bytes()
+    };
+    desk.draw();
+    let before = allocations::live_bytes();
+    let after = visit_all(&mut desk);
+    let each = (after - before) / fields.len() as i64;
+    assert!(each < 200, "{each} bytes for each field");
+    assert!(visit_all(&mut desk) <= after + 1000);
 }
