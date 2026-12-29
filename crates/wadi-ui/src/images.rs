@@ -101,16 +101,27 @@ impl State {
         }
     }
 
+    /// Drops the pictures that nobody shows, the oldest first. If that is not enough, all stay.
     fn make_room(&mut self, limit: usize) -> bool {
-        while self.stats.bytes > limit {
-            let unused = self
-                .entries
-                .iter()
-                .filter(|(_, e)| Arc::strong_count(&e.load) == 1);
-            let Some((key, _)) = unused.min_by_key(|(_, e)| e.used) else {
-                return false;
-            };
-            self.remove(&key.clone());
+        let mut excess = self.stats.bytes.saturating_sub(limit);
+        if excess == 0 {
+            return true;
+        }
+        let entries = self.entries.iter();
+        let unused = entries.filter(|(_, entry)| Arc::strong_count(&entry.load) == 1);
+        let mut unused: Vec<_> = unused
+            .map(|(key, entry)| (entry.used, entry.bytes, key.clone()))
+            .collect();
+        if unused.iter().map(|(_, bytes, _)| bytes).sum::<usize>() < excess {
+            return false;
+        }
+        unused.sort_unstable_by_key(|(used, ..)| *used);
+        for (_, bytes, key) in unused {
+            if excess == 0 {
+                break;
+            }
+            self.remove(&key);
+            excess = excess.saturating_sub(bytes);
         }
         true
     }

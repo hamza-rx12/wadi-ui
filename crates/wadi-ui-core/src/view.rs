@@ -13,9 +13,9 @@ use crate::layout;
 use crate::pixels::{self, ChildSpans, MAX_PIXELS, Margin, Span, Viewport};
 use crate::state::Runtime;
 use crate::tree::{Element, Tree};
-use crate::{Color, Image, ImageLoad, ImageStatus, Shadow};
+use crate::{Color, Image, ImageError, ImageLoad, ImageStatus, Shadow};
 
-type Waiting = std::sync::Weak<std::sync::OnceLock<Result<crate::Raster, crate::ImageError>>>;
+type Waiting = std::sync::Weak<std::sync::OnceLock<Result<crate::Raster, ImageError>>>;
 type Load<'a> = dyn FnMut(&Image, (u32, u32)) -> ImageLoad + 'a;
 
 /// How long [`View::show_changes`] colours an area, and with what.
@@ -93,8 +93,13 @@ pub struct View {
     commands: Vec<Command>,
     /// The commands of the last frame, and its size. The memory is used in turns.
     last_commands: Vec<Command>,
+    /// The pictures in the last frame, and the number of that frame.
     images: Vec<ElementId>,
+    collected: u64,
+    /// Those of them that are not loaded yet.
     waiting: Vec<Waiting>,
+    /// Those that had no room, with their size.
+    refused: Vec<(ElementId, (u32, u32))>,
     last_size: Option<(u32, u32)>,
     changed: Areas,
     show_changes: bool,
@@ -118,7 +123,9 @@ impl View {
             last_commands: Vec::new(),
             last_size: None,
             images: Vec::new(),
+            collected: 0,
             waiting: Vec::new(),
+            refused: Vec::new(),
             changed: Areas::new(),
             show_changes: false,
             flashes: Vec::new(),
@@ -148,6 +155,7 @@ impl View {
         self.last_size = None;
         self.images.clear();
         self.waiting.clear();
+        self.refused.clear();
         std::mem::replace(&mut self.tree, new)
     }
 
@@ -280,6 +288,8 @@ impl View {
             let is_flash = |command: &Command| command.element == ElementId::NONE;
             self.commands.retain(|command| !is_flash(command));
         }
+        // Another window can have made room meanwhile.
+        self.ask_again(&mut load);
         if std::mem::take(&mut self.tree.changed)
             || self
                 .waiting
@@ -310,17 +320,9 @@ impl View {
     /// Makes the commands, and finds out where they differ from the last ones.
     fn collect(&mut self, size: (u32, u32), load: &mut Load<'_>) {
         self.waiting.clear();
-        for id in self.images.drain(..) {
-            if let Some(picture) = self
-                .tree
-                .elements
-                .get_mut(id)
-                .and_then(Element::picture_mut)
-            {
-                picture.status = ImageStatus::Hidden;
-                picture.load = None;
-            }
-        }
+        self.refused.clear();
+        self.collected += 1;
+        let before = std::mem::take(&mut self.images);
         std::mem::swap(&mut self.commands, &mut self.last_commands);
         self.commands.clear();
         if self.last_size != Some(size) {
@@ -333,7 +335,9 @@ impl View {
         let mut collector = Collector {
             load,
             images: &mut self.images,
+            collected: self.collected,
             waiting: &mut self.waiting,
+            refused: &mut self.refused,
             elements: &mut self.tree.elements,
             scale: self.viewport.scale(),
             ring,
@@ -351,7 +355,37 @@ impl View {
         let picture = PixelRect::sized(size.0, size.1);
         collector.visit(root, x, y, picture);
         collector.changes.skip_to(self.last_commands.len());
+        // They hold pictures too.
         self.last_commands.clear();
+        // Only now, because those that stay must not lose their place to new ones.
+        for id in before {
+            let element = self.tree.elements.get_mut(id);
+            let picture = element.and_then(Element::picture_mut);
+            if let Some(picture) = picture.filter(|picture| picture.seen != self.collected) {
+                picture.status = ImageStatus::Hidden;
+                picture.load = None;
+            }
+        }
+        self.ask_again(load);
+    }
+
+    /// Asks for the pictures that had no room, in their order, until one has none again.
+    fn ask_again(&mut self, load: &mut Load<'_>) {
+        let mut asked = 0;
+        for &(id, size) in &self.refused {
+            let element = self.tree.elements.get_mut(id);
+            if let Some(picture) = element.and_then(Element::picture_mut) {
+                let new = load(&picture.image, size);
+                if let Some(Err(ImageError::NoRoom)) = new.get() {
+                    break;
+                }
+                self.waiting.push(Arc::downgrade(&new));
+                picture.status = ImageStatus::Loading;
+                picture.load = Some(new);
+            }
+            asked += 1;
+        }
+        self.refused.drain(..asked);
     }
 }
 
@@ -394,7 +428,9 @@ impl Element {
 struct Collector<'a> {
     load: &'a mut Load<'a>,
     images: &'a mut Vec<ElementId>,
+    collected: u64,
     waiting: &'a mut Vec<Waiting>,
+    refused: &'a mut Vec<(ElementId, (u32, u32))>,
     elements: &'a mut Arena<Element>,
     scale: f64,
     /// The element that the keyboard is used on.
@@ -592,6 +628,9 @@ impl Collector<'_> {
                     Some(data.clone())
                 }
                 Some(Err(error)) => {
+                    if *error == ImageError::NoRoom {
+                        self.refused.push((id, size));
+                    }
                     picture.status = ImageStatus::Failed(*error);
                     None
                 }
@@ -602,6 +641,7 @@ impl Collector<'_> {
                 }
             };
             self.images.push(id);
+            picture.seen = self.collected;
             picture.load = Some(load);
             let tint = raster.as_ref().and(picture.image.tint);
             covered = self.push(id, hint, Shape::Image { rect, raster, tint }, visible);

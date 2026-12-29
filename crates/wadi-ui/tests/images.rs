@@ -240,3 +240,71 @@ fn icons_cannot_open_files_or_expand_entities_or_unbounded_arcs() {
         ui.tree_mut().remove(id).unwrap();
     }
 }
+
+/// One pixel, which is enough to tell pictures apart.
+fn color(red: u8) -> Image {
+    Image::rgba(1, 1, vec![red, 0, 0, 255]).unwrap()
+}
+
+/// The red of the three squares of 10 pixels in a row.
+fn reds(ui: &Headless) -> [u8; 3] {
+    [5, 15, 25].map(|x| ui.picture().pixel(x, 5).unwrap()[0])
+}
+
+#[test]
+fn pictures_that_stay_visible_keep_their_place_in_a_full_cache() {
+    let app = App::without_system_fonts();
+    app.set_image_limit(3 * 400).unwrap();
+    let mut ui = Headless::new(&app, Viewport::new(30, 20, 1.0).unwrap());
+    let ids = [1, 2, 3].map(|red| put(&mut ui, color(red)));
+    finish(&app, &mut ui);
+    assert_eq!(reds(&ui), [1, 2, 3]);
+
+    // A new one comes in front of them, and the last one goes.
+    let tree = ui.tree_mut();
+    let root = tree.root();
+    tree.remove(ids[2]).unwrap();
+    let new = tree.add_image(root, color(4), square(10.0)).unwrap();
+    tree.move_to(new, root, 0).unwrap();
+    ui.draw().unwrap();
+    assert_eq!(reds(&ui)[1..], [1, 2]);
+    assert_eq!(ui.tree().image_status(new), Ok(ImageStatus::Loading));
+    finish(&app, &mut ui);
+    assert_eq!(reds(&ui), [4, 1, 2]);
+    assert_eq!(app.image_stats().decoded, 4);
+
+    // One that can never fit does not push out others.
+    ui.tree_mut().remove(new).unwrap();
+    let tree = ui.tree_mut();
+    let tall = BoxStyle {
+        height: Length::Px(20.0),
+        ..square(10.0)
+    };
+    let tall = tree.add_image(root, color(5), tall).unwrap();
+    finish(&app, &mut ui);
+    let no_room = Ok(ImageStatus::Failed(ImageError::NoRoom));
+    assert_eq!(ui.tree().image_status(tall), no_room);
+    assert_eq!(app.image_stats().bytes, 3 * 400);
+}
+
+#[test]
+fn a_picture_without_room_comes_when_another_window_makes_some() {
+    let app = App::without_system_fonts();
+    app.set_image_limit(400).unwrap();
+    let mut first = ui(&app);
+    put(&mut first, color(1));
+    finish(&app, &mut first);
+    let mut second = ui(&app);
+    let id = put(&mut second, color(2));
+    finish(&app, &mut second);
+    let no_room = Ok(ImageStatus::Failed(ImageError::NoRoom));
+    assert_eq!(second.tree().image_status(id), no_room);
+    drop(first);
+    // Nothing changed in this one.
+    finish(&app, &mut second);
+    assert_eq!(second.tree().image_status(id), Ok(ImageStatus::Ready));
+    assert_eq!(second.picture().pixel(5, 5), Some([2, 0, 0, 255]));
+    let work = app.image_stats();
+    assert!(!second.draw().unwrap());
+    assert_eq!(app.image_stats(), work);
+}

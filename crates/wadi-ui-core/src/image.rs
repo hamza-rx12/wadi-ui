@@ -201,8 +201,11 @@ pub type ImageLoad = Arc<OnceLock<Result<Raster, ImageError>>>;
 #[derive(Debug)]
 pub(crate) struct Picture {
     pub(crate) image: Image,
+    /// Whoever holds this keeps the pixels in the cache.
     pub(crate) load: Option<ImageLoad>,
     pub(crate) status: ImageStatus,
+    /// The number of the last frame that it was a part of.
+    pub(crate) seen: u64,
 }
 
 impl Tree {
@@ -220,6 +223,7 @@ impl Tree {
             image,
             load: None,
             status: ImageStatus::Hidden,
+            seen: 0,
         }));
         Ok(id)
     }
