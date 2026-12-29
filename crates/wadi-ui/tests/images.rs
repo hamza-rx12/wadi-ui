@@ -308,3 +308,37 @@ fn a_picture_without_room_comes_when_another_window_makes_some() {
     assert!(!second.draw().unwrap());
     assert_eq!(app.image_stats(), work);
 }
+
+#[test]
+fn a_file_that_failed_takes_no_room_and_gets_another_chance() {
+    let app = App::without_system_fonts();
+    app.set_image_limit(400).unwrap();
+    let mut ui = Headless::new(&app, Viewport::new(30, 20, 1.0).unwrap());
+    let path = std::env::temp_dir().join(format!("wadi-late-{}", std::process::id()));
+    let old = put(&mut ui, Image::file(&path));
+    let good = put(&mut ui, color(1));
+    finish(&app, &mut ui);
+    let failed = Ok(ImageStatus::Failed(ImageError::Read));
+    assert_eq!(ui.tree().image_status(old), failed);
+    finish(&app, &mut ui);
+    assert_eq!(ui.tree().image_status(good), Ok(ImageStatus::Ready));
+    assert_eq!(app.image_stats().bytes, 400);
+
+    // Drawing again does not try again.
+    let started = app.image_stats().started;
+    let tree = ui.tree_mut();
+    tree.set(old, Property::Background, Color::rgb(1, 2, 3))
+        .unwrap();
+    finish(&app, &mut ui);
+    assert_eq!(app.image_stats().started, started);
+
+    // Now the file is there, and somebody new asks for it.
+    std::fs::copy(file("blue.png"), &path).unwrap();
+    ui.tree_mut().remove(old).unwrap();
+    ui.tree_mut().remove(good).unwrap();
+    ui.draw().unwrap();
+    let new = put(&mut ui, Image::file(&path));
+    finish(&app, &mut ui);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(ui.tree().image_status(new), Ok(ImageStatus::Ready));
+}

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use crate::App;
 use crate::messages::Waker;
-use wadi_ui_core::{Fonts, Frame, Image, ImageError, ImageLoad, MAX_PIXELS, View};
+use wadi_ui_core::{Fonts, Frame, Image, ImageError, ImageLoad, MAX_PIXELS, Raster, View};
 
 type Size = (u32, u32);
 type Key = (wadi_ui_core::ImageKey, Size);
@@ -92,6 +92,19 @@ impl App {
 }
 
 impl State {
+    /// Hands out the pixels, or gives back the room for them.
+    fn finish(&mut self, key: &Key, result: Result<Raster, ImageError>) {
+        let Some(entry) = self.entries.get_mut(key) else {
+            return;
+        };
+        match &result {
+            Ok(_) => self.stats.decoded += 1,
+            Err(_) => self.stats.bytes -= std::mem::take(&mut entry.bytes),
+        }
+        // Each job does this once.
+        let _ = entry.load.set(result);
+    }
+
     fn remove(&mut self, key: &Key) {
         if let Some(entry) = self.entries.remove(key) {
             self.stats.bytes -= entry.bytes;
@@ -134,6 +147,11 @@ impl State {
         }
         let key = (image.key(), size);
         self.clock += 1;
+        // Who still shows a failure does not try again with every frame. A new one does.
+        self.entries.retain(|_, entry| {
+            let has_failed = matches!(entry.load.get(), Some(Err(_)));
+            !has_failed || Arc::strong_count(&entry.load) > 1
+        });
         if let Some(entry) = self.entries.get_mut(&key) {
             entry.used = self.clock;
             return entry.load.clone();
@@ -187,9 +205,7 @@ impl Images {
             state.stats.busy = started;
             if !started {
                 while let Some((key, _)) = state.jobs.pop_front() {
-                    if let Some(entry) = state.entries.get(&key) {
-                        let _ = entry.load.set(Err(ImageError::Worker));
-                    }
+                    state.finish(&key, Err(ImageError::Worker));
                 }
             }
         }
@@ -236,9 +252,7 @@ impl Images {
                 state.remove(&key);
                 continue;
             }
-            let success = result.is_ok();
-            let _ = entry.load.set(result);
-            state.stats.decoded += u64::from(success);
+            state.finish(&key, result);
             drop(state);
             wake.wake();
         }
