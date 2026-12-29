@@ -57,13 +57,14 @@ impl std::fmt::Debug for Images {
 impl Default for Images {
     fn default() -> Self {
         let mut state = State::default();
-        state.stats.limit = 16 * 1024 * 1024;
+        // One picture on a whole 5K monitor. It is a limit, and nothing is taken in advance.
+        state.stats.limit = 64 * 1024 * 1024;
         Self(Arc::new(Mutex::new(state)), Arc::default())
     }
 }
 
 impl App {
-    /// Sets the limit in bytes for target pixels shared by all windows (default 16 MiB).
+    /// Sets the limit in bytes for target pixels shared by all windows (default 64 MiB).
     /// Set it before drawing. Reducing it below what is on screen fails. Sources
     /// supplied by the application and one decoder's scratch space are separate.
     pub fn set_image_limit(&self, bytes: usize) -> Result<(), ImageError> {
@@ -268,6 +269,13 @@ impl Images {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_can_fill_a_large_monitor() {
+        let image = Image::rgba(1, 1, vec![0; 4]).unwrap();
+        let load = Images::default().lock().request(&image, (5120, 2880));
+        assert_eq!(load.get(), None);
+    }
 
     #[test]
     fn a_panic_costs_one_picture() {
