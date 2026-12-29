@@ -9,15 +9,17 @@ use smithay_client_toolkit::seat::pointer::{
     PointerHandler, ThemeSpec, ThemedPointer,
 };
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
-use wadi_ui_core::{Button, Cursor, Input, Scroll};
+use wadi_ui_core::{Button, Cursor, Input, Scroll, TextInput};
 use wayland_client::protocol::wl_keyboard::{self, KeyState, KeymapFormat, WlKeyboard};
 use wayland_client::protocol::wl_pointer::{AxisSource, WlPointer};
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, Proxy, QueueHandle, WEnum};
 
+use crate::clipboard::Devices;
 use crate::connection::State;
 use crate::keyboard::{Keys, Layouts};
+use crate::method::Method;
 use crate::{Event, SurfaceId};
 
 /// Everything that somebody uses. Most sessions have one seat, and every seat has the same
@@ -29,6 +31,8 @@ pub(crate) struct Seats {
     seats: Vec<Seat>,
     /// With it, popups may take the keyboard.
     pub(crate) last_press: Option<Press>,
+    /// The same as a number, for texts that somebody copies. It stays when a menu closes.
+    last_serial: Option<(WlSeat, u32)>,
 }
 
 /// The last button or key that went down.
@@ -41,6 +45,8 @@ pub(crate) struct Press {
 
 struct Seat {
     wl: WlSeat,
+    devices: Devices,
+    method: Option<Method>,
     pointer: Option<Mouse>,
     keyboard: Option<Keyboard>,
 }
@@ -75,7 +81,15 @@ impl Seats {
             compositor,
             seats: Vec::new(),
             last_press: None,
+            last_serial: None,
         }
+    }
+
+    /// The clipboards of whoever used the computer last, and the number of what they did.
+    pub(crate) fn last_devices(&self) -> Option<(&Devices, u32)> {
+        let (wl, serial) = self.last_serial.as_ref()?;
+        let seat = self.seats.iter().find(|seat| seat.wl == *wl)?;
+        Some((&seat.devices, *serial))
     }
 
     /// A surface is about to go. The compositor does not say so for pointers and keyboards.
@@ -90,6 +104,21 @@ impl Seats {
                 keyboard.on = None;
                 keyboard.keys.leave();
             }
+            if let Some(method) = &mut seat.method {
+                method.forget(surface);
+            }
+        }
+    }
+
+    pub(crate) fn methods(&mut self) -> impl Iterator<Item = &mut Method> {
+        let seats = self.seats.iter_mut();
+        seats.filter_map(|seat| seat.method.as_mut())
+    }
+
+    /// Says to everybody who types on a surface which field is in use.
+    pub(crate) fn set_text_input(&mut self, on: SurfaceId, input: Option<&TextInput>) {
+        for method in self.methods() {
+            method.tell(on, input);
         }
     }
 
@@ -128,11 +157,14 @@ impl Seats {
         self.keyboards().filter_map(repeat).collect()
     }
 
-    fn seat(&mut self, wl: &WlSeat) -> &mut Seat {
+    fn seat(&mut self, wl: &WlSeat, more: impl FnOnce() -> (Devices, Option<Method>)) -> &mut Seat {
         let known = self.seats.iter().position(|seat| seat.wl == *wl);
         let at = known.unwrap_or_else(|| {
+            let (devices, method) = more();
             self.seats.push(Seat {
                 wl: wl.clone(),
+                devices,
+                method,
                 pointer: None,
                 keyboard: None,
             });
@@ -161,6 +193,11 @@ impl SeatHandler for State {
         wl: WlSeat,
         capability: Capability,
     ) {
+        let more = || {
+            let writing = self.writing.as_ref();
+            let method = writing.map(|all| Method::new(all, queue, &wl));
+            (self.clipboards.devices(queue, &wl), method)
+        };
         match capability {
             Capability::Pointer => {
                 let surface = self.seats.compositor.create_surface(queue);
@@ -169,14 +206,14 @@ impl SeatHandler for State {
                 let known = &mut self.seats.known;
                 let pointer =
                     known.get_pointer_with_theme::<_, ()>(queue, &wl, shm, surface, theme);
-                self.seats.seat(&wl).pointer = pointer.ok().map(|pointer| Mouse {
+                self.seats.seat(&wl, more).pointer = pointer.ok().map(|pointer| Mouse {
                     pointer,
                     on: None,
                     cursor: None,
                 });
             }
             Capability::Keyboard => {
-                self.seats.seat(&wl).keyboard = Some(Keyboard {
+                self.seats.seat(&wl, more).keyboard = Some(Keyboard {
                     wl: wl.get_keyboard(queue, Typed),
                     keys: Keys::default(),
                     on: None,
@@ -193,7 +230,10 @@ impl SeatHandler for State {
         wl: WlSeat,
         capability: Capability,
     ) {
-        let seat = self.seats.seat(&wl);
+        let mut seats = self.seats.seats.iter_mut();
+        let Some(seat) = seats.find(|seat| seat.wl == wl) else {
+            return;
+        };
         let event = match capability {
             Capability::Pointer => {
                 let mouse = seat.pointer.take();
@@ -215,6 +255,8 @@ impl SeatHandler for State {
         self.seats.seats.retain(|seat| seat.wl != wl);
         let press = &mut self.seats.last_press;
         press.take_if(|press| press.seat == wl);
+        let serial = &mut self.seats.last_serial;
+        serial.take_if(|(seat, _)| *seat == wl);
     }
 }
 
@@ -239,6 +281,7 @@ impl PointerHandler for State {
             };
             if let (PointerEventKind::Press { serial, .. }, Some(window)) = (&event.kind, window) {
                 let seat = seat.clone();
+                self.seats.last_serial = Some((seat.clone(), *serial));
                 self.seats.last_press = Some(Press {
                     seat,
                     serial: *serial,
@@ -394,6 +437,7 @@ impl Dispatch2<WlKeyboard, State> for Typed {
         let on = board.on;
         let window = on.and_then(|on| state.window_of(on));
         if let (Some((seat, serial)), Some(window)) = (pressed, window) {
+            state.seats.last_serial = Some((seat.clone(), serial));
             state.seats.last_press = Some(Press {
                 seat,
                 serial,

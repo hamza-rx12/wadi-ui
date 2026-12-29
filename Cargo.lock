@@ -1142,6 +1142,7 @@ dependencies = [
 name = "wadi-ui-wayland"
 version = "0.1.0"
 dependencies = [
+ "rustix",
  "smithay-client-toolkit",
  "wadi-ui-core",
  "wayland-client",

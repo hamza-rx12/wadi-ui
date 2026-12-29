@@ -123,23 +123,37 @@ impl Desk {
 
     fn input(&mut self, input: Input) {
         self.view.input(input);
-        while let Some(call) = self.view.next_call(true, &mut self.fonts) {
-            let answer = call.run();
-            self.view.answer(answer);
-        }
-        for request in self.view.take_requests() {
-            self.requests += 1;
-            match request {
-                Request::Copy(Clipboard::Copied, text) => self.copied = text,
-                Request::Copy(Clipboard::Selected, text) => self.selected = Some(text),
-                Request::Paste(Clipboard::Copied, field) => {
-                    let text = self.copied.clone();
-                    self.input(Input::Paste(field, text));
-                }
-                Request::Paste(Clipboard::Selected, field) => {
-                    let text = self.selected.clone().unwrap_or_default();
-                    self.input(Input::Paste(field, text));
-                }
+        self.deliver();
+    }
+
+    fn deliver(&mut self) {
+        loop {
+            if let Some(call) = self.view.next_call(true, &mut self.fonts) {
+                let answer = call.run();
+                self.view.answer(answer);
+                continue;
+            }
+            let requests = self.view.take_requests();
+            if requests.is_empty() {
+                return;
+            }
+            for request in requests {
+                self.requests += 1;
+                let (field, text) = match request {
+                    Request::Copy(Clipboard::Copied, text) => {
+                        self.copied = text;
+                        continue;
+                    }
+                    Request::Copy(Clipboard::Selected, text) => {
+                        self.selected = Some(text);
+                        continue;
+                    }
+                    Request::Paste(Clipboard::Copied, field) => (field, self.copied.clone()),
+                    Request::Paste(Clipboard::Selected, field) => {
+                        (field, self.selected.clone().unwrap_or_default())
+                    }
+                };
+                self.view.input(Input::Paste(field, text));
             }
         }
     }
@@ -594,6 +608,31 @@ fn text_goes_through_the_clipboard() {
     desk.press("ctrl+z");
     desk.press("ctrl+z");
     desk.expect("[twoone twoone ]");
+}
+
+/// The window system hears of all of this at once, and the paste still comes first.
+#[test]
+fn a_paste_comes_before_what_was_typed_after_it() {
+    let mut desk = Desk::new("");
+    desk.copied = "one".to_owned();
+    let key = |letter| Key {
+        code: KeyCode::Character(letter),
+        latin: Some(letter),
+    };
+    for input in [
+        Input::Modifiers(Modifiers::CTRL),
+        Input::KeyDown(key('v')),
+        Input::KeyDown(key('a')),
+        Input::KeyDown(key('x')),
+        Input::KeyDown(key('v')),
+        Input::KeyDown(key('v')),
+        Input::Modifiers(Modifiers::NONE),
+        Input::KeyDown(key('!')),
+    ] {
+        desk.view.input(input);
+    }
+    desk.deliver();
+    desk.expect("oneone!|");
 }
 
 #[test]

@@ -10,9 +10,11 @@
 #![forbid(unsafe_code)]
 
 mod buffer;
+mod clipboard;
 mod connection;
 mod error;
 mod keyboard;
+mod method;
 mod monitor;
 mod popup;
 mod role;

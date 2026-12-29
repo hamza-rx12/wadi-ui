@@ -28,6 +28,8 @@ use wayland_protocols::wp::fractional_scale::v1::server::{
     wp_fractional_scale_manager_v1::{self, WpFractionalScaleManagerV1},
     wp_fractional_scale_v1::{self, WpFractionalScaleV1},
 };
+use wayland_protocols::wp::primary_selection::zv1::server::zwp_primary_selection_device_manager_v1::ZwpPrimarySelectionDeviceManagerV1;
+use wayland_protocols::wp::text_input::zv3::server::zwp_text_input_manager_v3::ZwpTextInputManagerV3;
 use wayland_protocols::wp::viewporter::server::{
     wp_viewport::{self, WpViewport},
     wp_viewporter::{self, WpViewporter},
@@ -50,6 +52,7 @@ use wayland_server::protocol::{
     wl_buffer::{self, WlBuffer},
     wl_callback::{self, WlCallback},
     wl_compositor::{self, WlCompositor},
+    wl_data_device_manager::WlDataDeviceManager,
     wl_keyboard::{self, KeyState, KeymapFormat, WlKeyboard},
     wl_output::{self, Mode, Subpixel, Transform, WlOutput},
     wl_pointer::{self, Axis, ButtonState, WlPointer},
@@ -84,6 +87,8 @@ pub struct Offer {
     pub shapes: bool,
     /// It can blur what is behind a window.
     pub blur: bool,
+    /// Clipboards and an input method.
+    pub writing: bool,
 }
 
 pub const EVERYTHING: Offer = Offer {
@@ -94,6 +99,7 @@ pub const EVERYTHING: Offer = Offer {
     seat: true,
     shapes: true,
     blur: true,
+    writing: true,
 };
 
 pub struct Compositor {
@@ -139,6 +145,7 @@ pub struct Desk {
     /// another protocol.
     pub adopts: Option<usize>,
     pub monitors: Vec<Plugged>,
+    pub writing: Writing,
 }
 
 /// A monitor.
@@ -248,6 +255,11 @@ impl Compositor {
         if offer.blur {
             handle.create_global::<Desk, ExtBackgroundEffectManagerV1, ()>(1, ());
         }
+        if offer.writing {
+            handle.create_global::<Desk, WlDataDeviceManager, ()>(3, ());
+            handle.create_global::<Desk, ZwpPrimarySelectionDeviceManagerV1, ()>(1, ());
+            handle.create_global::<Desk, ZwpTextInputManagerV3, ()>(1, ());
+        }
         handle.create_global::<Desk, ZxdgOutputManagerV1, ()>(3, ());
         let (ours, theirs) = UnixStream::pair().unwrap();
         let client = handle.insert_client(ours, Arc::new(())).unwrap();
@@ -272,6 +284,7 @@ impl Compositor {
             screen: [0, 0, 1000, 800],
             adopts: None,
             monitors: Vec::new(),
+            writing: Writing::default(),
         };
         let compositor = Self {
             display,
@@ -577,6 +590,7 @@ impl Desk {
         let held = held.iter().flat_map(|key| key.to_ne_bytes()).collect();
         let wl = self.surfaces[index].wl.clone();
         self.keyboard().enter(serial, &wl, held);
+        self.write_into(Some(&wl));
         self.typed = Some(wl);
         self.modifiers(0, 0);
     }
@@ -584,6 +598,7 @@ impl Desk {
     pub fn type_elsewhere(&mut self, index: usize) {
         let serial = self.serial();
         self.keyboard().leave(serial, &self.surfaces[index].wl);
+        self.write_into(None);
         self.typed = None;
     }
 
@@ -785,6 +800,10 @@ macro_rules! offer {
         }
     )*};
 }
+
+#[path = "writing.rs"]
+mod writing;
+pub use writing::Writing;
 
 offer! {
     WlCompositor: |_new| {};

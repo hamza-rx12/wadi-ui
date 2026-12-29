@@ -27,7 +27,7 @@ skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
 # Without its event loop. Ours is one call of `poll`, see `docs/roadmap.md`.
 smithay-client-toolkit = { version = "0.21.1", default-features = false }
 wayland-client = "0.31.15"
-wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
+wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
 # Knows what the keys of every layout mean. Without `wayland`, because we read the keymap safely.
 xkbcommon = { version = "0.9.0", default-features = false }
 rustix = { version = "1.1.4", default-features = false, features = ["std", "event", "fs"] }

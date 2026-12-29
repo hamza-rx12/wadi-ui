@@ -86,8 +86,9 @@ fn halves(since: Duration, now: Duration) -> u32 {
 
 /// Fields and the window system.
 impl View {
-    /// What fields need from the window system since the last call. Ask after the last
-    /// [`View::next_call`].
+    /// What fields need from the window system. Ask whenever [`View::next_call`] returns nothing. If
+    /// there is something here, do it, and then go on with that function: a paste has to come before the
+    /// letters that were typed after it.
     pub fn take_requests(&mut self) -> Vec<Request> {
         std::mem::take(&mut self.requests)
     }

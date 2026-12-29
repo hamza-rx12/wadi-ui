@@ -6,10 +6,17 @@
 /// Keys as Wayland counts them.
 pub const ESCAPE: u32 = 1;
 pub const ONE: u32 = 2;
+pub const BACKSPACE: u32 = 14;
 pub const TAB: u32 = 15;
+pub const E: u32 = 18;
 pub const ENTER: u32 = 28;
 pub const CTRL: u32 = 29;
+pub const A: u32 = 30;
+/// The accent for the letter after it.
+pub const ACUTE: u32 = 40;
 pub const SHIFT: u32 = 42;
+pub const C: u32 = 46;
+pub const V: u32 = 47;
 pub const N: u32 = 49;
 pub const SPACE: u32 = 57;
 pub const F2: u32 = 60;
@@ -29,6 +36,7 @@ xkb_keycodes "test" {
     maximum = 255;
     <ESC> = 9; <AE01> = 10; <TAB> = 23; <RTRN> = 36; <LCTL> = 37; <LFSH> = 50;
     <AB06> = 57; <SPCE> = 65; <FK02> = 68; <LEFT> = 113; <RGHT> = 114;
+    <BKSP> = 22; <AD03> = 26; <AC01> = 38; <AC11> = 48; <AB03> = 54; <AB04> = 55;
     <HOME> = 110; <UP> = 111; <END> = 115; <DOWN> = 116;
 };
 xkb_types "test" {
@@ -54,6 +62,12 @@ xkb_symbols "test" {
     key <LCTL> { type = "ONE_LEVEL", repeat = no, [ Control_L ] };
     key <LFSH> { type = "ONE_LEVEL", repeat = no, [ Shift_L ] };
     key <AB06> { type = "TWO_LEVEL", [ n, N ], [ Arabic_alefmaksura, Arabic_maddaonalef ], [ b, B ] };
+    key <BKSP> { type = "ONE_LEVEL", [ BackSpace ] };
+    key <AD03> { type = "TWO_LEVEL", [ e, E ] };
+    key <AC01> { type = "TWO_LEVEL", [ a, A ] };
+    key <AC11> { type = "ONE_LEVEL", [ dead_acute ] };
+    key <AB03> { type = "TWO_LEVEL", [ c, C ] };
+    key <AB04> { type = "TWO_LEVEL", [ v, V ] };
     key <SPCE> { type = "ONE_LEVEL", [ space ] };
     key <FK02> { type = "ONE_LEVEL", [ F2 ] };
     key <LEFT> { type = "ONE_LEVEL", [ Left ] };

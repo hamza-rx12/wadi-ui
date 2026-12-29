@@ -117,6 +117,8 @@ impl View {
                     time: more.time,
                 };
             }
+            // It was asked for before the rest happened.
+            (_, input @ Input::Paste(..)) => waiting.push_front(input),
             (_, input) => waiting.push_back(input),
         }
     }
@@ -127,7 +129,8 @@ impl View {
         !self.dispatch.waiting.is_empty() || !steps.is_empty() || current.is_some()
     }
 
-    /// The function that is next. `None` means that all input is handled.
+    /// The function that is next. `None` means that all input is handled, or that a field waits for
+    /// something, see [`View::take_requests`].
     ///
     /// If `with_moves` is `false`, a movement that nothing follows stays where it is. The next
     /// one can still take its place, so that only one of them counts for each frame.
@@ -150,6 +153,9 @@ impl View {
             if let Some(step) = self.dispatch.steps.pop_front() {
                 self.dispatch.current = Some(step);
             } else {
+                if !self.requests.is_empty() {
+                    return None;
+                }
                 let waiting = &mut self.dispatch.waiting;
                 let input = waiting.pop_front()?;
                 if !with_moves && waiting.is_empty() && matches!(input, Input::PointerMove { .. }) {

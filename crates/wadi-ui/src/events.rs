@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
-use wadi_ui_core::{BindingError, Input, Signal, Viewport};
+use wadi_ui_core::{BindingError, Input, Request, Signal, Viewport};
 use wadi_ui_render::{PaintError, PixelOrder};
 use wadi_ui_wayland::{Event, Monitor, Wayland, WaylandError};
 
@@ -151,9 +151,9 @@ impl Events {
             let quiet = has_spare.then(|| window.drawn_at.get().saturating_add(self.quiet.get()));
             first = [first, next, quiet].into_iter().flatten().min();
         }
-        let repeat = wayland.as_ref().and_then(Wayland::next_repeat);
-        let repeat = repeat.map(|due| due.saturating_duration_since(self.start));
-        [first, repeat].into_iter().flatten().min()
+        let backend = wayland.as_ref().and_then(Wayland::next_due);
+        let backend = backend.map(|due| due.saturating_duration_since(self.start));
+        [first, backend].into_iter().flatten().min()
     }
 
     /// Sleeps until something happens, or until `longest` is over.
@@ -181,6 +181,15 @@ impl Events {
             flags.set(PollFlags::OUT, reading.wants_to_write());
             files.push(PollFd::from_borrowed_fd(reading.socket(), flags));
         }
+        // Whatever is ready of these, the backend goes on with all of them.
+        for (pipe, writes) in wayland.iter().flat_map(|wayland| wayland.pipes()) {
+            let flags = if writes {
+                PollFlags::OUT
+            } else {
+                PollFlags::IN
+            };
+            files.push(PollFd::from_borrowed_fd(pipe, flags));
+        }
         match poll(&mut files, timeout.as_ref()) {
             // A signal is a reason to look around.
             Ok(_) | Err(Errno::INTR) => {}
@@ -190,7 +199,8 @@ impl Events {
         let is_ready = |file: &PollFd<'_>| !file.revents().is_empty();
         let mut others = files[watches.len()..].iter();
         let messages = self.waker.get().is_some() && others.next().is_some_and(is_ready);
-        let socket = others.next().is_some_and(|file| {
+        let socket = reading.is_some().then(|| others.next()).flatten();
+        let socket = socket.is_some_and(|file| {
             let found = file.revents();
             found.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
         });
@@ -344,7 +354,26 @@ impl Events {
                 view.input(input);
             }
             let Some(call) = view.next_call(can_draw, &mut app.shared().fonts) else {
-                break;
+                let requests = view.take_requests();
+                if requests.is_empty() {
+                    break;
+                }
+                for request in requests {
+                    let fulfil = |wayland: &mut Wayland| match request {
+                        Request::Copy(to, text) => {
+                            wayland.copy(to, text);
+                            None
+                        }
+                        Request::Paste(from, field) => {
+                            let text = wayland.paste(window.id, from, field)?;
+                            Some(Input::Paste(field, text))
+                        }
+                    };
+                    if let Some(input) = app.with_backend(fulfil).flatten() {
+                        view.input(input);
+                    }
+                }
+                continue;
             };
             drop(view);
             let answer = call.run();
@@ -424,6 +453,7 @@ impl Events {
                 wayland.skip(window.id);
             }
             wayland.set_cursor(window.id, view.cursor());
+            wayland.set_text_input(window.id, view.text_input().as_ref());
         }
         drop(view);
         self.report(&errors);

@@ -23,7 +23,7 @@ use smithay_client_toolkit::shell::xdg::window::{
 };
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
-use wadi_ui_core::{Areas, Cursor, Frame, Input, Viewport};
+use wadi_ui_core::{Areas, Clipboard, Cursor, ElementId, Frame, Input, TextInput, Viewport};
 use wayland_client::backend::{ReadEventsGuard, WaylandError as Failure};
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::wl_output::{Transform, WlOutput};
@@ -38,9 +38,13 @@ use wayland_protocols::ext::background_effect::v1::client::ext_background_effect
 use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::{
     self, WpFractionalScaleManagerV1,
 };
+use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::{
+    self, ZwpTextInputManagerV3,
+};
 use wayland_protocols::wp::viewporter::client::wp_viewport::{self, WpViewport};
 use wayland_protocols::wp::viewporter::client::wp_viewporter::{self, WpViewporter};
 
+use crate::clipboard::Clipboards;
 use crate::error::lost;
 use crate::role::sendable;
 use crate::seat::{Press, Seats};
@@ -85,6 +89,9 @@ pub(crate) struct State {
     pub(crate) outputs: OutputState,
     pub(crate) shm: Shm,
     pub(crate) seats: Seats,
+    pub(crate) clipboards: Clipboards,
+    /// For input methods. Few compositors do not have it.
+    pub(crate) writing: Option<ZwpTextInputManagerV3>,
     surfaces: BTreeMap<SurfaceId, Surface>,
     pub(crate) events: Vec<Event>,
 }
@@ -127,6 +134,8 @@ impl Wayland {
             outputs: OutputState::new(&globals, &handle),
             shm,
             seats: Seats::new(SeatState::new(&globals, &handle), compositor),
+            clipboards: Clipboards::new(&globals, &handle),
+            writing: globals.bind(&handle, 1..=1, Ignored).ok(),
             surfaces: BTreeMap::new(),
             events: Vec::new(),
         };
@@ -456,9 +465,48 @@ impl Wayland {
         self.state.seats.set_cursor(&self.connection, id, cursor);
     }
 
-    /// When a key that is held counts as pressed again. Call [`Wayland::dispatch`] then.
-    pub fn next_repeat(&self) -> Option<Instant> {
-        self.state.seats.next_repeat()
+    /// Lets other applications paste a text, until somebody copies something else. Without a key or a
+    /// button before, or without a clipboard, nothing happens.
+    pub fn copy(&mut self, to: Clipboard, text: String) {
+        let handle = self.queue.handle();
+        let State {
+            clipboards, seats, ..
+        } = &mut self.state;
+        if let Some(last) = seats.last_devices() {
+            clipboards.copy(&handle, last, to, text);
+        }
+    }
+
+    /// Returns the text that somebody copied, if it was in this application. The text of another one
+    /// comes later as [`Input::Paste`] for this field, if there is any.
+    pub fn paste(&mut self, id: SurfaceId, from: Clipboard, field: ElementId) -> Option<String> {
+        let State {
+            clipboards, seats, ..
+        } = &mut self.state;
+        let own = clipboards.own(from);
+        if let (None, Some((devices, _))) = (&own, seats.last_devices()) {
+            clipboards.fetch(devices, from, id, field, Instant::now());
+        }
+        own
+    }
+
+    /// Says which field somebody can write into on a surface that has the keyboard. Call it after each
+    /// frame, and also if there is none any more.
+    pub fn set_text_input(&mut self, id: SurfaceId, input: Option<&TextInput>) {
+        self.state.seats.set_text_input(id, input);
+    }
+
+    /// What else to wait for, and whether it has to be writable instead of readable. Call
+    /// [`Wayland::dispatch`] then.
+    pub fn pipes(&self) -> impl Iterator<Item = (BorrowedFd<'_>, bool)> {
+        self.state.clipboards.pipes()
+    }
+
+    /// When a key that is held counts as pressed again, or another application was too slow. Call
+    /// [`Wayland::dispatch`] then.
+    pub fn next_due(&self) -> Option<Instant> {
+        let (repeat, pipe) = (self.state.seats.next_repeat(), self.state.clipboards.due());
+        [repeat, pipe].into_iter().flatten().min()
     }
 
     /// Handles everything that has arrived. Never waits.
@@ -466,7 +514,9 @@ impl Wayland {
         self.handle()?;
         let mut events = std::mem::take(&mut self.state.events);
         // After the rest, because the key may have gone up.
-        events.extend(self.state.seats.repeat(Instant::now()));
+        let now = Instant::now();
+        events.extend(self.state.seats.repeat(now));
+        events.extend(self.state.clipboards.go_on(now));
         Ok(events)
     }
 
@@ -709,6 +759,7 @@ ignore! {
     WpViewport, wp_viewport::Event;
     ExtBackgroundEffectManagerV1, ext_background_effect_manager_v1::Event;
     ExtBackgroundEffectSurfaceV1, ext_background_effect_surface_v1::Event;
+    ZwpTextInputManagerV3, zwp_text_input_manager_v3::Event;
 }
 
 delegate_registry!(State);

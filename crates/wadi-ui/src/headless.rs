@@ -177,18 +177,22 @@ impl Headless {
         loop {
             // The fonts are free again before a function runs.
             let call = self.view.next_call(true, &mut self.app.shared().fonts);
-            let Some(call) = call else {
-                break;
-            };
-            let answer = call.run();
-            self.view.answer(answer);
-        }
-        for request in self.view.take_requests() {
-            match request {
-                Request::Copy(clipboard, text) => self.set_clipboard(clipboard, &text),
-                Request::Paste(clipboard, field) => {
-                    let text = self.clipboard(clipboard).to_owned();
-                    self.input(Input::Paste(field, text));
+            if let Some(call) = call {
+                let answer = call.run();
+                self.view.answer(answer);
+                continue;
+            }
+            let requests = self.view.take_requests();
+            if requests.is_empty() {
+                return;
+            }
+            for request in requests {
+                match request {
+                    Request::Copy(clipboard, text) => self.set_clipboard(clipboard, &text),
+                    Request::Paste(clipboard, field) => {
+                        let text = self.clipboard(clipboard).to_owned();
+                        self.view.input(Input::Paste(field, text));
+                    }
                 }
             }
         }
