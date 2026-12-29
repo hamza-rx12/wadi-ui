@@ -12,10 +12,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use wadi_ui::{
-    Align, App, BoxStyle, Color, Curve, Derived, Direction, ElementId, Event, Headless, Input,
-    Insets, Justify, KeyCode, Length, Look, Menu, Modifiers, Motion, Offset, PopupOptions,
-    Property, Reply, Scroll, Shadow, Shortcut, Side, Signal, TextStyle, Tree, Viewport,
-    WaylandError, Window, WindowError, WindowOptions,
+    Align, App, BoxStyle, Color, Composition, Curve, Derived, Direction, ElementId, Event,
+    Headless, Input, Insets, Justify, KeyCode, Length, Look, MAX_ENTERED, Menu, Modifiers, Motion,
+    Offset, PopupOptions, Property, Reply, Scroll, Shadow, Shortcut, Side, Signal, TextStyle, Tree,
+    Viewport, WaylandError, Window, WindowError, WindowOptions,
 };
 
 /// The compositor under test can show its screen in a window of another one. This one then has the
@@ -114,30 +114,52 @@ struct Devices {
 
 impl Devices {
     fn new() -> Self {
+        Self::with(&[])
+    }
+
+    fn with(arguments: &[&str]) -> Self {
         let script = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../scripts/virtual-input.py"
         );
         let mut command = on_the_screen(script);
         command.stdin(Stdio::piped()).stdout(Stdio::piped());
-        let mut process = command.spawn().unwrap();
+        let mut process = command.args(arguments).spawn().unwrap();
         let answers = BufReader::new(process.stdout.take().unwrap());
         let mut devices = Self { process, answers };
-        devices.answer();
+        assert_eq!(devices.answer(), "ok");
         devices
     }
 
-    fn answer(&mut self) {
+    fn answer(&mut self) -> String {
         let mut line = String::new();
         self.answers.read_line(&mut line).unwrap();
-        assert_eq!(line, "ok\n");
+        line.trim_end_matches('\n').to_owned()
     }
 
     /// Returns when the compositor has handled it, which is before the window does.
     fn send(&mut self, command: &str) {
+        assert_eq!(self.ask(command), "ok");
+    }
+
+    fn ask(&mut self, command: &str) -> String {
         let input = self.process.stdin.as_mut().unwrap();
         writeln!(input, "{command}").unwrap();
-        self.answer();
+        self.answer()
+    }
+
+    fn key(&mut self, code: u32) {
+        self.send(&format!("key {code} 1"));
+        self.send(&format!("key {code} 0"));
+    }
+
+    /// Ctrl with a key. One compositor looks at the modifiers, and another one at the key for Ctrl.
+    fn ctrl(&mut self, code: u32) {
+        self.send("key 29 1");
+        self.send("modifiers 4 0");
+        self.key(code);
+        self.send("key 29 0");
+        self.send("modifiers 0 0");
     }
 }
 
@@ -320,6 +342,174 @@ fn use_controls(app: &App, layouts: u32, open: impl Fn(&dyn Fn(&mut Tree)) -> Wi
     work(app, Duration::from_millis(100));
     assert_eq!(held(app, 700), 0);
     window.close();
+}
+
+/// What another application pastes. This one has to work meanwhile.
+fn pasted_elsewhere(app: &App, arguments: &[&str]) -> String {
+    let mut command = Command::new("wl-paste");
+    command.arg("--no-newline").args(arguments);
+    command.stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut process = command.spawn().unwrap();
+    // More than fits into the pipe would never end otherwise.
+    let mut output = process.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || std::io::read_to_string(&mut output).unwrap());
+    until(app, "wl-paste", || process.try_wait().unwrap().is_some());
+    reader.join().unwrap()
+}
+
+/// Something that another application copied, for as long as this lives.
+struct Copied(Child);
+
+impl Copied {
+    fn new(arguments: &[&str]) -> Self {
+        let mut command = Command::new("wl-copy");
+        Self(command.arg("--foreground").args(arguments).spawn().unwrap())
+    }
+}
+
+impl Drop for Copied {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Writes into a field with a keyboard, the clipboard and an input method.
+fn write(
+    app: &App,
+    has_accents: bool,
+    has_method: bool,
+    open: impl Fn(&dyn Fn(&mut Tree)) -> Window,
+) {
+    // So that the cursor is there in every picture.
+    app.reduce_motion(true);
+    let build = |tree: &mut Tree, text: &Signal<String>| {
+        let root = tree.root();
+        let style = BoxStyle {
+            direction: Direction::Column,
+            padding: Insets::all(20.0),
+            background: Color::rgb(244, 241, 234),
+            ..BoxStyle::default()
+        };
+        tree.set_style(root, style).unwrap();
+        let look = Look::default();
+        look.field(tree, root, "Text", text, wadi_ui::Field::default())
+            .unwrap()
+    };
+    let text = app.signal(String::new());
+    let field = Cell::new(None);
+    let window = open(&|tree| field.set(Some(build(tree, &text))));
+    let field = field.get().unwrap();
+    // The same text in a window without a screen, with something that is not finished.
+    let shown = |what: &str, unfinished: &str| {
+        let copy = app.signal(text.get());
+        let mut found = None;
+        until(app, what, || {
+            copy.set(text.get());
+            let mut ui = Headless::new(app, window.viewport());
+            let twin = build(ui.tree_mut(), &copy);
+            let (is_focused, selection) = window.tree(|tree| {
+                let is_focused = tree.focused() == Some(field);
+                (is_focused, tree.selection(field).unwrap())
+            });
+            ui.input(Input::Active(true));
+            if is_focused {
+                ui.tree_mut().focus(Some(twin)).unwrap();
+                ui.tree_mut().select(twin, selection).unwrap();
+            }
+            if !unfinished.is_empty() {
+                ui.input(Input::Compose(Composition {
+                    text: unfinished.to_owned(),
+                    cursor: Some((unfinished.len(), unfinished.len())),
+                    ..Composition::default()
+                }));
+            }
+            ui.draw().unwrap();
+            let place = Screen::new().find(&ui);
+            found = place.map(|place| (place, ui.bounds(twin).unwrap()));
+            found.is_some()
+        });
+        found.unwrap()
+    };
+    let ((left, top), bounds) = shown("an empty field", "");
+    let mut arguments = Vec::new();
+    if has_method {
+        arguments.push("--method");
+    }
+    let mut devices = Devices::with(&arguments);
+    let x = left + (bounds.x + bounds.width / 2.0) as usize;
+    let y = top + (bounds.y + bounds.height / 2.0) as usize;
+    devices.send(&format!("move {x} {y} 1280 720"));
+    let states = window.tree(|tree| tree.states(field)).unwrap();
+    until(app, "the pointer in the field", || states.get().hovered);
+    devices.send("button 1");
+    devices.send("button 0");
+    until(app, "the focus", || {
+        window.tree(|tree| tree.focused()) == Some(field)
+    });
+    let (a, c, v, e, n, apostrophe) = (30, 46, 47, 18, 49, 40);
+    devices.key(n);
+    if has_accents {
+        devices.send("modifiers 0 2");
+        devices.key(apostrophe);
+    }
+    devices.key(e);
+    devices.send("modifiers 0 0");
+    let word = if has_accents { "né" } else { "ne" };
+    until(app, "an accent", || text.get() == word);
+    shown("a letter with an accent", "");
+
+    println!("  the clipboard");
+    devices.ctrl(a);
+    devices.ctrl(c);
+    let paste = |more: &[&str]| pasted_elsewhere(app, more);
+    until(app, "the word elsewhere", || paste(&[]) == word);
+    assert_eq!(paste(&["--primary"]), word);
+    shown("a selection", "");
+    let long = "خبز ".repeat(4000);
+    for (what, wanted) in [("你好", "你好"), (long.as_str(), &long[..MAX_ENTERED])] {
+        let _copied = Copied::new(&[what]);
+        until(app, "the text of another application", || {
+            paste(&[]) == what
+        });
+        devices.ctrl(a);
+        devices.ctrl(v);
+        until(app, "pasting", || text.with(|text| text == wanted));
+    }
+    {
+        // Whoever selects something here takes the selection away from the others.
+        devices.ctrl(a);
+        devices.key(n);
+        until(app, "one letter", || text.get() == "n");
+        let _copied = Copied::new(&["--primary", "one\ntwo"]);
+        until(app, "the selection of another application", || {
+            paste(&["--primary"]) == "one\ntwo"
+        });
+        devices.send("middle 1");
+        devices.send("middle 0");
+        until(app, "the middle button", || text.get() == "none two");
+        shown("a pasted text", "");
+    }
+
+    if has_method {
+        println!("  an input method");
+        until(app, "the text for the method", || {
+            devices.ask("field") == "ok none two"
+        });
+        devices.send("compose ni");
+        shown("what is not finished", "ni");
+        assert_eq!(text.get(), "none two");
+        devices.send("enter 你好");
+        until(app, "a word", || text.get() == "none two你好");
+        shown("a word", "");
+        until(app, "the new text", || {
+            devices.ask("field") == "ok none two你好"
+        });
+        window.tree(|tree| tree.focus(None)).unwrap();
+        until(app, "no field", || devices.ask("field") == "ok -");
+    }
+    window.close();
+    app.reduce_motion(false);
 }
 
 /// A list with many rows that fills its window.
@@ -913,6 +1103,34 @@ fn a_panel_slides_at_the_rate_of_the_monitor() {
         assert_eq!(window.counters(), after);
         window.close();
     }
+}
+
+#[test]
+#[ignore = "needs a private session, see scripts/test-sessions.sh"]
+fn somebody_writes_on_a_real_compositor() {
+    let compositor = std::env::var("WADI_UI_PRIVATE_SESSION")
+        .expect("only for private sessions: run scripts/test-sessions.sh");
+    let app = App::without_system_fonts();
+    for file in fonts::FONTS {
+        app.add_font(file.to_vec()).unwrap();
+    }
+    // Inside of another compositor, the keyboard has only one layout.
+    let has_layouts = compositor != "wadi";
+    if has_layouts {
+        // The pointer only knows one monitor.
+        set_output("HEADLESS-2", &["off"]);
+    }
+    write(&app, has_layouts, compositor == "sway", |build| {
+        let window = app
+            .open(&WindowOptions {
+                app_id: "wadi-ui.test".to_owned(),
+                size: (400, 250),
+                ..WindowOptions::default()
+            })
+            .unwrap();
+        window.tree(build);
+        window
+    });
 }
 
 #[test]
