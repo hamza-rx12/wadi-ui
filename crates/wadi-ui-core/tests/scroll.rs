@@ -237,6 +237,12 @@ fn a_hundred_thousand_rows_need_one_page() {
     stage.wheel(5.0);
     stage.rest();
     assert_eq!(stage.top(built.row(99_999)), 380.0);
+    // Nor are those built that somebody only passes.
+    stage.fingers(-200_000.0, Duration::ZERO);
+    stage.rest();
+    let first = 99_980 - 10_000;
+    assert_eq!(stage.top(built.row(first)), 0.0);
+    assert!(built.count.get() < 90, "{}", built.count.get());
 }
 
 #[test]

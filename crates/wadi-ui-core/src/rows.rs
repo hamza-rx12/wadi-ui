@@ -311,7 +311,7 @@ impl Rows {
     /// Follows a new scale. The content is at the coordinate 0 afterwards, with the same row there.
     pub(crate) fn rescale(&mut self, at: f64, ratio: f64) {
         self.anchor.1 = (self.anchor.1 - at) * ratio;
-        self.measured = (self.typical() * ratio, 1.0);
+        self.measured.0 *= ratio;
         self.scale *= ratio;
         self.gap *= ratio;
         self.has_jumped = true;
