@@ -18,8 +18,8 @@ use std::time::Duration;
 use random::Random;
 use wadi_ui_core::{
     BoxStyle, Button, Color, Curve, Derived, Direction, ElementId, Event, Failure, Fonts, Input,
-    Insets, Key, KeyCode, Length, Modifiers, Motion, PixelRect, Property, Reply, Runtime, Scroll,
-    Scrolled, Shape, Shortcut, Signal, TextStyle, Tree, TreeError, View, Viewport,
+    Insets, Key, KeyCode, Length, Modifiers, Motion, PixelRect, Property, Reply, Runtime,
+    Scroll, Scrolled, Shape, Shortcut, Signal, TextStyle, Tree, TreeError, View, Viewport,
 };
 
 const QUICK: Motion = Motion::over(ms(200), Curve::Linear);
@@ -711,6 +711,39 @@ fn a_page_scrolls_without_a_layout() {
     stage.rest();
     assert_eq!(stage.top(parts[0]), 0.0);
     assert_eq!((place.get().position, place.get().page), (0.0, 1.0));
+}
+
+#[test]
+fn a_place_can_be_chosen_before_the_layout() {
+    let mut stage = Stage::new(200, 200, 1.0);
+    let (area, parts) = page(&mut stage);
+    let part = *stage.view.tree().style(parts[0]).unwrap();
+    // As in a conversation: a new part, and it can be seen.
+    let new = stage.tree().add(area, part).unwrap();
+    stage.tree().scroll_to(area, 1.0).unwrap();
+    stage.draw();
+    assert_eq!(stage.top(new), 100.0);
+    assert!(!stage.after(ms(16)));
+    // What somebody does later counts.
+    stage.tree().scroll_to(area, 1.0).unwrap();
+    stage.wheel(-1.0);
+    stage.rest();
+    assert_eq!(stage.top(new), 160.0);
+    // Also in an area that nobody has seen yet.
+    let mut stage = Stage::new(200, 200, 1.0);
+    let root = stage.view.tree().root();
+    let tree = stage.tree();
+    let column = BoxStyle {
+        direction: Direction::Column,
+        grow: 1.0,
+        ..BoxStyle::default()
+    };
+    let area = tree.add(root, column).unwrap();
+    tree.set_scrollable(area, true).unwrap();
+    tree.scroll_to(area, 0.5).unwrap();
+    let parts: Vec<_> = (0..10).map(|_| tree.add(area, part).unwrap()).collect();
+    stage.draw();
+    assert_eq!(stage.top(parts[4]), 0.0);
 }
 
 #[test]

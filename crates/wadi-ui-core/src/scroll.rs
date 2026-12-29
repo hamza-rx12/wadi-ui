@@ -71,6 +71,9 @@ pub(crate) struct Scroller {
     pub(crate) scale: f64,
     /// The first and the last place, as far as they are known.
     pub(crate) limits: (Option<f64>, Option<f64>),
+    /// The position to go to after the next layout, which can bring new limits. A long list has its goal
+    /// for this.
+    wanted: Option<f32>,
     state: Option<Derived<Scrolled>>,
     /// The rows, if this is a long list.
     pub(crate) rows: Option<Box<Rows>>,
@@ -118,6 +121,7 @@ impl Default for Scroller {
             fingers: Vec::new(),
             scale: 1.0,
             limits: (Some(0.0), None),
+            wanted: None,
             state: None,
             rows: None,
         }
@@ -143,6 +147,14 @@ impl Scroller {
         self.by = 0.0;
         self.moving = None;
         self.is_coasting = false;
+    }
+
+    /// Goes to the position that was asked for last, as far as the content is known.
+    fn arrive(&mut self) {
+        if let Some(position) = self.wanted.take() {
+            let last = self.limits.1.unwrap_or(0.0);
+            self.jump(last * f64::from(position));
+        }
     }
 
     fn limited(&self, to: f64) -> f64 {
@@ -373,7 +385,8 @@ impl Tree {
             .clone())
     }
 
-    /// Scrolls to a place at once: 0 is the start and 1 is the end, as in [`Scrolled::position`].
+    /// Scrolls to a place at once: 0 is the start and 1 is the end, as in [`Scrolled::position`]. What
+    /// was added before the next frame counts too.
     ///
     /// This is also a property, see [`Property::ScrollPosition`](crate::Property::ScrollPosition).
     pub fn scroll_to(&mut self, element: ElementId, position: f32) -> Result<(), TreeError> {
@@ -386,10 +399,7 @@ impl Tree {
         let scroller = self.scroller_mut(element)?;
         match &mut scroller.rows {
             Some(rows) => rows.seek(position),
-            None => {
-                let last = scroller.limits.1.unwrap_or(0.0);
-                scroller.jump(last * f64::from(position));
-            }
+            None => scroller.wanted = Some(position),
         }
         self.has_scrolled();
         Ok(())
@@ -456,6 +466,7 @@ impl Tree {
         let Ok(scroller) = self.scroller_mut(id) else {
             return;
         };
+        scroller.arrive();
         if is_wheel {
             let start = if scroller.is_coasting {
                 scroller.at()
@@ -518,6 +529,7 @@ impl Tree {
         let Ok(scroller) = self.scroller_mut(id) else {
             return;
         };
+        scroller.arrive();
         let by = match press.key.code {
             KeyCode::Up | KeyCode::Down => f64::from(LINE) * scroller.scale,
             KeyCode::PageUp | KeyCode::PageDown => height * (1.0 - OVERLAP),
@@ -617,6 +629,7 @@ impl Tree {
             let end = f64::from(end) + window.padding.1 + window.border;
             let last = pixels::rest(end, window.height).max(0.0);
             scroller.limit(now, (Some(0.0), Some(last)));
+            scroller.arrive();
         }
         self.scrolls.is_moving |= scroller.moving.is_some();
         if needs_layout {
