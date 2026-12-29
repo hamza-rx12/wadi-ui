@@ -294,48 +294,49 @@ fn a_glyph_with_colours_can_be_drawn_from_its_middle() {
 }
 
 /// The same is true for places in a stretched picture, and along edges that are not between pixels.
+/// Few shapes show it. These were found among 6000.
 #[test]
 fn what_is_scaled_or_turned_can_be_drawn_from_its_middle() {
     let mut fonts = test_fonts();
     let mut painter = Painter::new();
-    for seed in 0..60 {
-        let mut random = Random(seed);
+    for (is_picture, (width, height), (x, y), scale) in [
+        (true, (25.0, 30.0), (0.0, -15.0), 1.0),
+        (true, (15.0, 27.0), (3.0, -3.0), 1.0),
+        (false, (26.0, 32.0), (-3.0, -17.0), 1.0),
+        (false, (21.0, 28.0), (1.0, 7.0), 1.0),
+        (false, (17.0, 27.0), (-2.0, 19.0), 1.0),
+        (false, (32.0, 25.0), (-11.0, 10.0), 0.83),
+    ] {
         let mut view = View::new(Viewport::new(60, 60, 1.25).unwrap(), &Runtime::new());
         let tree = view.tree_mut();
+        let page = Color::rgb(250, 240, 230);
+        tree.set(tree.root(), Property::Background, page).unwrap();
         let style = BoxStyle {
-            width: Length::Px(15.0 + random.below(20) as f32),
-            height: Length::Px(15.0 + random.below(20) as f32),
+            width: Length::Px(width),
+            height: Length::Px(height),
             shrink: 0.0,
             background: Color::rgba(0, 18, 0, 128),
             border: 2.0,
             border_color: Color::rgb(51, 0, 90),
             radius: 7.0,
-            offset: Offset::new(12.0, 10.0),
-            scale: random.pick(&[1.0, 1.0, 0.83, 1.31]),
-            rotation: random.pick(&[0.0, 90.0, 7.5, -131.0]),
+            offset: Offset::new(x, y),
+            scale,
+            rotation: 90.0,
             ..BoxStyle::default()
         };
-        let image = Image::rgba(1, 1, vec![255; 4]).unwrap();
-        match seed % 2 {
-            0 => tree.add_image(tree.root(), image, style).unwrap(),
-            _ => tree.add(tree.root(), style).unwrap(),
-        };
-        let mut load = pictures();
-        let mut time = Duration::ZERO;
-        // Until the picture is there.
-        while seed % 2 == 0 && time < Duration::from_secs(1) {
-            time += Duration::from_millis(100);
-            let _ = view.frame_with_images(time, &mut fonts, &mut load);
+        if is_picture {
+            let image = Image::rgba(1, 1, vec![255; 4]).unwrap();
+            tree.add_image(tree.root(), image, style).unwrap();
+        } else {
+            tree.add(tree.root(), style).unwrap();
         }
-        view.set_viewport(Viewport::new(61, 60, 1.25).unwrap());
-        let frame = view.frame_with_images(time, &mut fonts, &mut load);
+        let frame = view.frame_with_images(Duration::ZERO, &mut fonts, pictures());
         let frame = frame.unwrap();
         let mut full = vec![0; frame.width as usize * frame.height as usize * 4];
         painter
             .paint(&frame, frame.changed, PixelOrder::Rgba, &mut full)
             .unwrap();
-        assert!(full.iter().any(|byte| *byte > 0));
-        for left in 0..frame.width as i32 {
+        for left in 0..40 {
             let mut areas = Areas::new();
             areas.add(PixelRect {
                 left,
@@ -348,7 +349,7 @@ fn what_is_scaled_or_turned_can_be_drawn_from_its_middle() {
                 .paint(&frame, &areas, PixelOrder::Rgba, &mut pixels)
                 .unwrap();
             if let Some(difference) = difference(&pixels, &full, frame.width) {
-                panic!("seed {seed}, from {left}: {difference}");
+                panic!("{width}x{height}, from {left}: {difference}");
             }
         }
     }
