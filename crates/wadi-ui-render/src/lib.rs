@@ -6,6 +6,8 @@
 #![forbid(unsafe_code)]
 
 mod damage;
+mod icon;
+pub use icon::icon;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -353,11 +355,19 @@ impl Painter {
 
     fn draw(&mut self, command: &Command) {
         match &command.shape {
-            Shape::Image { rect: area, raster } => {
+            Shape::Image {
+                rect: area,
+                raster,
+                tint,
+            } => {
                 let area = rect(*area);
                 if let Some(pixmap) = raster.as_ref().and_then(|r| r.pixels::<Pixmap>()) {
                     self.context
                         .set_paint_transform(Affine::translate((area.x0, area.y0)));
+                    self.context.set_tint(tint.map(|color| vello_cpu::Tint {
+                        color: paint(color),
+                        mode: vello_cpu::TintMode::AlphaMask,
+                    }));
                     self.context.set_paint(Image {
                         image: ImageSource::Pixmap(pixmap),
                         sampler: ImageSampler {
@@ -367,6 +377,7 @@ impl Painter {
                     });
                     self.context.fill_rect(&area);
                     self.context.reset_paint_transform();
+                    self.context.reset_tint();
                 } else {
                     self.fill(area, 0.0, Color::rgba(128, 128, 128, 48));
                 }

@@ -12,7 +12,7 @@ kept outside of this repository.
 | U05 | A real window, and the extension point for panels | Done |
 | U06 | Pointer, keyboard and focus | Done |
 | U07 | Popups, menus, tooltips and monitors | Done |
-| U08 | Images and icons | In progress |
+| U08 | Images and icons | Ready for review |
 
 U09 to U15 follow: animation, lists, text fields, the GPU, desktop
 windows, accessibility and the first release.
@@ -20,6 +20,7 @@ windows, accessibility and the first release.
 ## What works now
 
 - Boxes with a size, padding, gap, background, border and round corners, placed by flexbox.
+- Single-colour SVG icons, including menu items and submenu arrows.
 - Pictures from files or RGBA, fitted or cropped to the box and clipped to its outline.
 - Labels in Latin, Arabic, Chinese and emoji, also mixed. They wrap, or end with an ellipsis
   after a number of lines. Family, size, weight, colour and alignment can be set.
@@ -369,11 +370,27 @@ from the cache. Files above 32 MiB, sources over 16 megapixels (16 × 1024²) or
 a side, animated PNG and lossless or CMYK JPEG are refused. The five second deadline is
 checked between reads and rows. It cannot interrupt a stalled kernel call.
 
+**One SVG mask for every tint.** The worker rasterizes an icon at each requested physical
+size. Highlighting a menu entry only changes the mask colour in the painter. A submenu
+arrow uses the same path as any other icon. The notes example shows icons both on a button
+and in its menus.
+
+`Image::svg` takes inline markup. `Image::file` also reads SVG. Icons use a viewBox, paths,
+lines, polygons, circles and rectangles, solid fills and strokes, and simple groups. There
+is no text, CSS, transform, filter, animation or external content. Icons are limited to
+32 KiB of markup, 512 nodes, 2048 path elements and 1024 pixels on a side.
+
+**Reuse the painter.** Comparing crate archives against the U07 normal dependencies,
+`resvg` 0.49 from Linebender (MIT or Apache-2.0) without default features would add 15 crates
+and 797 KB, including a second rasterizer. The two parsers here add three crates and 122 KB
+together with `siphasher`. Kurbo's own path parser is for controlled input. The SVG path
+iterator lets us bound arcs before turning them into curves.
+
 ## Dependencies
 
 All are maintained and under permissive licences, like everything they bring along. The
-library uses 106 crates of others. In U01 it was 27, and 82 before there were windows. The
-stripped notes example has 5.2 MiB, instead of 1.4 and 4.2. Most of both comes from `parley`, with
+library uses 109 crates of others. In U01 it was 27, and 82 before there were windows. The
+stripped notes example has 5.6 MiB, up from 5.2 in U07. Most of both comes from `parley`, with
 the tables of Unicode.
 
 | Crate | Licence | For | Instead of |
@@ -390,6 +407,8 @@ the tables of Unicode.
 | `xkbcommon` 0.9 | MIT | What keys mean in every layout. Needs `libxkbcommon`, which every Wayland desktop has, and its development files to build | The keyboard of the toolkit. It repeats keys only with `calloop`, and uses an older version of the same crate |
 | `wayland-server` 0.31 | MIT | Only tests: a compositor in the same process | A real one, which is slower and does nothing wrong |
 | `png` 0.18 | MIT or Apache-2.0 | Emoji and PNG pictures | Already used by the painter |
+| `roxmltree` 0.21.3 | MIT or Apache-2.0 | Bounded XML parsing, December 2026 release | Full SVG renderer, see above |
+| `svgtypes` 0.16.2 | MIT or Apache-2.0 | Linebender path and viewBox parsing, November 2026 release | Hand-written path grammar |
 | `jpeg-decoder` 0.3.2 | MIT or Apache-2.0 | JPEG at reduced size. Maintained by image-rs, 2025 release, 745 KB archive including tests, no extra dependencies without Rayon | `zune-jpeg` has no equivalent reduced decode here. `image` brings other operations too |
 
 ## Known gaps
@@ -412,14 +431,14 @@ the tables of Unicode.
 - There is no scrolling yet. It must report how far it reaches. A menu that is higher than the screen
   is cut off until then.
 - Shadows are outside of a box, and each box has one. There is no shadow for a text.
-- Menus show no pictures, shortcuts or marks for what is turned on. A letter does not jump to an entry, and
+- Menus show no shortcuts or marks for what is turned on. A letter does not jump to an entry, and
   a menu does not open while the button that opens it is held.
 - A tooltip shows up only for the pointer, and not for the focus.
 - A submenu is always on the right side first, also in Arabic.
 - Some compositors do not move an open popup along when its window moves.
 - Few compositors blur what is behind a window. The request is tested only against our own.
-- Emoji that are stored as pictures are decoded whenever they are drawn, about 33 us each. A cache
-  can come with images (U08).
+- Emoji that are stored as pictures are decoded whenever they are drawn, about 33 us each. The
+  glyph renderer decodes these internally and does not use the image cache.
 - A changed text always runs layout, also if the label keeps its size.
 - A long text with a line limit is still shaped completely. 10,000 letters take 2 ms, and 1 ms
   more for each new width.
@@ -458,4 +477,3 @@ the tables of Unicode.
 - `Tree::set_style` also replaces the properties that are bound, until their bindings run again.
 - A panic in a derived value goes through the update, even if the binding that reads it would
   catch it.
-- CI is written but has never run, because the repository has no remote.

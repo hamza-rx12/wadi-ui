@@ -186,3 +186,57 @@ fn hostile_files_leave_the_placeholder_and_the_next_load_works() {
     assert_eq!(ui.tree().image_status(id), Ok(ImageStatus::Ready));
     std::fs::remove_dir_all(path).unwrap();
 }
+
+#[test]
+fn a_sharp_mask_at_each_scale_is_shared_by_every_tint() {
+    let app = App::without_system_fonts();
+    let mut ui = ui(&app);
+    let xml = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M31 0H39V100H31Z"/></svg>"#;
+    let red = Image::svg(xml, Color::rgb(200, 0, 0));
+    let blue = Image::svg(xml, Color::rgba(0, 0, 200, 128));
+    let id = put(&mut ui, red.clone());
+    put(&mut ui, blue.clone());
+    finish(&app, &mut ui);
+    assert_eq!(app.image_stats().started, 1);
+    ui.set_viewport(Viewport::new(24, 20, 10.).unwrap());
+    finish(&app, &mut ui);
+    assert_eq!(app.image_stats().started, 2);
+    // The exact vector reference at 10x. Magnifying the first mask would
+    // have ten partially covered pixels instead of eight opaque ones.
+    for x in 0..100 {
+        let expected = if (31..39).contains(&x) {
+            [200, 0, 0, 255]
+        } else {
+            [0; 4]
+        };
+        assert_eq!(ui.picture().pixel(x, 50), Some(expected), "x {x}");
+    }
+    assert_eq!(ui.picture().pixel(133, 50), Some([0, 0, 100, 128]));
+    let layouts = ui.counters().layouts;
+    ui.tree_mut().set(id, Property::Image, blue).unwrap();
+    assert!(ui.draw().unwrap());
+    assert_eq!(ui.picture().pixel(33, 50), Some([0, 0, 100, 128]));
+    assert_eq!(app.image_stats().started, 2);
+    assert_eq!(ui.counters().layouts, layouts);
+}
+
+#[test]
+fn icons_cannot_open_files_or_expand_entities_or_unbounded_arcs() {
+    let app = App::without_system_fonts();
+    let mut ui = ui(&app);
+    for xml in [
+        r#"<svg viewBox="0 0 24 24"><image href="blue.png"/></svg>"#,
+        r#"<!DOCTYPE svg [<!ENTITY a "word">]><svg viewBox="0 0 16 16"><path d="&a;"/></svg>"#,
+        r#"<svg viewBox="0 0 16 16"><path d="M0 0A1e90 1 0 1 0 6 6"/></svg>"#,
+        r#"<svg viewBox="0 0 16 16"><path d="M0 0ZL"/></svg>"#,
+        r#"<svg viewBox="0 0 0 0"><circle r="8"/></svg>"#,
+    ] {
+        let id = put(&mut ui, Image::svg(xml, Color::rgb(0, 0, 0)));
+        finish(&app, &mut ui);
+        assert!(
+            matches!(ui.tree().image_status(id), Ok(ImageStatus::Failed(_))),
+            "{xml}"
+        );
+        ui.tree_mut().remove(id).unwrap();
+    }
+}

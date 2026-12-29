@@ -23,14 +23,18 @@ pub enum Fit {
 pub struct Image {
     /// How the picture fills its box.
     pub fit: Fit,
+    /// If set, use the picture's alpha as a mask for this one colour.
+    pub tint: Option<crate::Color>,
     source: Source,
 }
 
 /// Where a backend gets a picture.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Source {
-    /// A PNG or JPEG file.
+    /// A PNG, JPEG or SVG icon file.
     File(Arc<PathBuf>),
+    /// A single-colour SVG icon.
+    Svg(Arc<str>),
     /// Unmultiplied RGBA.
     Pixels(Pixels),
 }
@@ -74,11 +78,23 @@ impl Hash for Pixels {
 }
 
 impl Image {
-    /// A PNG or JPEG. No file is opened until the image is visible.
+    /// An inline SVG icon with a viewBox, using paths or basic shapes with
+    /// solid fills and strokes. Text, CSS, transforms and references are unsupported.
+    /// At most 32 KiB of source and 1024 pixels on a side.
+    pub fn svg(xml: impl Into<Arc<str>>, color: crate::Color) -> Self {
+        Self {
+            source: Source::Svg(xml.into()),
+            fit: Fit::Contain,
+            tint: Some(color),
+        }
+    }
+
+    /// A PNG, JPEG or monochrome SVG icon. No file is opened until the image is visible.
     pub fn file(path: impl Into<PathBuf>) -> Self {
         Self {
             source: Source::File(Arc::new(path.into())),
             fit: Fit::Contain,
+            tint: None,
         }
     }
 
@@ -96,6 +112,7 @@ impl Image {
         Ok(Self {
             source: Source::Pixels(pixels),
             fit: Fit::Contain,
+            tint: None,
         })
     }
 
@@ -242,6 +259,8 @@ pub struct ImageKey(Fit, Key);
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Key {
     File(Arc<PathBuf>),
+    /// A single-colour SVG icon.
+    Svg(Arc<str>),
     Pixels(Identity),
 }
 
@@ -267,6 +286,7 @@ impl Image {
             self.fit,
             match &self.source {
                 Source::Pixels(p) => Key::Pixels(Identity(Arc::downgrade(&p.bytes))),
+                Source::Svg(xml) => Key::Svg(xml.clone()),
                 Source::File(path) => Key::File(path.clone()),
             },
         )

@@ -603,7 +603,8 @@ impl Collector<'_> {
             };
             self.images.push(id);
             picture.load = Some(load);
-            covered = self.push(id, hint, Shape::Image { rect, raster }, visible);
+            let tint = raster.as_ref().and(picture.image.tint);
+            covered = self.push(id, hint, Shape::Image { rect, raster, tint }, visible);
         }
         let mut children = ChildSpans::new((x, y), (inner_x, inner_y));
         let mut ring = None;

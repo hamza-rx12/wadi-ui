@@ -29,6 +29,9 @@ wayland-protocols = { version = "0.32.13", features = ["client", "staging"] }
 # Knows what the keys of every layout mean. Without `wayland`, because we read the keymap safely.
 xkbcommon = { version = "0.9.0", default-features = false }
 rustix = { version = "1.1.4", default-features = false, features = ["std", "event", "fs"] }
+# Bounded XML and SVG path parsing. The existing painter rasterizes icons.
+roxmltree = { version = "0.21.3", default-features = false }
+svgtypes = "0.16.2"
 # Only for tests: a compositor in the same process, which does what the test wants.
 wayland-server = "0.31.14"
 # PNG already comes with Vello. JPEG can reduce during the inverse transform.

@@ -79,6 +79,7 @@ pub(super) fn read(image: &Image, target: Size, cancelled: &dyn Fn() -> bool) ->
         cancelled,
     };
     let result = match image.source() {
+        Source::Svg(xml) => wadi_ui_render::icon(xml, target, image.fit),
         Source::Pixels(p) => task.bytes(p.size(), 4, p.bytes()),
         Source::File(path) => {
             // Opening a named pipe to discover that it isn't a picture must not wait.
@@ -102,6 +103,13 @@ pub(super) fn read(image: &Image, target: Size, cancelled: &dyn Fn() -> bool) ->
                 task.png(input)
             } else if start.starts_with(&[255, 216]) {
                 task.jpeg(input)
+            } else if meta.len() <= 32768 {
+                let mut xml = String::new();
+                input
+                    .take(32769)
+                    .read_to_string(&mut xml)
+                    .map_err(|_| Invalid)?;
+                wadi_ui_render::icon(&xml, target, image.fit)
             } else {
                 Err(Invalid)
             }

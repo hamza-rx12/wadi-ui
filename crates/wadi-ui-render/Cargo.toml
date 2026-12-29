@@ -8,6 +8,8 @@ publish.workspace = true
 [dependencies]
 wadi-ui-core.workspace = true
 vello_cpu.workspace = true
+roxmltree.workspace = true
+svgtypes.workspace = true
 glifo.workspace = true
 skrifa.workspace = true
 

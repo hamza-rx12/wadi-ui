@@ -621,3 +621,36 @@ fn menus_have_roles_and_names() {
     })
     .unwrap();
 }
+
+#[test]
+fn menu_icons_and_submenu_arrows_follow_the_text_without_another_decode() {
+    use wadi_ui::{Image, ImageStatus};
+    let mut desk = Desk::new();
+    let icon = Image::svg(
+        r#"<svg viewBox="0 0 12 12"><circle cx="6" cy="6" r="5"/></svg>"#,
+        Color::TRANSPARENT,
+    );
+    let menu = Menu::new()
+        .item_with_icon("Copy", icon, || {})
+        .submenu("Other", Menu::new());
+    let popup = Look::default()
+        .open_menu(&desk.window, PopupOptions::beside(desk.button), menu)
+        .unwrap();
+    desk.session.settle();
+    desk.session.app.wait_for_images();
+    desk.session.settle();
+    popup.tree(|tree| {
+        let rows = tree.children(tree.root()).unwrap();
+        for (row, at) in [(rows[0], 0), (rows[1], 2)] {
+            let child = tree.children(row).unwrap()[at];
+            assert_eq!(tree.role(child), Ok(Role::Image));
+            assert_eq!(tree.image_status(child), Ok(ImageStatus::Ready));
+        }
+    });
+    let menu = desk.open()[0];
+    let before = desk.session.app.image_stats();
+    assert_eq!(before.decoded, 2);
+    desk.point_at_entry(menu, COPY);
+    desk.point_at_entry(menu, PASTE);
+    assert_eq!(desk.session.app.image_stats(), before);
+}

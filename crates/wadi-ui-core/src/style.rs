@@ -6,7 +6,7 @@ use crate::TreeError;
 pub const MAX_LENGTH: f32 = 1_000_000.0;
 
 /// A colour in sRGB. The alpha value is not multiplied into the others.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Color {
     /// Red.
     pub r: u8,

@@ -13,7 +13,7 @@ use wadi_ui_wayland::Side;
 
 use crate::timers::{Call, run};
 use crate::window::WeakWindow;
-use crate::{Look, PopupOptions, Timer, Window};
+use crate::{Image, Look, PopupOptions, Timer, Window};
 
 /// How long the pointer rests on an entry until its submenu opens. Within this time it can also
 /// cross other entries on its way to a submenu that is open.
@@ -49,7 +49,7 @@ pub struct Menu {
 
 #[derive(Clone)]
 enum Entry {
-    Item(String, Call),
+    Item(String, Option<Image>, Call),
     Disabled(String),
     Submenu(String, Menu),
     Separator,
@@ -63,7 +63,20 @@ impl Menu {
 
     /// Adds something to choose. All menus are closed when the function runs.
     pub fn item(self, label: &str, run: impl FnMut() + 'static) -> Self {
-        self.with(Entry::Item(label.to_owned(), Rc::new(RefCell::new(run))))
+        self.with(Entry::Item(
+            label.to_owned(),
+            None,
+            Rc::new(RefCell::new(run)),
+        ))
+    }
+
+    /// Adds an entry with an icon. A tinted image follows the text colour.
+    pub fn item_with_icon(self, label: &str, icon: Image, run: impl FnMut() + 'static) -> Self {
+        self.with(Entry::Item(
+            label.to_owned(),
+            Some(icon),
+            Rc::new(RefCell::new(run)),
+        ))
     }
 
     /// Adds something that cannot be chosen now.
@@ -96,7 +109,7 @@ impl fmt::Debug for Menu {
 impl fmt::Debug for Entry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Item(label, _) => write!(f, "{label:?}"),
+            Self::Item(label, ..) => write!(f, "{label:?}"),
             Self::Disabled(label) => write!(f, "{label:?} (disabled)"),
             Self::Submenu(label, menu) => write!(f, "{label:?}: {menu:?}"),
             Self::Separator => write!(f, "---"),
@@ -214,7 +227,7 @@ impl Level {
         let look = &self.look;
         let root = tree.root();
         let (label, is_disabled) = match entry {
-            Entry::Item(label, _) | Entry::Submenu(label, _) => (label, false),
+            Entry::Item(label, ..) | Entry::Submenu(label, _) => (label, false),
             Entry::Disabled(label) => (label, true),
             Entry::Separator => {
                 let space = BoxStyle {
@@ -259,13 +272,45 @@ impl Level {
             weight: 400,
             ..look.text.clone()
         };
-        let words = tree.add_label(row, label, text.clone())?;
+        let style = BoxStyle {
+            width: Length::Px(text.size),
+            height: Length::Px(text.size),
+            shrink: 0.,
+            ..Default::default()
+        };
+        let icon = |tree: &mut Tree, image: Image| -> Result<(), TreeError> {
+            let id = tree.add_image(row, image.clone(), style)?;
+            if image.tint.is_some() {
+                let (yes, no) = (look.on_accent, look.on_surface);
+                let tinted = self.highlighted.map(move |now| {
+                    let mut image = image.clone();
+                    image.tint = Some(if *now == Some(at) { yes } else { no });
+                    image
+                });
+                tree.bind(id, Property::Image, tinted)?;
+            }
+            Ok(())
+        };
+        if let Entry::Item(_, Some(picture), _) = entry {
+            icon(tree, picture.clone())?;
+        } else if self
+            .menu
+            .entries
+            .iter()
+            .any(|e| matches!(e, Entry::Item(_, Some(_), _)))
+        {
+            tree.add(row, style)?;
+        }
+        let words = tree.add_label(row, label, text)?;
         tree.set(words, Property::Grow, 1.0)?;
-        let arrow = matches!(entry, Entry::Submenu(..));
-        let arrow = arrow.then(|| tree.add_label(row, "›", text)).transpose()?;
-        for label in [Some(words), arrow].into_iter().flatten() {
-            let color = choose(look.on_accent, look.on_surface);
-            tree.bind(label, Property::TextColor, color)?;
+        tree.bind(
+            words,
+            Property::TextColor,
+            choose(look.on_accent, look.on_surface),
+        )?;
+        if matches!(entry, Entry::Submenu(..)) {
+            let arrow = r#"<svg viewBox="0 0 16 16"><path d="M6 3L11 8L6 13" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>"#;
+            icon(tree, Image::svg(arrow, look.on_surface))?;
         }
         let level = Rc::clone(self);
         tree.on_event(row, move |event| {
@@ -382,7 +427,7 @@ impl Level {
 
     fn choose(self: &Rc<Self>, at: usize, by_keyboard: bool) {
         match &self.menu.entries[at] {
-            Entry::Item(_, call) => {
+            Entry::Item(_, _, call) => {
                 let mut first = Rc::clone(self);
                 while let Some((parent, _)) = first.parent() {
                     first = parent;

@@ -307,3 +307,29 @@ for i in $(seq 0 199); do
 done
 cargo bench --bench images
 ```
+
+### SVG icons and the notes example
+
+Each scale gets its own raster. A thin stripe at scale 10 covers exactly the eight columns
+of the vector reference. Two colours and a third tint at the same size use one decode and
+retinting adds no layout. The two arrows of a menu share their pixels too.
+
+Release builds of U07 and U08 on the same machine, at scale 1.6 in the private Sway session
+above with `for_window [app_id=".*"] floating enable, border none` added to keep the notes
+window at 896 by 576. Eight seconds to settle and ten to measure.
+
+| Notes | Stripped bytes | PSS | Private | GPU | Threads | Context switches |
+| --- | --- | --- | --- | --- | --- | --- |
+| U07 | 5,429,672 | 11.1 MiB | 9.2 MiB | 0 | 1 | 0 |
+| U08 | 5,833,576 | 11.5 MiB | 9.6 MiB | 0 | 1 | 0 |
+
+The icon and image support cost 0.4 MiB of PSS and 404 KB on disk. The window stays
+below 12 MiB. The default tiled session uses nearly the whole output instead and gave
+20.0 MiB even for U07.
+
+With the two release binaries of `taskset -c 0 cargo bench --bench windows` run one after
+the other, changing one label among 100 elements took 69.5 us before and 71.2 us after.
+Of these, commands took 39.2 and 40.7 us. One colour rose from 41.8 to 43.5 us. Painting
+everything took 2.44 and 2.41 ms. The extra checks for images and clips cost time even
+without images. Both label results are below 0.2 ms. A run during compilation gave
+106.8 us for U08 and much more variation in the full drawing.

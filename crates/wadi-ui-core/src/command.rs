@@ -152,6 +152,8 @@ pub enum Shape {
         rect: PixelRect,
         /// The pixels, if available.
         raster: Option<crate::Raster>,
+        /// Optional colour for an alpha mask.
+        tint: Option<Color>,
     },
     /// Intersects the clip with a polygon in fractions of the box.
     Outline(PixelRect, Arc<[(f32, f32)]>),

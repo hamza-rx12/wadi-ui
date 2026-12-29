@@ -19,8 +19,9 @@ use std::io::BufWriter;
 
 use wadi_ui::{
     Align, App, BoxStyle, Button, Color, Cursor, Derived, Direction, ElementId, Event, FocusRing,
-    Headless, Input, Insets, Key, KeyCode, Length, Look, Menu, Modifiers, PopupOptions, Property,
-    Reply, Role, Shortcut, Signal, TextStyle, Tree, TreeError, Viewport, Window, WindowOptions,
+    Headless, Image, Input, Insets, Key, KeyCode, Length, Look, Menu, Modifiers, PopupOptions,
+    Property, Reply, Role, Shortcut, Signal, TextStyle, Tree, TreeError, Viewport, Window,
+    WindowOptions,
 };
 
 const SIZE: (u32, u32) = (560, 360);
@@ -111,11 +112,15 @@ impl Notes {
             sizes = sizes.item(name, move || signal.set(size));
         }
         let (copy, remove) = (self.clone(), self.clone());
+        let pages = r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="6" y="5" width="8" height="9" rx="1"/><path d="M4 11H2V2H10V3"/></svg>"#;
+        let bin = r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4H14 M6 2H10 M4 6L5 14H11L12 6 M8 6V12"/></svg>"#;
         Menu::new()
-            .item("Make a copy", move || copy.copy(id))
+            .item_with_icon("Make a copy", Image::svg(pages, TEXT), move || {
+                copy.copy(id)
+            })
             .submenu("Text size", sizes)
             .separator()
-            .item("Remove", move || remove.remove(id))
+            .item_with_icon("Remove", Image::svg(bin, TEXT), move || remove.remove(id))
     }
 }
 
@@ -174,6 +179,9 @@ fn picture(app: &App, notes: &Notes, path: &str, scale: f64) -> Result<(), Box<d
     build(app, ui.tree_mut(), notes, None)?;
     ui.draw()?;
 
+    app.wait_for_images();
+    ui.draw()?;
+
     // The first one is the button for a new note.
     ui.input(Input::Active(true));
     let (code, latin) = (KeyCode::Tab, None);
@@ -225,6 +233,18 @@ fn sidebar(
     };
     let side = tree.add(parent, side)?;
     let new_note = look().button(tree, side, "New note")?;
+    let plus = r#"<svg viewBox="0 0 16 16"><path d="M7 2H9V7H14V9H9V14H7V9H2V7H7Z"/></svg>"#;
+    let icon = tree.add_image(
+        new_note,
+        Image::svg(plus, look().on_accent),
+        BoxStyle {
+            width: Length::Px(16.),
+            height: Length::Px(16.),
+            ..Default::default()
+        },
+    )?;
+    tree.move_to(icon, new_note, 0)?;
+    tree.set(new_note, Property::Gap, 5.)?;
     let add = notes.clone();
     tree.on_click(new_note, move || add.add_and_open())?;
     if let Some(window) = window {
