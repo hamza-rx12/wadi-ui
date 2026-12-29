@@ -39,5 +39,9 @@ harness = false
 name = "images"
 harness = false
 
+[[bench]]
+name = "motion"
+harness = false
+
 [lints]
 workspace = true

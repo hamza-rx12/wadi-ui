@@ -36,7 +36,8 @@ check() { # process id of the compositor
     local code=0
     export WADI_UI_COMPOSITOR_PID=$1
     sleep 1 # Until the window manager has set up everything.
-    timeout 120 "$binary" --ignored --nocapture || code=$?
+    # The last one ends the compositor.
+    timeout 120 "$binary" --ignored --nocapture --test-threads 1 || code=$?
     kill "$1" 2>/dev/null || true
     wait "$1" 2>/dev/null || true
     return "$code"

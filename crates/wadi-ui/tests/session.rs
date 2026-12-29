@@ -12,9 +12,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use wadi_ui::{
-    Align, App, BoxStyle, Color, Direction, ElementId, Event, Headless, Input, Insets, Justify,
-    KeyCode, Length, Look, Menu, Modifiers, PopupOptions, Property, Reply, Shortcut, Side, Signal,
-    TextStyle, Tree, Viewport, WaylandError, Window, WindowError, WindowOptions,
+    Align, App, BoxStyle, Color, Curve, Direction, ElementId, Event, Headless, Input, Insets,
+    Justify, KeyCode, Length, Look, Menu, Modifiers, Motion, Offset, PopupOptions, Property, Reply,
+    Shadow, Shortcut, Side, Signal, TextStyle, Tree, Viewport, WaylandError, Window, WindowError,
+    WindowOptions,
 };
 
 /// The compositor under test can show its screen in a window of another one. This one then has the
@@ -723,6 +724,103 @@ fn sway(command: &str) {
 fn set_output(name: &str, change: &[&str]) {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/set-output.py");
     run(script, &[&[name], change].concat());
+}
+
+/// The time that this thread had a processor.
+fn worked() -> Duration {
+    let line = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap();
+    let time = line.split_whitespace().next().unwrap();
+    Duration::from_nanos(time.parse().unwrap())
+}
+
+/// How many pictures there are depends on the computer, so this prints them. `docs/performance.md`
+/// has them for one.
+#[test]
+#[ignore = "needs a private session, see scripts/test-sessions.sh"]
+fn a_panel_slides_at_the_rate_of_the_monitor() {
+    std::env::var("WADI_UI_PRIVATE_SESSION")
+        .expect("only for private sessions: run scripts/test-sessions.sh");
+    let app = App::without_system_fonts();
+    for file in fonts::FONTS {
+        app.add_font(file.to_vec()).unwrap();
+    }
+    let second = Duration::from_secs(1);
+    for (width, height, labels) in [(420.0, 120.0, 3), (900.0, 600.0, 20)] {
+        let window = app
+            .open(&WindowOptions {
+                app_id: "wadi-ui.test".to_owned(),
+                size: (1200, 660),
+                ..WindowOptions::default()
+            })
+            .unwrap();
+        let is_right = app.signal(false);
+        window.tree(|tree| {
+            let panel = BoxStyle {
+                direction: Direction::Column,
+                width: Length::Px(width),
+                height: Length::Px(height),
+                shrink: 0.0,
+                padding: Insets::all(16.0),
+                gap: 8.0,
+                radius: 12.0,
+                background: Color::rgb(44, 46, 56),
+                shadow: Shadow {
+                    y: 8.0,
+                    blur: 24.0,
+                    color: Color::rgba(0, 0, 0, 90),
+                    ..Shadow::default()
+                },
+                ..BoxStyle::default()
+            };
+            let root = tree.root();
+            tree.set(root, Property::Background, Color::rgb(244, 241, 234))
+                .unwrap();
+            let panel = tree.add(root, panel).unwrap();
+            for _ in 0..labels {
+                let style = TextStyle {
+                    color: Color::rgb(230, 230, 230),
+                    ..TextStyle::default()
+                };
+                tree.add_label(panel, "Battery, two hours left", style)
+                    .unwrap();
+            }
+            let offset = |right: &bool| Offset::new(if *right { 280.0 } else { 0.0 }, 0.0);
+            tree.bind(panel, Property::Offset, is_right.map(offset))
+                .unwrap();
+            let motion = Motion::over(second, Curve::Linear);
+            tree.animate(panel, Property::Offset, motion).unwrap();
+        });
+        // Until the compositor has finished its own motion for the new window.
+        work(&app, second);
+        let (before, time) = (window.counters(), worked());
+        // When each picture was drawn.
+        let mut times: Vec<Instant> = Vec::new();
+        is_right.set(true);
+        until(&app, "the other side", || {
+            let frames = window.counters().frames - before.frames;
+            if frames > times.len() as u64 {
+                times.push(Instant::now());
+            }
+            times.last().is_some_and(|last| last.elapsed() > second / 5)
+        });
+        let after = window.counters();
+        let count = times.len() as u32;
+        let took = times[times.len() - 1] - times[0];
+        let pause = times.windows(2).map(|pair| pair[1] - pair[0]).max();
+        println!(
+            "a panel of {width}x{height}: {count} pictures in {took:.0?}, at most {:.1?} apart, \
+             {:.2?} of the processor for each",
+            pause.unwrap(),
+            (worked() - time) / count
+        );
+        assert!((5..=250).contains(&count));
+        assert_eq!(after.layouts, before.layouts);
+        let wakeups = app.wakeups();
+        app.turn(Some(second)).unwrap();
+        assert_eq!(app.wakeups(), wakeups + 1);
+        assert_eq!(window.counters(), after);
+        window.close();
+    }
 }
 
 #[test]
