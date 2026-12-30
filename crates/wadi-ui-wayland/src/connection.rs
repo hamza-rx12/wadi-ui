@@ -441,13 +441,6 @@ impl Wayland {
         }
     }
 
-    /// What a window is like now. Everything is `false` until the compositor said something, and for
-    /// other surfaces.
-    pub fn window_state(&self, id: SurfaceId) -> WindowState {
-        let surface = self.state.surfaces.get(&id);
-        surface.map(|surface| surface.state).unwrap_or_default()
-    }
-
     /// Asks for a window that fills the screen except for panels, or for the size that it had before.
     pub fn set_maximized(&self, id: SurfaceId, maximized: bool) {
         match self.window(id) {

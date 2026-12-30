@@ -63,11 +63,6 @@ impl App {
         Derived::from(&self.preferences().contrast)
     }
 
-    /// Whether somebody does not like things to move. This is for what the application moves itself.
-    pub fn prefers_less_motion(&self) -> Derived<bool> {
-        Derived::from(&self.preferences().less_motion)
-    }
-
     fn preferences(&self) -> Preferences {
         let known = self.events().preferences.get().cloned();
         known.unwrap_or_else(|| {
