@@ -264,6 +264,9 @@ fn a_field_says_what_it_shows() {
     page.draw();
     page.act(field, Action::Select(1, 5000));
     assert_eq!(written(&mut page).selection, (2, 2));
+    page.tree().set_disabled(field, true).unwrap();
+    page.act(field, Action::Select(0, 2));
+    assert_eq!(written(&mut page).selection, (2, 2));
 }
 
 #[test]
@@ -365,6 +368,8 @@ fn a_reader_scrolls_to_what_it_reads() {
     page.draw();
     let top = |page: &mut Page| find(&page.describe(), rows[8]).bounds.y;
     assert!(top(&mut page) > 40.0);
+    // It can be read, although nobody can use it.
+    page.tree().set_disabled(rows[8], true).unwrap();
     page.act(rows[8], Action::Show);
     page.draw();
     assert!(top(&mut page) < 40.0);

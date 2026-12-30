@@ -312,7 +312,7 @@ impl Tree {
     }
 
     /// Whether an element can have the focus now: it wants it, is enabled, and can be seen.
-    fn can_focus(&self, element: ElementId) -> bool {
+    pub(crate) fn can_focus(&self, element: ElementId) -> bool {
         let is_focusable = self.elements.get(element).is_some_and(|e| e.focusable);
         let mut path = self.ancestors(element);
         let is_out = |id| {

@@ -460,9 +460,10 @@ impl View {
         }
     }
 
-    /// Does what a screen reader asks for. The element can be gone by now.
+    /// Does what a screen reader asks for. The element can be gone by now. One that is disabled can only be
+    /// shown, because it can still be read.
     fn act(&mut self, element: ElementId, action: Action) {
-        if !self.tree.contains(element) || !self.tree.is_enabled(element) {
+        if !self.tree.contains(element) {
             return;
         }
         let path: Vec<_> = self.tree.ancestors(element).collect();
@@ -472,9 +473,7 @@ impl View {
                 self.send_enabled(Event::Set(number), path);
             }
             Action::Focus => {
-                let known = |id: &ElementId| self.tree.elements.get(*id);
-                let can = |id: &&ElementId| known(id).is_some_and(|element| element.focusable);
-                let focused = path.iter().find(can).copied();
+                let focused = path.iter().find(|id| self.tree.can_focus(**id)).copied();
                 if focused.is_some() {
                     self.dispatch.by_keyboard = true;
                     self.tree.attend(|attention| {
@@ -485,8 +484,10 @@ impl View {
             }
             // These fail only for elements that cannot do it.
             Action::Show => drop(self.tree.scroll_into_view(element)),
-            Action::Select(from, to) => drop(self.tree.select_shown(element, from, to)),
-            Action::Set(_) => {}
+            Action::Select(from, to) if self.tree.is_enabled(element) => {
+                drop(self.tree.select_shown(element, from, to));
+            }
+            Action::Set(_) | Action::Select(..) => {}
         }
     }
 
