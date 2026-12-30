@@ -711,4 +711,32 @@ mod tests {
         assert_eq!(outline.to_string(), std::fs::read_to_string(stored)?);
         Ok(())
     }
+
+    /// A file that is dropped on a note belongs to it, and can be dragged from there into another application.
+    #[test]
+    fn files_come_and_go_by_dragging() -> Result<(), Box<dyn Error>> {
+        let app = App::without_system_fonts();
+        let notes = Notes::new(&app, Theme::new(light()));
+        let mut page = Headless::new(&app, Viewport::new(SIZE.0, SIZE.1, 1.0)?);
+        page.build(&notes.theme, |ui| build(ui, &notes, None))?;
+        page.draw()?;
+        let file = PathBuf::from("/home/a/tickets.pdf");
+        page.drop_at((400.0, 200.0), vec![file.clone()]);
+        page.draw()?;
+        assert_eq!(
+            notes.all.with(|all| all[1].files.get()),
+            [file.as_path()],
+            "the note does not have it"
+        );
+        let outline = page.describe();
+        let mut all = outline.elements.iter();
+        let row = all.find(|one| one.name == "tickets.pdf").ok_or("no row")?;
+        let [x, y] = [row.bounds.x, row.bounds.y].map(|start| f64::from(start) + 5.0);
+        page.input(Input::PointerMove { x, y });
+        page.input(Input::ButtonDown(Button::Primary, Duration::ZERO));
+        assert_eq!(page.take_dragged(), None);
+        page.input(Input::PointerMove { x: x + 40.0, y });
+        assert_eq!(page.take_dragged(), Some(vec![file].into()));
+        Ok(())
+    }
 }

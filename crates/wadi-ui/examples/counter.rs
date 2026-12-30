@@ -9,7 +9,7 @@
 use std::error::Error;
 use std::time::Duration;
 
-use wadi_ui::{Align, App, Color, Justify, Look, Theme, WindowOptions};
+use wadi_ui::{App, Color, Look, Theme, WindowOptions};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let app = App::new();
@@ -26,14 +26,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         ..Look::default()
     });
     window.build(&theme, |ui| {
-        let page = ui.column().grow(1).gap(4);
-        page.align(Align::Center)
-            .justify(Justify::Center)
-            .children(|ui| {
-                let number = ui.label(seconds.map(u64::to_string));
-                number.font_size(48).font_weight(700).color(Look::accent);
-                ui.label("seconds").font_size(16);
-            });
+        ui.column().grow(1).gap(4).center().children(|ui| {
+            let number = ui.label(seconds.map(u64::to_string));
+            number.font_size(48).font_weight(700).color(Look::accent);
+            ui.label("seconds").font_size(16);
+        });
     })?;
     if std::env::args().nth(1).as_deref() != Some("--still") {
         app.every(Duration::from_secs(1), move || seconds.update(|n| *n += 1));
