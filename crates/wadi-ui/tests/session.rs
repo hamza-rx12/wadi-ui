@@ -1105,6 +1105,100 @@ fn a_panel_slides_at_the_rate_of_the_monitor() {
     }
 }
 
+/// The GPU takes over from the CPU while a picture turns, and gives it back.
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "needs a compositor of its own"]
+fn a_picture_turns_on_the_gpu() {
+    std::env::var("WADI_UI_PRIVATE_SESSION")
+        .expect("only for private sessions: run scripts/test-sessions.sh");
+    let app = App::without_system_fonts();
+    let mut probe = Headless::new(&App::new(), Viewport::new(8, 8, 1.0).unwrap());
+    if let Err(why) = probe.use_gpu(true) {
+        return println!("the GPU is not tested: {why}");
+    }
+    let window = app
+        .open(&WindowOptions {
+            app_id: "wadi-ui.test".to_owned(),
+            size: (1100, 660),
+            ..WindowOptions::default()
+        })
+        .unwrap();
+    let color = [201, 77, 33];
+    let pixels = [color[0], color[1], color[2], 255].repeat(64 * 64);
+    let picture = wadi_ui::Image::rgba(64, 64, pixels).unwrap();
+    let second = Duration::from_secs(1);
+    let (picture, corner) = window.tree(|tree| {
+        let root = tree.root();
+        let page = BoxStyle {
+            align: Align::Center,
+            justify: Justify::Center,
+            background: Color::rgb(244, 241, 234),
+            clip: true,
+            ..BoxStyle::default()
+        };
+        tree.set_style(root, page).unwrap();
+        let size = |side| BoxStyle {
+            width: Length::Px(side),
+            height: Length::Px(side),
+            shrink: 0.0,
+            ..BoxStyle::default()
+        };
+        let corner = tree.add(root, size(4.0)).unwrap();
+        let picture = tree.add_image(root, picture, size(760.0)).unwrap();
+        let motion = Motion::over(2 * second, Curve::Linear);
+        tree.animate(picture, Property::Rotation, motion).unwrap();
+        (picture, corner)
+    });
+    app.keep_gpu(second);
+    work(&app, second);
+    // River makes the window so small that the GPU would not be worth it.
+    let (width, height) = window.viewport().physical_size();
+    if width * height < 600_000 {
+        window.use_gpu(wadi_ui::UseGpu::Always);
+    }
+    window.tree(|tree| tree.set(picture, Property::Rotation, 45.0).unwrap());
+    until(&app, "the GPU", || window.counters().gpu_frames > 0);
+    let (first, mut times) = (window.counters(), vec![Instant::now()]);
+    let find = || Screen::new().first(color);
+    until(&app, "the end of the motion", || {
+        let frames = window.counters().frames - first.frames;
+        if frames >= times.len() as u64 {
+            times.push(Instant::now());
+        }
+        times.last().is_some_and(|last| last.elapsed() > second / 5)
+    });
+    let last = window.counters();
+    assert_eq!(
+        last.gpu_frames - first.gpu_frames,
+        last.frames - first.frames
+    );
+    let pause = times.windows(2).map(|pair| pair[1] - pair[0]).max();
+    println!(
+        "a picture that turns: {} pictures by the CPU, then {} by the GPU, at most {:.1?} apart",
+        first.frames,
+        last.gpu_frames,
+        pause.unwrap()
+    );
+    let place = find();
+    assert!(place.is_some());
+    window.use_gpu(wadi_ui::UseGpu::WhenNeeded);
+    until(&app, "the GPU went away", || !app.has_gpu());
+
+    // The CPU draws the same.
+    let red = Color::rgb(200, 0, 0);
+    window.tree(|tree| tree.set(corner, Property::Background, red).unwrap());
+    work(&app, second / 5);
+    assert_eq!(window.counters().gpu_frames, last.gpu_frames);
+    assert_eq!(window.counters().frames, last.frames + 1);
+    let [is, was] = [find(), place].map(Option::unwrap);
+    assert!(
+        is.0.abs_diff(was.0) <= 1 && is.1.abs_diff(was.1) <= 1,
+        "{is:?} {was:?}"
+    );
+    window.close();
+}
+
 #[test]
 #[ignore = "needs a private session, see scripts/test-sessions.sh"]
 fn somebody_writes_on_a_real_compositor() {
