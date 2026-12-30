@@ -593,3 +593,33 @@ What the feature costs an application that never moves a large picture, medians 
   U11. Drawing all of that window took 2.33 ms and 2.32 ms.
 - In hidden sessions of Sway, River and Wadi no picture was missed when the GPU took over. The longest
   pause between two pictures was 19.4 ms.
+
+## Small code
+
+U13 looked for the memory of the notes window, because it was above its limit of 12 MiB. Of 13.8 MiB in a
+hidden Sway at scale 1.6:
+
+| What | PSS |
+| --- | --- |
+| The code of the program | 6.3 MiB |
+| Memory that it asked for. A third is ours, and most of the rest belongs to `fontconfig` | 2.8 MiB |
+| The Chinese font, and 0.4 MiB of the Arabic one and the emoji | 2.2 MiB |
+| Its picture, shared with the compositor | 1.0 MiB |
+| The code and the data of the libraries of the system | 1.4 MiB |
+
+So the code is what we can change. The same example, in turns, with the power profile "power saver":
+
+| Built for | Program | PSS | Private | Painting 100 boxes | One text among 100 |
+| --- | --- | --- | --- | --- | --- |
+| Speed, as before | 6.89 MiB | 13.4 MiB | 11.9 MiB | 239 us | 28.0 us |
+| Size, except for painting and layout | 5.94 MiB | 12.5 MiB | 10.9 MiB | 229 us | 28.5 us |
+| The same, and `wadi-ui` for size too | 5.75 MiB | 0.2 MiB less | 0.2 MiB less | 322 us | 28.2 us |
+| Size, everything | 5.09 MiB | 12.0 MiB | 10.2 MiB | not measured | not measured |
+
+- **`Cargo.toml` has the second row.** It costs nothing: painting is even a little faster, because the whole
+  program is optimised at once. That makes a release build slower, 64 seconds instead of 30.
+- In the third row the painter is slower by a third, because its last form is made in `wadi-ui`.
+- An application has to copy these settings into its own `Cargo.toml`. Cargo does not take them from a library.
+- **The total still changes from hour to hour.** The same program took 13.4 and 14.1 MiB within an hour, with the
+  same private memory. The difference are fonts and libraries, which the system counts less if other programs
+  use them too. So compare only numbers that were measured in turns, and the private memory.

@@ -56,6 +56,48 @@ opt-level = 2
 [profile.dev.package.icu_provider]
 debug-assertions = false
 
+# Small code takes less memory. Only what draws, or puts text and boxes in their places, is worth
+# more of it. That includes `wadi-ui`, where the painter gets its last form. An application has to say
+# this in its own `Cargo.toml`.
 [profile.release]
-lto = "thin"
-codegen-units = 4
+lto = "fat"
+codegen-units = 1
+
+[profile.release.package."*"]
+opt-level = "s"
+
+[profile.release.package.wadi-ui-wayland]
+opt-level = "s"
+
+[profile.release.package.fearless_simd]
+opt-level = 3
+
+[profile.release.package.glifo]
+opt-level = 3
+
+[profile.release.package.harfrust]
+opt-level = 3
+
+[profile.release.package.kurbo]
+opt-level = 3
+
+[profile.release.package.parley]
+opt-level = 3
+
+[profile.release.package.peniko]
+opt-level = 3
+
+[profile.release.package.read-fonts]
+opt-level = 3
+
+[profile.release.package.skrifa]
+opt-level = 3
+
+[profile.release.package.taffy]
+opt-level = 3
+
+[profile.release.package.vello_common]
+opt-level = 3
+
+[profile.release.package.vello_cpu]
+opt-level = 3
