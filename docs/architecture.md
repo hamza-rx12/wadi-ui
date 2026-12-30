@@ -105,9 +105,8 @@ There are no global variables, so tests can run several `App`s side by side.
 
 Where an application and the shell want different behaviour, it is a setting:
 
-- **GPU:** never, when needed (released after a delay), or always. The shell uses "when needed".
+- **GPU:** never, when needed (released after a delay), or always, for each window. The shell uses "when needed". It is behind the feature `gpu`.
 - **Image cache:** a memory limit chosen by the application.
-- **Painter:** automatic, or forced per window.
 
 ## Lua
 

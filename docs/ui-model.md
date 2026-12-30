@@ -337,19 +337,29 @@ A window starts on the CPU. The automatic choice moves it to the GPU when all of
 hold, and back when they stop:
 
 1. Pictures are scaled, rotated or moved on every frame.
-2. They cover a large area. At 900x600 pixels the GPU already wins clearly. The lowest
-   useful size is not known yet.
-3. The motion lasts. Short transitions stay on the CPU.
-4. A GPU exists and has not failed in this session.
+2. They cover at least 400,000 physical pixels of what changes. At 600x400 the GPU saves almost
+   nothing. At 900x600 it saves 0.1 to 0.4 W, and most of the time of the processor.
+3. The motion lasts for 250 ms. Most transitions are over by then.
+4. A GPU exists, has not failed in this session, and can draw the frame.
 
-Opening takes 40 to 60 ms, so an app may announce that motion is coming. The GPU is released
-some seconds after its last use. Small changes in a large window always stay on the CPU,
-because `wgpu` cannot tell the compositor which area changed.
+A window that is on the GPU stays there while half of that area moves, and for 500 ms without any
+motion. So it does not go back and forth. Each change of the painter draws the whole window once,
+because some pixels differ a little.
 
-An app can override the choice per window: automatic, CPU or GPU.
+The GPU starts on another thread, which takes 75 ms with one driver and up to 300 ms with two. The CPU
+draws meanwhile. An app can announce motion with `App::prepare_gpu`. Then the GPU draws from the first
+frame on that finds it ready. It goes away five seconds after its last frame, or after another time that
+the app chooses. `Window::use_gpu` overrides the choice for a window.
 
-**Worth testing in U12:** draw a moving group of text once into a picture, then move only
-the picture. That would turn the expensive text case into the cheap picture case.
+**The GPU draws into the same shared memory as the CPU.** Its picture is copied out of its own memory,
+and only the areas that changed. This was measured against a surface of `wgpu` and needs no more power,
+see [roadmap.md](roadmap.md). In exchange a window can change its painter at any time without a flicker,
+a failure is repaired in the same frame, the compositor learns what changed, and there is no `unsafe`
+code.
+
+**Which GPU:** the one that needs less power. The driver of the other one is loaded too, because the
+loader of Vulkan looks at all of them. An app that knows better sets `VK_DRIVER_FILES` for the process
+before it starts. The library cannot do that, because changing the environment is `unsafe` in Rust.
 
 ## Sleeping
 
@@ -359,6 +369,8 @@ the picture. That would turn the expensive text case into the cheap picture case
 - A hidden window gets no frames, so its motions do not wake it. They are over when it is shown again.
 - After the last frame of a motion there is one more wakeup, for the answer of the compositor, and then
   none.
+- With the feature `gpu` there is one wakeup more, some seconds after the last frame of the GPU, to let it
+  go.
 - Clocks wait for the next moment at which the shown text changes, not one second.
 - A blinking text cursor stops after five quiet seconds.
 - A window that was quiet for five seconds gives its second buffer back. At 2880x1800 it takes

@@ -16,8 +16,9 @@ kept outside of this repository.
 | U09 | Animation | Done |
 | U10 | Scrolling and long lists | Done |
 | U11 | A text field | Done |
+| U12 | The GPU, only while it is worth it | Ready for review |
 
-U12 to U15 follow: the GPU, desktop windows, accessibility and the first release.
+U13 to U15 follow: desktop windows, accessibility and the first release.
 
 ## What works now
 
@@ -28,6 +29,8 @@ U12 to U15 follow: the GPU, desktop windows, accessibility and the first release
 - Position, scale, rotation, opacity, colours and sizes that move to new values, by a time and a curve or
   by a spring. Elements appear and leave with a motion, and glide when others make room. One switch
   turns all of it off.
+- With the feature `gpu`, the GPU draws large pictures while they are scaled, turned or moved. It
+  starts by itself and goes away some seconds later. Without a GPU that works, the CPU goes on.
 - Labels in Latin, Arabic, Chinese and emoji, also mixed. They wrap, or end with an ellipsis
   after a number of lines. Family, size, weight, colour and alignment can be set.
 - State in signals and derived values. Bindings connect it to single properties, and lists follow
@@ -542,12 +545,55 @@ so it has a part of its own for fields now.
 other applications, also with the own file of a person. The table is read with the first such key,
 because most people have none. That takes 2.5 ms and 0.1 MiB.
 
+## Decisions in U12
+
+**The GPU draws into its own memory, and the picture is copied from there.** The plan was a surface of
+`wgpu` that the compositor shows directly. That needs `unsafe` code, the C library of Wayland and a
+second way to show a window. So both ways were measured first, with fifteen slanted pictures in a hidden
+session (power over idle, median of 4 rounds):
+
+| Size | CPU | GPU, surface | GPU, copied |
+| --- | --- | --- | --- |
+| 300x200 | +0.09 W | +0.10 W | +0.09 W |
+| 600x400 | +0.23 W | +0.17 W | +0.18 W |
+| 900x600 | +0.74 W | +0.33 W | +0.31 W |
+| 2880x800 | +1.28 W, 42 pictures per second | +1.08 W | +0.97 W |
+
+The copy needs no more power than the surface. It takes 2.5 ms at 900x600 and 4.1 ms at 2880x800, in
+which the thread waits. In exchange both painters fill the same buffers, so a window can change
+between them at any time, and a failure is repaired in the same frame.
+
+**Both painters share the code for shapes.** `scene.rs` says what a box, a shadow or a text looks like,
+and each painter only passes that on to its library. Every stored picture is compared between both. They
+differ by at most 3 of 255. In 3,000 random runs nothing differed by more than 8, except for three
+values of up to 11 where a whole interface shrank to a few pixels.
+
+**Emoji can keep a window on the CPU.** `vello_gpu` draws emoji that are stored as pictures only from an
+atlas, and only upright and up to 128 pixels. Otherwise it panics. Such frames are for the CPU.
+
+**A moving text is not drawn into a picture first.** That was worth a test, because it would make the
+GPU useful for panels. But a sliding panel with text at 2880x800 needs no measurable power on the
+CPU today. As a picture it took +0.14 W on the GPU and +0.29 W on the CPU.
+
+**A failure is final.** The GPU could be tried again, but a missing or broken driver would fail again,
+and each try costs up to 300 ms. The reason is printed once. Panics of the libraries count as
+failures, which needs a program that unwinds. With `panic = "abort"` they end it.
+
+**Only one thread at a time starts a GPU.** The loader of Vulkan crashed in the driver of NVIDIA when
+two threads did it at once. The lock is the only global thing in the library, because the loader is
+global too.
+
+**What the review found.** The memory for the newest window size was given back instead of the oldest.
+A picture larger than the GPU allows would have been a failure, and so the end of the GPU. With
+`keep_gpu` of zero, the GPU would have started again for each frame. And a short transition after a
+long rest started it at once, because the last motion still counted.
+
 ## Dependencies
 
 All are maintained and under permissive licences, like everything they bring along. The
 library uses 121 crates of others. In U01 it was 27, and 82 before there were windows. The
 stripped notes example has 6.9 MiB, up from 5.2 in U07. Most of it comes from `parley`, with
-the tables of Unicode, and from `resvg`. U11 brought no new crate.
+the tables of Unicode, and from `resvg`. The feature `gpu` brings 37 more crates and 4.8 MiB.
 
 | Crate | Licence | For | Instead of |
 | --- | --- | --- | --- |
@@ -556,6 +602,8 @@ the tables of Unicode, and from `resvg`. U11 brought no new crate.
 | `icu_segmenter` 2.4 | Unicode-3.0 | Where a character begins and ends. From the Unicode project. `parley` brings it with the same tables, so it adds nothing | `unicode-segmentation`, which would bring the tables a second time |
 | `fontique` 0.14 | Apache-2.0 or MIT | Part of `parley`. Named only to load fontconfig late | |
 | `vello_cpu` 0.5 | Apache-2.0 or MIT | Drawing | `tiny-skia`, 4 to 7 times slower with pictures in the research |
+| `vello_gpu` 0.5 | Apache-2.0 or MIT | The GPU painter. Only with the feature `gpu`. From the same project as `vello_cpu`, with the same shapes | `vello`, which runs on compute shaders. It was not compared |
+| `wgpu` 30 | MIT or Apache-2.0 | Vulkan without `unsafe`. Only with the feature `gpu`. Firefox uses it for WebGPU, and `vello_gpu` is built on it | `ash`, which is `unsafe` everywhere |
 | `glifo` 0.6 | Apache-2.0 or MIT | Part of `vello_cpu`. Named only to make letters bolder | |
 | `skrifa` 0.50 | MIT or Apache-2.0 | Reads fonts for the ones above. Named to find damaged glyphs, and in the core to find out how far glyphs reach | |
 | `smithay-client-toolkit` 0.21 | MIT | Windows, monitors, shared memory and pointers with their shapes | Writing all of it on `wayland-client`. It brings the protocols of panels along, unused |
@@ -569,6 +617,13 @@ the tables of Unicode, and from `resvg`. U11 brought no new crate.
 
 ## Known gaps
 
+- The GPU was tested on one computer, with AMD graphics at 60 Hz. Not on Intel, not on NVIDIA alone, and
+  not at 120 Hz.
+- With graphics of AMD and NVIDIA, starting the GPU loads both drivers, unless the app is started with
+  `VK_DRIVER_FILES`.
+- After the GPU is gone, about 14 MiB more than before stay in the process, mostly for its driver. It
+  does not grow.
+- A window with emoji that are turned, or larger than 128 pixels, stays on the CPU.
 - A length cannot move from or to `Length::Auto`, because nobody knows its pixels before the layout. It
   jumps. Shadows, alignment and everything else that `Animate` does not list jump too.
 - Nothing tells the application that a motion is over.

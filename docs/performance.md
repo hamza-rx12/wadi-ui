@@ -1,7 +1,8 @@
 # Performance
 
-Measured on one machine: AMD Ryzen AI 9 HX 370, Rust 1.97.1, on battery, power profile
-"quiet". Release build, one thread. Compare only numbers from the same machine and setup.
+Measured on one machine: AMD Ryzen AI 9 HX 370, Rust 1.97.1 (1.101 since U12), on battery, power
+profile "quiet" unless it says something else. Release build, one thread. Compare only numbers from
+the same machine and setup.
 
 ## Boxes
 
@@ -527,3 +528,50 @@ And the benchmarks of before, medians of 3 rounds in turns:
 - 61 faults were put into the code for fields on purpose. The tests missed 20 at first. One of these
   was in code that did nothing, which is gone, and one only copies a text more often. Better tests
   notice the other 18.
+
+## The GPU
+
+Fifteen slanted pictures that slide without a break, in a window of the real library. A hidden Sway
+with 2880x1800 at 60 Hz, on battery, power profile "performance", median of 4 interleaved rounds. An
+idle computer took 3.67 W. Below 0.2 W counts as no difference, and the idle rounds alone differed by
+0.4 W.
+
+| Window | Moving area | CPU | GPU |
+| --- | --- | --- | --- |
+| 900x600 | 900x600 | +0.19 W, 436 ms of the processor per second | +0.05 W, 113 ms |
+| 2880x1800 | 900x600 | +0.35 W, 445 ms | +0.09 W, 130 ms |
+| 2880x800 | 2880x800 | +1.14 W, 961 ms, only 36 pictures per second | +0.41 W, 197 ms, 60 pictures per second |
+
+A panel with 26 lines of text that slides at 2880x800, as text and as one picture of it:
+
+| | CPU | GPU |
+| --- | --- | --- |
+| Text | none, 269 ms | +0.20 W, 244 ms |
+| Picture | +0.29 W, 434 ms | +0.14 W, 140 ms |
+
+So text stays text, and stays on the CPU.
+
+At 900x600 in a window of that size, the difference of 0.14 W is too small to count. The experiment before
+this one, with a program of its own, saw 0.43 W there, see [roadmap.md](roadmap.md). What both agree on is
+the time of the processor, which falls to less than a third, and that 2880x800 needs the GPU to be smooth.
+
+| Starting and ending, 201 times in one process | First | Last |
+| --- | --- | --- |
+| Memory of the GPU while it runs, at 900x600 | 21.9 MiB | 21.9 MiB |
+| Memory of the process while it runs (PSS) | 21.8 MiB | 22.4 MiB |
+| The same after it is gone, 1.9 MiB before the first time | 16.1 MiB | 16.4 MiB |
+| Threads and files, compared with before | +2 and +1, then none | the same |
+
+What the feature costs an application that never moves a large picture, medians of 4 runs in turns:
+
+| Notes example | U11 | U12 | U12 with `gpu` |
+| --- | --- | --- | --- |
+| Program, stripped | 6.88 MiB | 6.89 MiB | 11.64 MiB |
+| PSS of its window | 12.87 MiB | 12.82 MiB | 13.79 MiB |
+| Crates of others | 116 | 116 | 153 |
+
+- All three are above the limit of 12 MiB on this day, U11 too. It took 12.04 MiB when it was finished.
+- With the power profile "performance", one changed text among 100 elements took 75.3 us, and 74.6 us in
+  U11. Drawing all of that window took 2.33 ms and 2.32 ms.
+- In hidden sessions of Sway, River and Wadi no picture was missed when the GPU took over. The longest
+  pause between two pictures was 19.4 ms.

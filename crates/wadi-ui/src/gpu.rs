@@ -14,7 +14,7 @@ use wadi_ui_render::{GpuError, GpuPainter, PixelOrder};
 use crate::messages::Waker;
 
 /// So many physical pixels of moving pictures are worth the GPU. At 600x400 it saves almost nothing, at
-/// 900x600 it saves half of the power.
+/// 900x600 it saves power and most of the time of the processor.
 const LARGE: u64 = 400_000;
 /// So long they have to move. Most transitions are over by then.
 const LASTING: Duration = Duration::from_millis(250);
