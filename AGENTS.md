@@ -54,6 +54,8 @@ Read [docs/architecture.md](docs/architecture.md) for what belongs here,
 
 ## Checks
 
+`rust-toolchain.toml` names the version of Rust, also for CI. Raise it in a commit of its own.
+
 ```sh
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings

@@ -1,0 +1,6 @@
+# One version for everybody, also for CI. A newer clippy can refuse what the one before accepted, so
+# raise it on purpose, in a commit of its own.
+[toolchain]
+channel = "1.101.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
