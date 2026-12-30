@@ -58,23 +58,29 @@ fn ends_line(letter: char) -> bool {
     )
 }
 
-/// What a field takes of a text that comes from outside: one line, without control characters, and
-/// only letters that it accepts.
-pub(crate) fn one_line(text: &str, accepts: Option<fn(char) -> bool>) -> String {
-    // Whoever copies a whole line often gets its end too.
-    let text = text.trim_end_matches(ends_line);
+/// What a field takes of a text that comes from outside: without control characters, and only letters
+/// that it accepts. Lines stay lines if the field can have many of them.
+pub(crate) fn usable(text: &str, many_lines: bool, accepts: Option<fn(char) -> bool>) -> String {
+    let text = match many_lines {
+        true => text,
+        // Whoever copies a whole line often gets its end too.
+        false => text.trim_end_matches(ends_line),
+    };
     let mut line = String::new();
     let mut letters = text.chars().peekable();
     while let Some(letter) = letters.next() {
         if letter == '\r' && letters.peek() == Some(&'\n') {
             continue;
         }
-        let letter = match ends_line(letter) || letter == '\t' {
-            true => ' ',
-            false => letter,
+        let letter = match letter {
+            letter if ends_line(letter) && many_lines => '\n',
+            letter if ends_line(letter) => ' ',
+            '\t' if !many_lines => ' ',
+            letter => letter,
         };
         // The last one is the mark at the start of some files.
-        let is_usable = !letter.is_control() && letter != '\u{feff}';
+        let is_usable = !letter.is_control() || matches!(letter, '\n' | '\t');
+        let is_usable = is_usable && letter != '\u{feff}';
         if is_usable && accepts.is_none_or(|accepts| accepts(letter)) {
             line.push(letter);
         }
@@ -82,9 +88,11 @@ pub(crate) fn one_line(text: &str, accepts: Option<fn(char) -> bool>) -> String 
     line
 }
 
-/// The text as it is shaped: on one line, and with everything at the same byte as before.
-pub(crate) fn aligned(text: &str) -> String {
+/// The text as it is shaped: on one line, unless there can be many, and with everything at the same byte
+/// as before.
+pub(crate) fn aligned(text: &str, many_lines: bool) -> String {
     let shown = |letter: char| match letter.len_utf8() {
+        _ if letter == '\n' && many_lines => letter,
         _ if !letter.is_control() && !ends_line(letter) => letter,
         1 => ' ',
         // A space as well.

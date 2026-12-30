@@ -26,6 +26,7 @@ mod list;
 mod long_list;
 mod motion;
 mod moves;
+mod paragraphs;
 mod pixels;
 mod property;
 mod rows;

@@ -297,7 +297,7 @@ impl Pass<'_> {
             |_, _| 0.0,
             |_, space| {
                 let (width, height) = match writing {
-                    Some(writing) => writing.measure(&label.style, fonts, scale, space.width),
+                    Some(writing) => writing.measure(label, fonts, scale, space.width),
                     None => label.measure(fonts, scale, space.width),
                 };
                 Size { width, height }

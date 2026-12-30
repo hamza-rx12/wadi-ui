@@ -1,6 +1,6 @@
-//! Fields: a line of text that somebody can change.
+//! Fields: a text that somebody can change, on one line or on many.
 //!
-//! The text, the cursor and what can be undone are in [`Editor`]. The shaped line answers where a
+//! The text, the cursor and what can be undone are in [`Editor`]. The shaped text answers where a
 //! letter is, and which one is to the left of another. An element with a field is also a label, whose
 //! text is what the field shows: with dots for a password, and with the text that an input method
 //! has not finished.
@@ -10,13 +10,14 @@ use std::panic::Location;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use parley::{Affinity, BaseDirection, Layout, Selection};
+use parley::{Affinity, BaseDirection};
 use taffy::AvailableSpace;
 
 use crate::binding::{Binding, Failure, Run};
 use crate::edit::{self, Editor};
 use crate::fonts::Fonts;
 use crate::input::{Composition, Cursor};
+use crate::paragraphs::{Paragraphs, Spot};
 use crate::property::Affects;
 use crate::state::Watch;
 use crate::text::Label;
@@ -49,6 +50,10 @@ pub struct Field {
     pub placeholder_color: Color,
     /// What is behind the selected text.
     pub selection_color: Color,
+    /// Lets somebody write many lines, and Enter begins a new one. Long lines wrap. The field is as high as
+    /// its text, so put it into an element that scrolls, see [`Tree::set_scrollable`]. A password has
+    /// one line in every case.
+    pub many_lines: bool,
     /// The most characters that somebody can enter, as a reader counts them. The application can set
     /// more. Without this, the limit is [`MAX_ENTERED`](crate::MAX_ENTERED).
     pub max_length: Option<usize>,
@@ -66,10 +71,17 @@ impl Default for Field {
             placeholder: Arc::default(),
             placeholder_color: Color::rgb(140, 142, 148),
             selection_color: Color::rgba(38, 110, 230, 80),
+            many_lines: false,
             max_length: None,
             accepts: None,
             is_password: false,
         }
+    }
+}
+
+impl Field {
+    fn has_lines(&self) -> bool {
+        self.many_lines && !self.is_password
     }
 }
 
@@ -80,6 +92,10 @@ pub(crate) enum Goal {
     Right,
     WordLeft,
     WordRight,
+    Up,
+    Down,
+    LineStart,
+    LineEnd,
     Start,
     End,
 }
@@ -93,8 +109,18 @@ pub(crate) enum Hit {
     Extend,
     /// The word is selected.
     Word,
+    /// Everything between two ends of lines is selected.
+    Paragraph,
     /// The pointer pulls the end of the selection.
     Pull,
+}
+
+/// What the pointer selects as a whole, by how many clicks there were.
+#[derive(Clone, Copy, Debug)]
+enum Unit {
+    Letter,
+    Word,
+    Paragraph,
 }
 
 /// What an input method has not finished.
@@ -104,12 +130,18 @@ struct Composing {
     cursor: Option<Range<usize>>,
 }
 
-/// Parts of the line, in physical pixels from its left side.
+/// A part of the text, in physical pixels from its corner.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Part {
+    pub(crate) x: (f32, f32),
+    pub(crate) y: (f32, f32),
+}
+
 #[derive(Default)]
 pub(crate) struct Marks {
-    pub(crate) selected: Vec<(f32, f32)>,
-    pub(crate) composed: Vec<(f32, f32)>,
-    pub(crate) cursor: Option<f32>,
+    pub(crate) selected: Vec<Part>,
+    pub(crate) composed: Vec<Part>,
+    pub(crate) cursor: Option<Part>,
 }
 
 /// A field that is in use.
@@ -122,16 +154,21 @@ pub(crate) struct Writing {
     pub(crate) session: u64,
     /// Whether an input method made the last change.
     pub(crate) by_method: bool,
-    /// The shaped line. It takes some KB, so only the field with the focus keeps it.
-    line: Option<Box<Layout<()>>>,
+    paragraphs: Paragraphs,
+    /// How long lines can be, if there are many.
+    room: f32,
+    /// The room for which the glyphs were made.
+    placed_for: f32,
+    /// Where the cursor would like to be from the left, on its way over shorter lines, and where it is now.
+    column: Option<(f32, Spot)>,
     /// The height of a line in the font of the style, and where letters stand. Letters from other
     /// fonts would change both, and the field would jump.
     metrics: Option<(f32, f32)>,
     placeholder: Option<Label>,
     /// Physical pixels between the start of the content and the line. Below 0 if the start is hidden.
     offset: f32,
-    /// What the pointer began to select.
-    pulled: Option<Selection>,
+    /// What the pointer began to select, in bytes.
+    pulled: Option<(Unit, Range<usize>)>,
     marks: Marks,
 }
 
@@ -155,7 +192,10 @@ impl Writing {
             composing: None,
             session: 0,
             by_method: false,
-            line: None,
+            paragraphs: Paragraphs::default(),
+            room: f32::MAX,
+            placed_for: f32::MAX,
+            column: None,
             metrics: None,
             placeholder: None,
             offset: 0.0,
@@ -166,7 +206,7 @@ impl Writing {
 
     /// Forgets everything that came out of shaping.
     pub(crate) fn forget(&mut self) {
-        self.line = None;
+        self.paragraphs = Paragraphs::default();
         self.metrics = None;
         self.placeholder = None;
     }
@@ -188,20 +228,26 @@ impl Writing {
         }
     }
 
-    /// What the field shows, or nothing if that did not change.
-    fn show(&mut self, label: &mut Label) {
+    /// Finds out what the field shows. Returns whether that is something else now.
+    fn show(&mut self, label: &mut Label) -> bool {
         let (before, after) = self.editor.text().split_at(self.editor.cursor());
         let composed = self.composing.as_ref().map_or("", |c| &c.text);
         let shown = match self.options.is_password {
             true => DOT.repeat([before, composed, after].map(edit::count).iter().sum()),
-            false => edit::aligned(&[before, composed, after].concat()),
+            false => {
+                let whole = [before, composed, after].concat();
+                edit::aligned(&whole, self.options.has_lines())
+            }
         };
-        if *label.text != *shown {
+        let is_other = *label.text != *shown;
+        if is_other {
             label.text = shown.into();
             label.forget();
-            self.line = None;
+            self.paragraphs.expect_change();
             self.pulled = None;
+            self.column = None;
         }
+        is_other
     }
 
     /// Where a place in the text is in what the field shows. Not for places behind something that is
@@ -221,49 +267,19 @@ impl Writing {
         }
     }
 
-    fn selection(&self, line: &Layout<()>) -> Selection {
-        let place = |at, affinity| {
-            let at = self.to_shown(at);
-            parley::Cursor::from_byte_index(line, at, affinity)
-        };
-        let affinity = self.editor.affinity();
-        let anchor = self.editor.anchor();
-        let anchor_affinity = match anchor < self.editor.cursor() {
-            true => Affinity::Downstream,
-            false => Affinity::Upstream,
-        };
-        Selection::new(
-            place(anchor, anchor_affinity),
-            place(self.editor.cursor(), affinity),
-        )
+    /// Where the cursor is in what the field shows.
+    fn spot(&self) -> Spot {
+        Spot {
+            at: self.to_shown(self.editor.cursor()),
+            affinity: self.editor.affinity(),
+        }
     }
 
-    fn take(&mut self, selection: &Selection) {
-        let [anchor, cursor] =
-            [selection.anchor(), selection.focus()].map(|end| self.to_text(end.index()));
-        let affinity = selection.focus().affinity();
-        self.editor.select(anchor, cursor, affinity);
-    }
-
-    /// Does something for which it has to be known where the letters are.
-    fn with_line(
-        &mut self,
-        label: &Label,
-        fonts: &mut Fonts,
-        scale: f64,
-        act: impl FnOnce(&mut Self, &Layout<()>),
-    ) {
-        let line = self.take_line(label, fonts, scale);
-        act(self, &line);
-        self.line = Some(line);
-    }
-
-    fn take_line(&mut self, label: &Label, fonts: &mut Fonts, scale: f64) -> Box<Layout<()>> {
-        self.line.take().unwrap_or_else(|| {
-            let mut line = fonts.shape(&label.text, &label.style, scale, BaseDirection::Auto);
-            line.break_all_lines(None);
-            Box::new(line)
-        })
+    /// Finds out where the letters are.
+    fn shape(&mut self, label: &Label, fonts: &mut Fonts, scale: f64) {
+        let room = self.options.has_lines().then_some(self.room);
+        let (line, _) = self.metrics(&label.style, fonts, scale);
+        self.paragraphs.update(label, room, line, fonts, scale);
     }
 
     /// Moves the cursor, or only one end of the selection.
@@ -283,36 +299,72 @@ impl Writing {
             Goal::WordRight if self.options.is_password => Goal::End,
             other => other,
         };
-        let end = self.editor.text().len();
+        let column = self.column.take();
         let to = match goal {
-            Goal::Start => Some((0, Affinity::Downstream)),
-            Goal::End => Some((end, Affinity::Upstream)),
-            _ => None,
-        };
-        if let Some((to, affinity)) = to {
-            let anchor = if extend { self.editor.anchor() } else { to };
-            self.editor.select(anchor, to, affinity);
-            return;
-        }
-        self.with_line(label, fonts, scale, |this, line| {
-            let step = |from: Selection| match goal {
-                Goal::Left => from.previous_visual(line, extend),
-                Goal::Right => from.next_visual(line, extend),
-                Goal::WordLeft => from.previous_visual_word(line, extend),
-                _ => from.next_visual_word(line, extend),
-            };
-            let mut selection = this.selection(line);
-            for _ in 0..MAX_INSIDE {
-                let next = step(selection);
-                let at = this.to_text(next.focus().index());
-                let is_stuck = next.focus() == selection.focus();
-                selection = next;
-                if is_stuck || edit::settle(this.editor.text(), at) == at {
-                    break;
+            Goal::Start => Spot::before(0),
+            Goal::End => Spot::after(usize::MAX),
+            _ => {
+                self.shape(label, fonts, scale);
+                match goal {
+                    Goal::Up | Goal::Down => self.on_next_line(goal == Goal::Down, column),
+                    Goal::LineStart => self.paragraphs.end_of_line(self.spot(), false),
+                    Goal::LineEnd => self.paragraphs.end_of_line(self.spot(), true),
+                    _ => self.beside(goal, extend),
                 }
             }
-            this.take(&selection);
-        });
+        };
+        let at = self.to_text(to.at);
+        let anchor = if extend { self.editor.anchor() } else { at };
+        self.editor.select(anchor, at, to.affinity);
+    }
+
+    fn on_next_line(&mut self, is_down: bool, column: Option<(f32, Spot)>) -> Spot {
+        let from = self.spot();
+        let column = column.filter(|(_, at)| *at == from);
+        let x = column.map_or_else(|| self.paragraphs.cursor(from).x.0, |(x, _)| x);
+        let next = self.paragraphs.on_next_line(from, is_down, x);
+        if let Some(to) = next {
+            self.column = Some((x, to));
+        }
+        next.unwrap_or(match is_down {
+            true => Spot::after(usize::MAX),
+            false => Spot::before(0),
+        })
+    }
+
+    /// The place to the left or to the right of the cursor.
+    fn beside(&self, goal: Goal, extend: bool) -> Spot {
+        let mut spot = self.spot();
+        let part = self.editor.selection();
+        let is_step = matches!(goal, Goal::Left | Goal::Right);
+        if is_step && !extend && !part.is_empty() {
+            // Only the selection ends, at this side.
+            let ends = [
+                Spot::before(self.to_shown(part.start)),
+                Spot::after(self.to_shown(part.end)),
+            ];
+            let [start, end] = ends.map(|end| self.paragraphs.cursor(end));
+            let goes_on = match start.y == end.y {
+                true => (goal == Goal::Right) == (start.x.0 <= end.x.0),
+                false => self.paragraphs.goes_on(spot, goal),
+            };
+            return ends[usize::from(goes_on)];
+        }
+        for _ in 0..MAX_INSIDE {
+            let Some(next) = self.paragraphs.beside(spot, goal) else {
+                break;
+            };
+            // Where a word is broken, the end of a line and the start of the next one are the same place.
+            // Where the direction changes, one place is at two sides of the same line.
+            let [old, new] = [spot, next].map(|spot| self.paragraphs.cursor(spot));
+            let is_same = next.at == spot.at && (old.y != new.y || old.x == new.x);
+            spot = next;
+            let at = self.to_text(spot.at);
+            if !is_same && edit::settle(self.editor.text(), at) == at {
+                break;
+            }
+        }
+        spot
     }
 
     /// Brings the cursor to a point, in physical pixels from the corner of the content.
@@ -321,30 +373,51 @@ impl Writing {
         label: &mut Label,
         fonts: &mut Fonts,
         scale: f64,
-        x: f32,
+        (x, y): (f32, f32),
         hit: Hit,
     ) {
         self.stop_composing();
         self.show(label);
+        self.column = None;
+        if hit == Hit::Word && self.options.is_password {
+            self.select_all();
+            return;
+        }
+        self.shape(label, fonts, scale);
         let x = x - self.offset;
-        self.with_line(label, fonts, scale, |this, line| {
-            // Every line of letters has this one.
-            let y = line.height() / 2.0;
-            let selection = match (hit, this.pulled) {
-                (Hit::Word, _) if this.options.is_password => {
-                    this.editor
-                        .select(0, this.editor.text().len(), Affinity::Upstream);
-                    return;
-                }
-                (Hit::Word, _) => Selection::word_from_point(line, x, y),
-                (Hit::Extend, _) => this.selection(line).shift_click_extension(line, x, y),
-                (Hit::Pull, Some(pulled)) => pulled.extend_to_point(line, x, y),
-                (Hit::Pull, None) => return,
-                (Hit::Place, _) => Selection::from_point(line, x, y),
-            };
-            this.pulled = Some(selection);
-            this.take(&selection);
-        });
+        // The whole field belongs to a single line.
+        let y = match self.options.has_lines() {
+            true => y,
+            false => self.paragraphs.height() / 2.0,
+        };
+        let (unit, from) = match (hit, self.pulled.take()) {
+            (Hit::Pull, None) => return,
+            (Hit::Pull, Some((unit, from))) => (unit, Some(from)),
+            (Hit::Extend, _) => {
+                let anchor = self.editor.anchor();
+                (Unit::Letter, Some(anchor..anchor))
+            }
+            (Hit::Place, _) => (Unit::Letter, None),
+            (Hit::Word, _) => (Unit::Word, None),
+            (Hit::Paragraph, _) => (Unit::Paragraph, None),
+        };
+        let spot = self.paragraphs.spot_at(x, y);
+        let (start, end) = match unit {
+            Unit::Letter => (spot.at, spot.at),
+            Unit::Word => self.paragraphs.word_at(x, y),
+            Unit::Paragraph => self.paragraphs.paragraph_at(y),
+        };
+        let (start, end) = (self.to_text(start), self.to_text(end));
+        let affinity = match unit {
+            Unit::Letter => spot.affinity,
+            _ => Affinity::Upstream,
+        };
+        let from = from.unwrap_or(start..end);
+        match start < from.start {
+            true => self.editor.select(from.end, start, affinity),
+            false => self.editor.select(from.start, end.max(from.end), affinity),
+        }
+        self.pulled = Some((unit, from));
     }
 
     /// Whether the pointer selects something.
@@ -377,7 +450,7 @@ impl Writing {
     }
 
     fn enter_at(&mut self, part: Range<usize>, text: &str) -> bool {
-        let line = edit::one_line(text, self.options.accepts);
+        let line = edit::usable(text, self.options.has_lines(), self.options.accepts);
         let max = self.options.max_length.unwrap_or(usize::MAX);
         let new = self.editor.fitting(part.clone(), &line, max);
         if new.is_empty() {
@@ -413,14 +486,9 @@ impl Writing {
             let cursor = self.editor.cursor();
             let mut to = if back { 0 } else { self.editor.text().len() };
             if !self.options.is_password {
-                self.with_line(label, fonts, scale, |this, line| {
-                    let place = this.selection(line).focus();
-                    let word = match back {
-                        true => place.previous_logical_word(line),
-                        false => place.next_logical_word(line),
-                    };
-                    to = edit::settle(this.editor.text(), this.to_text(word.index()));
-                });
+                self.shape(label, fonts, scale);
+                let word = self.paragraphs.end_of_word(self.spot(), back);
+                to = edit::settle(self.editor.text(), self.to_text(word));
             }
             part = cursor.min(to)..cursor.max(to);
         }
@@ -470,16 +538,16 @@ impl Writing {
         self.composing = Some(Composing { text, cursor });
     }
 
-    /// Tells the application, and shows what changed.
+    /// Tells the application, and shows what changed. Returns whether the field can be higher now.
     #[track_caller]
-    fn settle(&mut self, label: &mut Label) {
+    fn settle(&mut self, label: &mut Label) -> bool {
         if self
             .value
             .with(|known| known.as_str() != self.editor.text())
         {
             self.value.set(self.editor.text().to_owned());
         }
-        self.show(label);
+        self.show(label) && self.options.has_lines()
     }
 }
 
@@ -496,18 +564,48 @@ impl Writing {
     /// The size that the field wants in the space that it can have.
     pub(crate) fn measure(
         &mut self,
-        style: &TextStyle,
+        label: &Label,
         fonts: &mut Fonts,
         scale: f64,
         available: AvailableSpace,
     ) -> (f32, f32) {
+        let style = &label.style;
         let size = pixels::scaled(style.size, scale);
         let width = match available {
             AvailableSpace::MaxContent => size * NATURAL,
             AvailableSpace::MinContent => size,
             AvailableSpace::Definite(width) => width.clamp(0.0, size * NATURAL),
         };
-        (width, self.metrics(style, fonts, scale).0)
+        let least = self.metrics(style, fonts, scale).0;
+        if !self.options.has_lines() {
+            return (width, least);
+        }
+        // What is around it can be wider than what it would like to have, and then it is that wide.
+        let room = match available {
+            AvailableSpace::Definite(width) => width.max(0.0),
+            _ => width,
+        };
+        self.room = room_beside_cursor(room, scale);
+        self.shape(label, fonts, scale);
+        let mut height = self.paragraphs.height().max(least);
+        if label.text.is_empty() {
+            let room = AvailableSpace::Definite(self.room);
+            let placeholder = self.placeholder(style);
+            height = height.max(placeholder.measure(fonts, scale, room).1);
+        }
+        (width, height)
+    }
+
+    fn placeholder(&mut self, style: &TextStyle) -> &mut Label {
+        let options = &self.options;
+        self.placeholder.get_or_insert_with(|| {
+            let style = TextStyle {
+                color: options.placeholder_color,
+                max_lines: (!options.has_lines()).then_some(1),
+                ..style.clone()
+            };
+            Label::new(&options.placeholder, style)
+        })
     }
 
     /// Makes the glyphs, and finds out where the cursor and the selection are. Shapes only what changed.
@@ -519,31 +617,39 @@ impl Writing {
         content: f32,
         has_focus: bool,
     ) {
+        let room = room_beside_cursor(content, scale);
+        let has_lines = self.options.has_lines();
+        self.room = room;
         let (_, stand) = self.metrics(&label.style, fonts, scale);
         self.marks = Marks::default();
-        if has_focus || !label.is_placed() {
-            let line = self.take_line(label, fonts, scale);
-            label.place_line(&line, fonts);
-            if has_focus {
-                self.marks = self.marks_in(&line);
-                self.line = Some(line);
-            }
+        let is_placed = label.is_placed() && (!has_lines || self.placed_for == room);
+        if has_focus || !is_placed {
+            self.shape(label, fonts, scale);
         }
-        if !has_focus {
-            self.line = None;
+        if !is_placed {
+            label.place_paragraphs(&self.paragraphs, fonts);
+            self.placed_for = room;
+        }
+        if has_focus {
+            self.marks = self.find_marks();
+        } else {
+            self.paragraphs = Paragraphs::default();
             self.pulled = None;
+            self.column = None;
         }
-        let room = (content - pixels::border(CURSOR, scale) as f32).max(0.0);
-        if label.text.is_empty() && !self.options.placeholder.is_empty() {
-            let placeholder = self.placeholder.get_or_insert_with(|| {
-                let style = TextStyle {
-                    color: self.options.placeholder_color,
-                    max_lines: Some(1),
-                    ..label.style.clone()
-                };
-                Label::new(&self.options.placeholder, style)
-            });
+        let shows_placeholder = label.text.is_empty() && !self.options.placeholder.is_empty();
+        if shows_placeholder {
+            let placeholder = self.placeholder(&label.style);
             placeholder.place(fonts, scale, room);
+        }
+        if has_lines {
+            // They wrap, so nothing is hidden at the sides.
+            self.offset = 0.0;
+            label.shift_to(0.0);
+            return;
+        }
+        if shows_placeholder {
+            let placeholder = self.placeholder(&label.style);
             placeholder.stand_on(stand);
             // The cursor is where the first letter will be.
             self.offset = (room * placeholder.share()).round();
@@ -553,7 +659,8 @@ impl Writing {
             self.offset = if width <= room {
                 start
             } else {
-                let kept = match self.marks.cursor.filter(|_| has_focus) {
+                let cursor = self.marks.cursor.map(|cursor| cursor.x.0);
+                let kept = match cursor.filter(|_| has_focus) {
                     // As little as possible moves.
                     Some(cursor) => self.offset.min(room - cursor).max(-cursor),
                     None if has_focus => self.offset,
@@ -568,22 +675,26 @@ impl Writing {
         label.shift_to(self.offset);
     }
 
-    fn marks_in(&self, line: &Layout<()>) -> Marks {
-        let parts = |selection: Selection| {
-            let boxes = selection.geometry(line);
-            let ends = boxes
-                .iter()
-                .map(|(area, _)| (area.x0 as f32, area.x1 as f32));
-            ends.collect::<Vec<_>>()
-        };
-        let place = |at, affinity| parley::Cursor::from_byte_index(line, at, affinity);
-        let x = |cursor: parley::Cursor| cursor.geometry(line, 0.0).x0 as f32;
+    fn find_marks(&self) -> Marks {
+        let mut marks = self.find_parts();
+        if !self.options.has_lines() {
+            // Letters of other fonts would change the height of the cursor.
+            let all = marks.selected.iter_mut().chain(&mut marks.composed);
+            for part in all.chain(&mut marks.cursor) {
+                part.y = (0.0, self.height());
+            }
+        }
+        marks
+    }
+
+    fn find_parts(&self) -> Marks {
         let Some(composing) = &self.composing else {
-            let selection = self.selection(line);
+            let part = self.editor.selection();
+            let (from, to) = (self.to_shown(part.start), self.to_shown(part.end));
             return Marks {
-                selected: parts(selection),
+                selected: self.paragraphs.marks(from, to),
                 composed: Vec::new(),
-                cursor: Some(x(selection.focus())),
+                cursor: Some(self.paragraphs.cursor(self.spot())),
             };
         };
         let start = self.to_shown(self.editor.cursor());
@@ -591,19 +702,13 @@ impl Writing {
             true => start + edit::count(&composing.text[..inside]) * DOT.len(),
             false => start + inside,
         };
-        let part = |from: usize, to: usize| {
-            parts(Selection::new(
-                place(at(from), Affinity::Downstream),
-                place(at(to), Affinity::Upstream),
-            ))
-        };
+        let between = |from: usize, to: usize| self.paragraphs.marks(at(from), at(to));
         let cursor = composing.cursor.clone();
+        let selected = cursor.clone().map(|part| between(part.start, part.end));
         Marks {
-            selected: cursor
-                .clone()
-                .map_or_else(Vec::new, |cursor| part(cursor.start, cursor.end)),
-            composed: part(0, composing.text.len()),
-            cursor: cursor.map(|cursor| x(place(at(cursor.end), Affinity::Upstream))),
+            selected: selected.unwrap_or_default(),
+            composed: between(0, composing.text.len()),
+            cursor: cursor.map(|part| self.paragraphs.cursor(Spot::after(at(part.end)))),
         }
     }
 
@@ -616,8 +721,12 @@ impl Writing {
         self.metrics.map_or(0.0, |(height, _)| height)
     }
 
-    pub(crate) fn placeholder(&self) -> Option<&Label> {
+    pub(crate) fn placed_placeholder(&self) -> Option<&Label> {
         self.placeholder.as_ref()
+    }
+
+    pub(crate) fn has_lines(&self) -> bool {
+        self.options.has_lines()
     }
 
     /// Whether the cursor can be seen. Beside selected text it says nothing.
@@ -689,16 +798,16 @@ impl Binding for Follow {
 /// Fields. Somebody can use them like those of other applications: with the pointer, the keyboard,
 /// the clipboard and input methods.
 impl Tree {
-    /// Adds a line of text that somebody can change, after the other children of `parent`. The text is
-    /// in `text`, and both follow each other.
+    /// Adds a text that somebody can change, after the other children of `parent`. The text is in `text`,
+    /// and both follow each other. It has one line, unless [`Field::many_lines`] says something else.
     ///
     /// The field is as high as a line, and wide enough for about 20 letters if nothing else says how wide
     /// it is. Style its box with [`Tree::set_style`]. It never has the line around an element with the
     /// focus, because the cursor shows that.
     ///
-    /// Enter, Escape, Tab and the keys that go up and down are left to the functions of the element,
-    /// to its parents and to shortcuts. A function of the element comes before the field, so it can take
-    /// other keys too.
+    /// Escape and Tab are left to the functions of the element, to its parents and to shortcuts. So are
+    /// Enter and the keys that go up and down, if there is one line. A function of the element comes before
+    /// the field, so it can take other keys too.
     ///
     /// ```
     /// # use wadi_ui_core::{Event, Field, KeyCode, Reply, Runtime, TextStyle, View, Viewport};
@@ -751,15 +860,24 @@ impl Tree {
     /// property [`Property::Field`](crate::Property::Field).
     pub fn set_field(&mut self, field: ElementId, options: Field) -> Result<(), TreeError> {
         let role = role(&options);
-        self.write(field, |writing, _| {
+        let mut has_other_lines = false;
+        self.write(field, |writing, label| {
             if writing.options.is_password != options.is_password {
                 writing.stop_composing();
                 writing.editor.forget_steps();
             }
+            has_other_lines = writing.options.has_lines() != options.has_lines();
             writing.options = options;
             writing.placeholder = None;
+            if has_other_lines {
+                writing.paragraphs = Paragraphs::default();
+                label.forget();
+            }
         })?;
         self.element_mut(field)?.role = role;
+        if has_other_lines {
+            self.mark(field, Affects::Size);
+        }
         Ok(())
     }
 
@@ -795,10 +913,19 @@ impl Tree {
         let (writing, label) = writing.ok_or(TreeError::NotAField)?;
         writing.follow();
         change(writing, label);
-        writing.settle(label);
+        let affects = match writing.settle(label) {
+            true => Affects::Size,
+            false => Affects::Line,
+        };
         self.mark(id, Affects::Line);
+        self.mark(id, affects);
         Ok(())
     }
+}
+
+/// The cursor behind the last letter of a line has to fit too.
+fn room_beside_cursor(content: f32, scale: f64) -> f32 {
+    (content - pixels::border(CURSOR, scale) as f32).max(0.0)
 }
 
 fn role(options: &Field) -> Role {

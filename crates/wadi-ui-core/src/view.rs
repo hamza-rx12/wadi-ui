@@ -7,6 +7,7 @@ use crate::areas::Areas;
 use crate::arena::{Arena, ElementId};
 use crate::command::{BoxShape, ClipShape, Command, PixelRect, ShadowShape, Shape, TextShape};
 use crate::dispatch::Dispatch;
+use crate::field::Part;
 use crate::focus::FocusRing;
 use crate::fonts::Fonts;
 use crate::input::Request;
@@ -276,13 +277,14 @@ impl View {
         if work.any {
             self.tree.follow_places();
         }
-        self.tree.settle_scrolls();
+        // Before anything scrolls, because it can follow a cursor.
         for id in std::mem::take(&mut self.tree.lines) {
             let has_focus = self.tree.attention.focused == Some(id);
             if let Some(element) = self.tree.elements.get_mut(id) {
                 element.place_text(fonts, self.viewport.scale(), has_focus);
             }
         }
+        self.tree.settle_scrolls();
         self.tree.blink(self.tree.motions.now);
         self.placed_for = self.viewport;
         self.counters.layouts += u64::from(work.any);
@@ -709,7 +711,9 @@ impl Collector<'_> {
         }
         let element = self.elements.at(id.index());
         // An empty field shows something else.
-        let placeholder = element.writing().and_then(|writing| writing.placeholder());
+        let placeholder = element
+            .writing()
+            .and_then(|writing| writing.placed_placeholder());
         let label = element.label.as_deref();
         let label = label.map(|label| {
             placeholder
@@ -827,11 +831,13 @@ impl Collector<'_> {
         let (before, after) = (element.style.padding.left, element.style.padding.right);
         let left = x.text(padding(before) + shift);
         let (_, end) = x.padded(padding(before), padding(after));
-        let top = padding(element.style.padding.top);
-        let (top, bottom) = (y.text(top), y.text(top + writing.height()));
+        let above = padding(element.style.padding.top);
         let thin = pixels::border(1.0, self.scale);
-        let mark = |part: (f32, f32), least: i32, top: i32, background: Color| {
-            let (left, right) = pixels::mark(left, part, least, end);
+        // A mark for the whole height, or only for the lowest part of it.
+        let mark = |part: &Part, least: i32, line: Option<i32>, background: Color| {
+            let (left, right) = pixels::mark(left, part.x, least, end);
+            let (top, bottom) = (y.text(above + part.y.0), y.text(above + part.y.1));
+            let top = line.map_or(top, |line| bottom - line);
             BoxShape {
                 rect: PixelRect {
                     left,
@@ -847,11 +853,11 @@ impl Collector<'_> {
         };
         let (marks, color) = (writing.marks(), label.style.color);
         let selected = marks.selected.iter();
-        let behind = selected.map(|part| mark(*part, 0, top, writing.options.selection_color));
-        let line = |part: &(f32, f32)| mark(*part, 0, bottom - thin, color);
+        let behind = selected.map(|part| mark(part, 0, None, writing.options.selection_color));
+        let line = |part: &Part| mark(part, 0, Some(thin), color);
         let mut front: Vec<_> = marks.composed.iter().map(line).collect();
         if let Some(at) = marks.cursor.filter(|_| self.cursor == Some(id)) {
-            front.push(mark((at, at), thin, top, color));
+            front.push(mark(&at, thin, None, color));
         }
         (behind.collect(), front)
     }

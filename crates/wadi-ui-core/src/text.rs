@@ -10,6 +10,7 @@ use taffy::AvailableSpace;
 
 use crate::fonts::Fonts;
 use crate::ink::Ink;
+use crate::paragraphs::Paragraphs;
 use crate::{Color, TreeError, pixels};
 
 /// The largest font size a style accepts, in logical pixels.
@@ -288,11 +289,7 @@ impl Label {
 
     /// How much of the space that is left goes before the text.
     pub(crate) fn share(&self) -> f32 {
-        match (self.style.align, self.is_rtl()) {
-            (TextAlign::Center, _) => 0.5,
-            (TextAlign::Start, false) | (TextAlign::End, true) => 0.0,
-            (TextAlign::Start, true) | (TextAlign::End, false) => 1.0,
-        }
+        share(self.style.align, self.is_rtl())
     }
 
     pub(crate) fn is_rtl(&self) -> bool {
@@ -377,10 +374,16 @@ impl Label {
         self.placed.is_some()
     }
 
-    /// Makes the glyphs of a line, unless they are there already.
-    pub(crate) fn place_line(&mut self, line: &Layout<()>, fonts: &mut Fonts) {
-        self.placed
-            .get_or_insert_with(|| Placed::new(line, line.full_width(), 1, &mut fonts.ink));
+    /// Makes the glyphs.
+    pub(crate) fn place_paragraphs(&mut self, text: &Paragraphs, fonts: &mut Fonts) {
+        let first = text.layouts().next();
+        let baseline = first.and_then(|(layout, _)| layout.first_baseline());
+        self.placed = Some(Placed {
+            width: text.width(),
+            is_rtl: text.is_rtl(),
+            baseline: baseline.unwrap_or_default(),
+            glyphs: Arc::new(collect(text.layouts(), usize::MAX, &mut fonts.ink)),
+        });
     }
 
     pub(crate) fn placed_width(&self) -> f32 {
@@ -404,8 +407,17 @@ impl Placed {
             width,
             is_rtl: layout.is_rtl(),
             baseline: layout.first_baseline().unwrap_or_default(),
-            glyphs: Arc::new(collect(layout, limit, ink)),
+            glyphs: Arc::new(collect([(layout, 0.0)].into_iter(), limit, ink)),
         }
+    }
+}
+
+/// How much of the space beside a text goes before it.
+pub(crate) fn share(align: TextAlign, is_rtl: bool) -> f32 {
+    match (align, is_rtl) {
+        (TextAlign::Center, _) => 0.5,
+        (TextAlign::Start, false) | (TextAlign::End, true) => 0.0,
+        (TextAlign::Start, true) | (TextAlign::End, false) => 1.0,
     }
 }
 
@@ -416,7 +428,7 @@ fn height(layout: &mut Layout<()>, width: f32, limit: usize) -> f32 {
     last.map_or(0.0, |line| line.metrics().block_max_coord)
 }
 
-fn break_lines(layout: &mut Layout<()>, align: TextAlign, width: f32) {
+pub(crate) fn break_lines(layout: &mut Layout<()>, align: TextAlign, width: f32) {
     let align = match align {
         TextAlign::Start => Alignment::Start,
         TextAlign::Center => Alignment::Center,
@@ -456,12 +468,18 @@ fn shown(text: &str, limit: usize) -> Cow<'_, str> {
     result
 }
 
-/// Copies what a painter needs, for at most `limit` lines.
-fn collect(layout: &Layout<()>, limit: usize, ink: &mut Ink) -> Glyphs {
+/// Copies what a painter needs, for at most `limit` lines. The parts are below each other, and each one has
+/// its own top.
+fn collect<'a>(
+    parts: impl Iterator<Item = (&'a Layout<()>, f32)>,
+    limit: usize,
+    ink: &mut Ink,
+) -> Glyphs {
     let mut runs = Vec::new();
     let mut has_colors = false;
     let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-    for line in layout.lines().take(limit) {
+    let lines = parts.flat_map(|(part, top)| part.lines().map(move |line| (line, top)));
+    for (line, top) in lines.take(limit) {
         for item in line.items() {
             let PositionedLayoutItem::GlyphRun(part) = item else {
                 continue;
@@ -471,7 +489,7 @@ fn collect(layout: &Layout<()>, limit: usize, ink: &mut Ink) -> Glyphs {
             let glyphs = part.positioned_glyphs().map(|glyph| Glyph {
                 id: glyph.id,
                 x: glyph.x,
-                y: glyph.y,
+                y: top + glyph.y,
             });
             let run = GlyphRun {
                 font: Font {

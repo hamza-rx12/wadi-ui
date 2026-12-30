@@ -2,10 +2,11 @@
 
 use std::time::Duration;
 
-use crate::field::{Goal, Hit, Writing};
+use crate::field::{Goal, Hit, Part, Writing};
 use crate::fonts::Fonts;
 use crate::input::{
-    Bounds, Button, Clipboard, Composition, Event, KeyCode, KeyPress, Modifiers, Request, TextInput,
+    Bounds, Button, Clipboard, Composition, Event, KeyCode, KeyPress, Modifiers, Pointer, Request,
+    TextInput,
 };
 use crate::pixels;
 use crate::text::Label;
@@ -104,9 +105,15 @@ impl View {
         let border = f64::from(pixels::border(element.style.border, scale));
         let start = |padding| border + f64::from(pixels::scaled(padding, scale));
         let left = start(element.style.padding.left) + f64::from(shift);
-        let left = left + f64::from(writing.marks().cursor.unwrap_or_default());
         let top = start(element.style.padding.top);
-        let height = f64::from(writing.height());
+        let (left, top, height) = match writing.marks().cursor {
+            Some(Part { x, y }) => (
+                left + f64::from(x.0),
+                top + f64::from(y.0),
+                f64::from(y.1 - y.0),
+            ),
+            None => (left, top, f64::from(writing.height())),
+        };
         let cursor = self.area(id, (left, top), (left, top + height));
         let (x, y) = self.margin.start(scale);
         Some(TextInput {
@@ -139,6 +146,7 @@ impl View {
         });
         self.count_shaped(fonts.shaped - shaped);
         self.tree.restart_blink();
+        self.tree.follow_cursor(id);
     }
 
     fn copy(&mut self, to: Clipboard, id: ElementId) {
@@ -180,28 +188,32 @@ impl View {
             return false;
         }
         let scale = self.viewport().scale();
-        let x = |x: f32| {
+        let has_lines = element.writing().is_some_and(Writing::has_lines);
+        let place = |at: &Pointer| {
             let border = pixels::border(element.style.border, scale) as f32;
-            pixels::scaled(x - element.style.padding.left, scale) - border
+            let padding = &element.style.padding;
+            let inside = |at: f32, padding: f32| pixels::scaled(at - padding, scale) - border;
+            (inside(at.x, padding.left), inside(at.y, padding.top))
         };
-        let (x, hit) = match event {
+        let (at, hit) = match event {
             Event::KeyDown(press) => return self.press_key(id, press, fonts),
             Event::Press(Button::Primary, at) => {
                 let hit = match (self.dispatch.clicks % 3, at.modifiers.shift) {
                     (1, true) => Hit::Extend,
                     (1, false) => Hit::Place,
                     (2, _) => Hit::Word,
+                    (_, _) if has_lines => Hit::Paragraph,
                     _ => {
                         self.change(id, fonts, |writing, _, _, _| writing.select_all());
                         self.copy(Clipboard::Selected, id);
                         return true;
                     }
                 };
-                (x(at.x), hit)
+                (place(at), hit)
             }
-            Event::Press(Button::Middle, at) => (x(at.x), Hit::Place),
+            Event::Press(Button::Middle, at) => (place(at), Hit::Place),
             Event::Move(at) if element.writing().is_some_and(Writing::is_pulled) => {
-                (x(at.x), Hit::Pull)
+                (place(at), Hit::Pull)
             }
             Event::Release(Button::Primary, _) | Event::Cancel => {
                 let writing = self.tree.elements.get_mut(id).and_then(|e| e.writing_mut());
@@ -217,7 +229,7 @@ impl View {
         };
         let pastes = matches!(event, Event::Press(Button::Middle, _));
         self.change(id, fonts, |writing, label, fonts, scale| {
-            writing.point(label, fonts, scale, x, hit);
+            writing.point(label, fonts, scale, at, hit);
             if pastes {
                 writing.let_go();
             }
@@ -237,13 +249,20 @@ impl View {
         }
         let latin = press.key.latin.filter(|_| ctrl);
         let latin = latin.map(|letter| letter.to_ascii_lowercase());
+        let element = self.tree.elements.get(id);
+        let writing = element.and_then(|element| element.writing());
+        let has_lines = writing.is_some_and(Writing::has_lines);
         let goal = match (press.key.code, ctrl) {
             (KeyCode::Left, false) => Some(Goal::Left),
             (KeyCode::Right, false) => Some(Goal::Right),
             (KeyCode::Left, true) => Some(Goal::WordLeft),
             (KeyCode::Right, true) => Some(Goal::WordRight),
-            (KeyCode::Home, _) => Some(Goal::Start),
-            (KeyCode::End, _) => Some(Goal::End),
+            (KeyCode::Up, false) if has_lines => Some(Goal::Up),
+            (KeyCode::Down, false) if has_lines => Some(Goal::Down),
+            (KeyCode::Home, false) => Some(Goal::LineStart),
+            (KeyCode::End, false) => Some(Goal::LineEnd),
+            (KeyCode::Home, true) => Some(Goal::Start),
+            (KeyCode::End, true) => Some(Goal::End),
             _ => None,
         };
         if let Some(goal) = goal {
@@ -280,6 +299,11 @@ impl View {
             }
             (KeyCode::Backspace | KeyCode::Delete, _) => {
                 self.change(id, fonts, |writing, _, _, _| writing.delete(back));
+            }
+            (KeyCode::Enter, _) if has_lines && !ctrl => {
+                self.change(id, fonts, |writing, _, _, _| {
+                    writing.enter("\n");
+                });
             }
             (KeyCode::Character(letter), _) if !ctrl => {
                 self.change(id, fonts, |writing, _, _, _| {

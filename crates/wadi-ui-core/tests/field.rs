@@ -9,6 +9,9 @@ mod fonts;
 #[path = "../../../tests/support/random.rs"]
 mod random;
 
+#[path = "field/area.rs"]
+mod area;
+
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;

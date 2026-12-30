@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::field::Writing;
 use crate::input::{KeyCode, KeyPress, Modifiers, Scroll};
 use crate::motion::{Curve, Motion, Moving};
 use crate::pixels;
@@ -416,6 +417,14 @@ impl Tree {
         Ok(())
     }
 
+    /// Scrolls so far that the cursor of a field with many lines can be seen, after the next layout.
+    pub(crate) fn follow_cursor(&mut self, field: ElementId) {
+        let writing = self.elements.get(field).and_then(Element::writing);
+        if writing.is_some_and(Writing::has_lines) {
+            self.scrolls.show = Some(field);
+        }
+    }
+
     /// Scrolls a long list so that a row can be seen. The number counts the items that the list has
     /// when the next frame is made. After the last one, it means the last one.
     ///
@@ -696,6 +705,12 @@ impl Tree {
         path.find(|inner| self.parent(*inner) == Ok(Some(id)))
     }
 
+    /// The scale of the nearest element around this one that scrolls.
+    fn scale_around(&self, id: ElementId) -> Option<f64> {
+        let mut around = self.ancestors(id).skip(1);
+        around.find_map(|id| Some(self.elements.get(id)?.scroller()?.scale))
+    }
+
     /// Scrolls everything around an element so that it can be seen.
     fn bring(&mut self, element: ElementId) {
         let (now, how) = (self.motions.now, self.stride());
@@ -704,6 +719,17 @@ impl Tree {
             return;
         };
         let (mut top, mut bottom) = (0.0, f64::from(found.place.height));
+        // Of a text with many lines, only the one with the cursor has to be seen.
+        let writing = found.writing().filter(|writing| writing.has_lines());
+        if let Some((writing, scale)) = writing.zip(self.scale_around(element))
+            && let Some(cursor) = writing.marks().cursor
+        {
+            let Window {
+                border, padding, ..
+            } = found.window(scale);
+            let start = border + padding.0;
+            (top, bottom) = (start + f64::from(cursor.y.0), start + f64::from(cursor.y.1));
+        }
         let path: Vec<_> = self.ancestors(element).collect();
         for pair in path.windows(2) {
             let (id, parent) = (pair[0], pair[1]);

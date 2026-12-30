@@ -148,6 +148,7 @@ fn add_visible_field(tree: &mut Tree, random: &mut Random) -> ElementId {
     let options = Field {
         placeholder: random_text(random).0.into(),
         is_password: random.below(4) == 0,
+        many_lines: random.below(2) == 0,
         ..Field::default()
     };
     let field = tree.add_field(tree.root(), &text, style, options).unwrap();
@@ -755,6 +756,7 @@ fn change(tree: &mut Tree, alive: &mut Vec<ElementId>, random: &mut Random) {
                 let options = Field {
                     placeholder: random_text(random).0.into(),
                     is_password: random.below(4) == 0,
+                    many_lines: random.below(2) == 0,
                     ..Field::default()
                 };
                 let field = tree.add_field(element, &text, style, options);
@@ -840,7 +842,16 @@ fn write_somehow(
         0..=2 => key(KeyCode::Character(
             random.pick(&['a', 'M', ' ', 'م', '你', '😀']),
         )),
-        3 => key(random.pick(&[KeyCode::Left, KeyCode::Right, KeyCode::Home, KeyCode::End])),
+        3 => key(random.pick(&[
+            KeyCode::Left,
+            KeyCode::Right,
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::Home,
+            KeyCode::End,
+            KeyCode::Enter,
+            KeyCode::Enter,
+        ])),
         4 => key(random.pick(&[KeyCode::Backspace, KeyCode::Delete])),
         5 => Input::ButtonDown(Button::Primary, now),
         _ => Input::Compose(Composition {
