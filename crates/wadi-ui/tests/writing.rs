@@ -96,6 +96,19 @@ impl Form {
         assert_eq!(texts, [first, second]);
     }
 
+    /// Waits for the end of a pipe that was closed. Another test starts a process, and until that runs, it has
+    /// every pipe too.
+    fn wait_for(&mut self, first: &str, second: &str) {
+        for _ in 0..1000 {
+            self.session.settle();
+            if self.texts[0].get() == first {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.expect(first, second);
+    }
+
     fn focus(&mut self, field: Option<usize>) {
         let field = field.map(|index| self.fields[index]);
         self.window.tree(|tree| tree.focus(field)).unwrap();
@@ -184,8 +197,7 @@ fn a_text_from_another_application_comes_in_parts() {
     form.press(&[keymap::N]);
     pipe.write_all(b"\nx").unwrap();
     drop(pipe);
-    form.session.settle();
-    form.expect("a你 xb", "othern");
+    form.wait_for("a你 xb", "othern");
 
     // The middle button takes what is selected there.
     let desk = &mut form.session.compositor.desk;
@@ -202,8 +214,7 @@ fn a_text_from_another_application_comes_in_parts() {
         .asked
         .remove(0);
     std::fs::File::from(pipe).write_all(b"-").unwrap();
-    form.session.settle();
-    form.expect("-a你 xb", "othern");
+    form.wait_for("-a你 xb", "othern");
 }
 
 #[test]
