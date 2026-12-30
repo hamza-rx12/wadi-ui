@@ -7,15 +7,16 @@ mod fonts;
 
 use std::cell::{Cell, RefCell};
 use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use wadi_ui::{
-    Align, App, BoxStyle, Color, Composition, Curve, Derived, Direction, ElementId, Event,
-    Headless, Input, Insets, Justify, KeyCode, Length, MAX_ENTERED, Menu, Modifiers, Motion,
-    Offset, PopupOptions, Property, Reply, Scroll, Shadow, Shortcut, Side, Signal, TextStyle,
-    Theme, Tree, Viewport, WaylandError, Window, WindowError, WindowOptions,
+    Align, App, BoxStyle, Color, Composition, Content, Curve, Derived, Direction, ElementId, Event,
+    Headless, Input, Insets, Justify, KeyCode, Kinds, Length, Look, MAX_ENTERED, Menu, Modifiers,
+    Motion, Offset, PopupOptions, Property, Reply, Scroll, Shadow, Shortcut, Side, Signal, States,
+    TextStyle, Theme, Tree, Viewport, WaylandError, Window, WindowError, WindowOptions,
 };
 
 /// The compositor under test can show its screen in a window of another one. This one then has the
@@ -1308,6 +1309,96 @@ fn somebody_writes_on_a_real_compositor() {
         window.tree(build);
         window
     });
+}
+
+#[test]
+#[ignore = "needs a private session, see scripts/test-sessions.sh"]
+fn something_is_dragged_on_a_real_compositor() {
+    let compositor = std::env::var("WADI_UI_PRIVATE_SESSION")
+        .expect("only for private sessions: run scripts/test-sessions.sh");
+    if compositor != "wadi" {
+        // The pointer only knows one monitor.
+        set_output("HEADLESS-2", &["off"]);
+    }
+    let app = App::without_system_fonts();
+    for file in fonts::FONTS {
+        app.add_font(file.to_vec()).unwrap();
+    }
+    let window = app
+        .open(&WindowOptions {
+            app_id: "wadi-ui.test".to_owned(),
+            size: (300, 240),
+            ..WindowOptions::default()
+        })
+        .unwrap();
+    // From red to green, and blue takes nothing.
+    let colors = [[250, 10, 20], [10, 250, 20], [20, 10, 250]];
+    let got = Rc::<RefCell<Vec<Content>>>::default();
+    let (is_over, text) = (app.signal(States::default()), app.signal(String::new()));
+    let files = || Content::from(vec![PathBuf::from("/tmp/a file"), "/ملاحظات".into()]);
+    window
+        .build(&Theme::default(), |ui| {
+            let [red, green, blue] = colors.map(|[r, g, b]| Color::rgb(r, g, b));
+            let source = ui.column().height(60).background(red);
+            source.on_give(move || Some(files()));
+            let (log, known) = (Rc::clone(&got), is_over.clone());
+            let target = ui
+                .column()
+                .height(60)
+                .background(move |_: &Look, states: States| {
+                    known.set(states);
+                    green
+                });
+            target.on_receive(Kinds::FILES, move |content| {
+                log.borrow_mut().push(content.clone())
+            });
+            ui.column().height(60).background(blue);
+            ui.field("Text", &text, "").grow(1);
+        })
+        .unwrap();
+    let mut places = [None; 3];
+    until(&app, "the window on the screen", || {
+        let screen = Screen::new();
+        places = colors.map(|color| screen.first(color));
+        places.iter().all(Option::is_some)
+    });
+    let [from, green, blue] = places.map(|place| {
+        let (x, y) = place.unwrap();
+        (x + 100, y + 30)
+    });
+    let mut devices = Devices::new();
+    let mut drag = |to: (usize, usize)| {
+        let mut to_place = |(x, y): (usize, usize)| {
+            devices.send(&format!("move {x} {y} 1280 720"));
+            work(&app, Duration::from_millis(60));
+        };
+        to_place(from);
+        devices.send("button 1");
+        for step in 1..=5 {
+            let part = |from: usize, to: usize| (from * (5 - step) + to * step) / 5;
+            let place = (part(from.0, to.0), part(from.1, to.1));
+            devices.send(&format!("move {} {} 1280 720", place.0, place.1));
+            work(&app, Duration::from_millis(60));
+        }
+        let was_over = is_over.get().dropping;
+        devices.send("button 0");
+        work(&app, Duration::from_millis(100));
+        was_over
+    };
+    for turn in 1..=2 {
+        println!("files, for the {turn}. time");
+        assert!(drag(green));
+        until(&app, "the files", || !got.borrow().is_empty());
+        assert_eq!(got.take(), [files()]);
+        // Nobody takes them there.
+        assert!(!drag(blue));
+        assert!(got.take().is_empty());
+        assert!(!is_over.get().dropping);
+    }
+    println!("paths as a text");
+    assert!(!drag((blue.0, blue.1 + 60)));
+    until(&app, "the paths", || !text.with(String::is_empty));
+    assert_eq!(text.get(), "/tmp/a file /ملاحظات");
 }
 
 #[test]
