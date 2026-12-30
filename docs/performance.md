@@ -784,6 +784,9 @@ its own data. Our windows now take offers without it, and `--test dragging` coun
 **Over eight hours it stays level.** 260 rounds without the GPU, each with 90 s of use: after 30 rounds 14.2 MiB were in
 use, after 180 rounds 14.9 MiB, and as much in the end. In every rest there were 4 threads, 14 files and no wakeup.
 
+**With the GPU too.** One hour, 33 rounds: 12.6 MiB in use at first and 12.8 MiB in the end, 4 threads, 14 files and no
+wakeup.
+
 **The system's allocator keeps much more than that.** The same program with the same seeds, ten rounds of 30 s, power
 saver:
 
