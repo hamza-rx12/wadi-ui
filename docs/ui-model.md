@@ -192,12 +192,10 @@ window.activate();                              // Asks to come forward.
 a signal:
 
 ```rust
-let look = app.color_scheme().map(|scheme| match scheme {
-    ColorScheme::Light => Look::light(),
-    ColorScheme::Dark => Look::dark(),
-});
-let theme = Theme::following(app.derived(look));
+let theme = Theme::light_or_dark(&app, Look::light(), Look::dark());
 ```
+
+This follows what the desktop prefers, see `App::color_scheme`. `Theme::following` takes any other signal.
 
 A change sets only colours, so no layout runs. Everything else in the look, such as the size of text, is as
 it was when the element was made.
@@ -457,6 +455,37 @@ code.
 **Which GPU:** the one that needs less power. The driver of the other one is loaded too, because the
 loader of Vulkan looks at all of them. An app that knows better sets `VK_DRIVER_FILES` for the process
 before it starts. The library cannot do that, because changing the environment is `unsafe` in Rust.
+
+## Screen readers and other help
+
+An application says what its elements are, and with the feature `accessibility` a screen reader can read and
+use it:
+
+```rust
+ui.list(&notes, |note| note.id, row).name("Notes");
+// And in each row:
+row.setting(open.map(move |open| Setting::Chosen(*open == Some(id))));
+```
+
+- **Buttons, labels, fields, switches, sliders and menus say all of it themselves.** A button and a row are
+  called what the labels in them say, if they have no name of their own.
+- **`View::describe` makes an outline:** what there is, in the order in which it is read, with names, places,
+  settings and texts. Elements that only arrange others are not in it. It needs no reader, so a test can
+  compare it with a stored text, as `examples/notes.rs` does, and find what lacks a name.
+- `Property::Setting` says what a colour shows otherwise: on or off, chosen, or a number.
+- **A long list has only the rows that exist,** but says how many there are, and each row says its number. While
+  a list has the focus, a reader hears the chosen row.
+- **A password has only dots,** also for a reader.
+- What a reader does arrives as `Input::Act` and takes the same way as a key. So a disabled element does
+  nothing, and neither does a window below a dialog.
+
+**At rest.** The library asks the desktop once whether somebody listens, and hears when that changes. Nothing
+else exists until then. With a reader, every window has an adapter of `accesskit_unix`, which answers questions on
+a thread of its own. After each turn of the loop it gets what changed since the last one.
+
+**Contrast and motion.** An application that asks for what the desktop prefers, for example with
+`Theme::light_or_dark`, also gets a look with more contrast if somebody needs that, and nothing moves if somebody
+does not like it. `App::reduce_motion` decides otherwise.
 
 ## Sleeping
 

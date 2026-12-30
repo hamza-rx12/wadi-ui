@@ -1,4 +1,6 @@
-# Trying a window on GNOME and KDE
+# What somebody has to try
+
+## A window on GNOME and KDE
 
 The tests know Sway, River and Wadi. GNOME and KDE need somebody who looks. It takes five minutes for each, for
 example in a virtual machine with Wayland. Start `cargo run --release --example notes` there.
@@ -21,3 +23,25 @@ example in a virtual machine with Wayland. Start `cargo run --release --example 
 | Select a word, drag it into a text editor, and drag one back | It lands at the mark that shows the place |
 | Drag a link from a browser into the text | The address is there as a text |
 | Set the scale to 150 % | Text and lines stay sharp |
+
+## The notes app with a screen reader
+
+The tests read and use the app through the accessibility service, but nobody has listened yet. Install Orca, start
+`cargo run --release --features accessibility --example notes`, and then `orca`. Look away from the screen.
+
+| Do this | Hear this |
+| --- | --- |
+| Go to the window | "Notes", and that it is a frame |
+| Press Tab several times | "New note, button", "Search, entry", then the note that is open, with "list item" and its number |
+| Press Down and Up in the list | The title and the text of each note |
+| Go on to "Title" and "Text" with Tab | The name of the field and what is in it |
+| Move through the text with the arrow keys, and with Ctrl | Each letter, word and line. Also an accent, an emoji and Arabic as one letter each |
+| Write, and delete a letter | The letters, depending on the settings of Orca |
+| Go to "Size" and press Left | The new number |
+| Go to "Bold" and press the space bar | That it is pressed |
+| Press Enter on "More", then Down | "Make a copy", "Text size", "Remove" |
+| Choose "Remove" | "Remove a note", a dialog, and "Keep, button" |
+| Press Ctrl+N | "Title", and that it is empty |
+| End Orca and start it again | The same as before |
+
+Please write down where it says nothing, says something twice, or says something wrong.

@@ -19,8 +19,9 @@ kept outside of this repository.
 | U12 | The GPU, only while it is worth it | Done |
 | U13 | Complete windows on every desktop | Done |
 | U13b | Writing several lines, and dragging | Done |
+| U14 | Screen readers | Done, but nobody has listened yet |
 
-Between U13 and U13b came a friendlier API, `Ui`. U14 and U15 follow: accessibility, and the first release.
+Between U13 and U13b came a friendlier API, `Ui`. U15 follows: reliability, and the first release.
 
 ## What works now
 
@@ -50,7 +51,9 @@ Between U13 and U13b came a friendlier API, `Ui`. U14 and U15 follow: accessibil
 - Shadows, windows that draw their own frame, and a wish for blur behind them.
 - Title bars with buttons where the compositor draws none, and edges that change the size. Dialogs that have
   to be answered first, and windows that ask to come forward.
-- A light and a dark look, and what the desktop prefers. Colours follow at once.
+- A light and a dark look, more contrast and less motion, as the desktop prefers. Colours follow at once.
+- With the feature `accessibility`, screen readers read and use every window. A test finds elements that lack
+  a name, also without it.
 - A short way to build an interface, in which every property can follow a signal, the look, or what somebody
   does with the element.
 - A list of the monitors that follows what is plugged in, and fullscreen on one of them.
@@ -61,7 +64,6 @@ Between U13 and U13b came a friendlier API, `Ui`. U14 and U15 follow: accessibil
 - Files and text that are copied, pasted, dragged and dropped, inside of the application and between
   applications.
 - Adding, moving and removing at any time. An old handle never points to a newer element.
-- A role and a name on every element. They are stored and nothing reads them yet.
 - Pictures in memory at any size and scale, with a clock that only the test moves.
 - Only what looks different is drawn, with the same pixels as a drawing of everything. Every frame
   says which areas changed. `show_changes` colours them for a moment.
@@ -696,13 +698,41 @@ now looks for such circles.
 sessions of Sway, River and Wadi. In Sway, a picture and a word also went from one notes window into another
 one, which was another process.
 
+## Decisions in U14
+
+**The core describes, and the library tells.** `View::describe` returns an outline of ordinary values, and knows no
+reader. So a test can store the outline of a whole app and compare it, and the crate for readers can be
+replaced.
+
+**Nothing starts until somebody listens.** `accesskit_unix` starts a thread and a connection when its first adapter
+is made, also if nobody listens. So our own small reader for D-Bus asks first, and adapters exist only while the
+answer is yes. That costs 0.6 MiB and no wakeups, see [performance.md](performance.md#screen-readers).
+
+**What changed is found by comparing.** The outline is made again after each turn, and only differences go to the
+reader. The other way, to mark whatever changes, would cost something in every app, also without a reader.
+
+**`accessibility` is not on by default.** It brings many crates and 2 MB of program. An application for other
+people should turn it on.
+
+**More contrast and less motion come along.** Whoever asks for light and dark gets both, on the same connection.
+No application has to think of it.
+
+**An older `blocking`.** That crate belongs to `zbus`. Since 1.7.0 its idle thread never ends, and wakes up twice a
+second. `Cargo.lock` holds 1.6.2, which ends after half a second. Applications have a lock file of their own, so
+the documentation of the crate tells them. A limit in `Cargo.toml` would reach them, but then an application in
+which something else needs 1.7 could not be built. Nobody has reported it to its authors yet.
+
+**What the review found.** Closing a tooltip closed the dialog of its window, since U13. A row said the names of its
+buttons as well. A reader could not scroll to something disabled. After a reader had gone, the program never
+slept again. All of these have a test now, the last one in `scripts/test-readers.sh`.
+
 ## Dependencies
 
 All are maintained and under permissive licences, like everything they bring along. The
 library uses 121 crates of others. In U01 it was 27, and 82 before there were windows. The
 stripped notes example had 5.2 MiB in U07 and 6.9 in U12. Built for size it has 5.9. Most of it comes
 from `parley`, with the tables of Unicode, and from `resvg`. The feature `gpu` brings 37 more crates and
-4.8 MiB.
+4.8 MiB, and `accessibility` 74 more and 1.9 MiB.
 
 | Crate | Licence | For | Instead of |
 | --- | --- | --- | --- |
@@ -719,6 +749,8 @@ from `parley`, with the tables of Unicode, and from `resvg`. The feature `gpu` b
 | `wayland-client` 0.31, `wayland-protocols` 0.32 | MIT | What the toolkit is made of. Named for fractional scale and for `SurfaceRole` | |
 | `rustix` 1.1 | Apache-2.0 or MIT | `poll` and `eventfd` without `unsafe`. The toolkit uses it too | `calloop`, see above |
 | `xkbcommon` 0.9 | MIT | What keys mean in every layout. Needs `libxkbcommon`, which every Wayland desktop has, and its development files to build | The keyboard of the toolkit. It repeats keys only with `calloop`, and uses an older version of the same crate |
+| `accesskit` 0.24, `accesskit_unix` 0.22 | MIT or Apache-2.0 | Screen readers. Only with the feature `accessibility`. `egui` and Slint use them too. Brings `zbus` and `atspi` | Speaking AT-SPI ourselves, which is a large protocol with many details that only show up with real readers |
+| `accesskit_consumer` 0.38 | MIT or Apache-2.0 | Only tests: what a reader knows after each change | |
 | `wayland-server` 0.31 | MIT | Only tests: a compositor in the same process | A real one, which is slower and does nothing wrong |
 | `png` 0.18 | MIT or Apache-2.0 | Emoji and PNG pictures | Already used by the painter |
 | `resvg` 0.49 | Apache-2.0 or MIT | SVG, without its features for text and pictures. From Linebender, like `vello_cpu`. Brings `usvg`, `roxmltree` and `tiny-skia` (BSD-3-Clause) | Our own parser, see above |
@@ -726,6 +758,12 @@ from `parley`, with the tables of Unicode, and from `resvg`. The feature `gpu` b
 
 ## Known gaps
 
+- Nobody has listened to an app with Orca yet, only a script. There is a
+  [list](desktop-checklist.md#the-notes-app-with-a-screen-reader) for it.
+- Readers do not learn where single letters are, so a magnifier cannot follow the cursor in a text.
+- Words begin after a space for them. A sentence in Chinese is one word.
+- Nothing can be announced that is not in the window, and there are no headings.
+- An element cannot say that it opens something, such as a menu.
 - The GPU was tested on one computer, with AMD graphics. Not on Intel, and not on NVIDIA alone.
 - On a real display at 120 Hz the GPU needs more power than the CPU, not less. The reason is not known.
 - With graphics of AMD and NVIDIA, starting the GPU loads both drivers, unless the app is started with

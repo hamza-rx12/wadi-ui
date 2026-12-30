@@ -677,6 +677,33 @@ a hidden Sway at scale 1.6, power saver:
 - 17 faults were put into the code for dragging and for many lines on purpose. The tests missed 4 at first. Two
   of these were in code that did nothing, which is gone, and better tests notice the other two.
 
+## Screen readers
+
+The notes example with and without the feature `accessibility`, in turns, three rounds in a hidden Sway at scale
+1.6 with a D-Bus session. The accessibility service runs, and nobody listens. Power saver:
+
+| Nobody listens | Without | With the feature |
+| --- | --- | --- |
+| Until the window is shown, without the first start of all | 67 to 68 ms | 67 to 83 ms |
+| PSS | 12.5 to 12.6 MiB | 13.1 to 13.2 MiB |
+| Private memory | 10.0 to 10.1 MiB | 10.6 to 10.8 MiB |
+| Threads | 1 | 1 |
+| Wakeups in 3 s at rest | 0 | 0 |
+| The stripped program | 6.36 MB | 8.36 MB |
+
+`scripts/test-readers.sh` has a reader come, use the app and go, at scale 1:
+
+| | Threads | Private memory | Wakeups at rest |
+| --- | --- | --- | --- |
+| Before | 1 | 11.5 MiB | 0 |
+| While a reader listens | 4 | 13.6 MiB | 0 in our thread |
+| After it has gone | 3 | 18.7 MiB, after menus, a dialog and bold text | 0 in 10 s |
+
+- 40 more readers that come and go leave memory, threads and files as they were.
+- The threads and the connection of `accesskit_unix` stay until the program ends, but they sleep.
+- 20 faults were put into the code on purpose. The tests missed 5. Two of these were in code that did nothing,
+  which is gone, and one led to a real fault. Better tests notice the others.
+
 ## Building with Ui
 
 `Ui` calls the functions of the tree one after the other, so it can cost something only while an interface is

@@ -51,7 +51,7 @@ Dependencies point one way, from the shell repository to the library.
 | `vello_cpu` with its `glifo` and `skrifa`; `vello_gpu` and `wgpu` when `gpu` is on | `wadi-ui-render` |
 | `wayland-client`, `wayland-protocols`, `smithay-client-toolkit`, `xkbcommon` | `wadi-ui-wayland` |
 | `rustix`, for waiting on files and timers | `wadi-ui`, and `wadi-ui-wayland` for the pipes of the clipboard |
-| `accesskit` (optional system link) | `wadi-ui-core` and the backend |
+| `accesskit` and `accesskit_unix`, when `accessibility` is on | `wadi-ui` |
 | `wayland-protocols-wlr` | `wadi-layer-shell` |
 | `mlua`, `zbus` | `wadi-shell` |
 
@@ -118,7 +118,10 @@ wadi-shell maps Lua names to those handles and Lua functions to Rust callbacks. 
 
 An application can send messages to the UI thread from any thread, set timers, and on Unix watch a file descriptor. That is enough for D-Bus, and wadi-ui imposes no async runtime.
 
-There is one exception, agreed on 30 December 2026. Desktops tell only on D-Bus whether they prefer light or dark applications, and every ordinary app needs that. So `App::color_scheme` asks for this one setting and hears when it changes. It is a small reader of our own, behind the feature `desktop`, without a crate or a thread. An application that does not call it has no connection to D-Bus.
+There are two exceptions, because every ordinary app needs them and desktops offer them only on D-Bus:
+
+- **What the desktop prefers:** light or dark, more contrast, less motion. A small reader of our own asks for these settings and hears when they change, behind the feature `desktop`, without a crate or a thread. An application that does not ask has no connection to D-Bus. The first setting was agreed on 30 December 2026. The other two came with U14.
+- **Screen readers,** behind the feature `accessibility`. The same small reader asks whether somebody listens. Only then does `accesskit_unix` start, with `zbus` and a thread.
 
 ## What being general-purpose adds
 
@@ -126,7 +129,7 @@ There is one exception, agreed on 30 December 2026. Desktops tell only on D-Bus 
 - **Text editing, input methods, clipboard, drag and drop.** All exist since U13b.
   `parley` has a plain text editor, but only its shaped lines are used, see
   [roadmap.md](roadmap.md#decisions-in-u11).
-- **Accessibility.** Every element needs a role from the start, because adding this later means changing every widget. The system link uses D-Bus and stays optional.
+- **Accessibility.** Every element has had a role from the start, because adding this later means changing every widget. The core describes a window without knowing for whom. The link to the system came with U14 and is optional, see [ui-model.md](ui-model.md#screen-readers-and-other-help).
 - **Ordinary windows on GNOME work.** Only the shell is ruled out there, because GNOME lacks the panel protocol.
 
 ## Keeping the boundary real

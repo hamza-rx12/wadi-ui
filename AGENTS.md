@@ -11,9 +11,10 @@ Read [docs/architecture.md](docs/architecture.md) for what belongs here,
 ## Boundaries
 
 - No bar, launcher, workspace, compositor name, Lua or D-Bus service in the code, the API
-  or the dependencies. Mechanism here, policy in the application. One exception:
-  `crates/wadi-ui/src/desktop.rs` asks on D-Bus whether the desktop prefers light or dark. It asks for
-  nothing else, needs no crate, and connects only when the application wants to know.
+  or the dependencies. Mechanism here, policy in the application. Two exceptions use D-Bus:
+  `crates/wadi-ui/src/desktop.rs` asks whether the desktop prefers light or dark, more contrast and less
+  motion. `crates/wadi-ui/src/readers.rs`, with the feature `accessibility`, asks whether a screen reader
+  listens, and only then starts `accesskit_unix`. Without that feature no crate for D-Bus is there.
 - `wadi-ui-core` knows no window system and no painter. It takes input, size, scale and
   time, and returns what to draw. It never reads a clock. `scripts/check-boundaries.sh` lists
   the crates it may use.
@@ -54,6 +55,9 @@ Read [docs/architecture.md](docs/architecture.md) for what belongs here,
 - `tests/support/compositor.rs` is a compositor inside of a test. It says what a window did wrong.
   After changing windows or the loop, also run `scripts/test-sessions.sh`. It opens windows in hidden
   sessions of three compositors, never on the desktop, and takes half a minute.
+- After changing what readers are told, run `scripts/test-readers.sh`. It uses the notes app through the real
+  accessibility service, in a hidden session. `WADI_UI_UPDATE=1 cargo test --example notes` stores the
+  new outline of that app.
 - After an intended change of pixels, run `WADI_UI_UPDATE=1 cargo test --test pictures`,
   look at every new picture, and commit them with the change.
 
