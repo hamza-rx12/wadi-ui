@@ -19,7 +19,7 @@ kept outside of this repository.
 | U12 | The GPU, only while it is worth it | Done |
 | U13 | Complete windows on every desktop | Done |
 
-U13b to U15 follow: writing several lines and dragging, accessibility, and the first release.
+After U13 came a friendlier API, `Ui`. U13b to U15 follow: writing several lines and dragging, accessibility, and the first release.
 
 ## What works now
 
@@ -50,6 +50,8 @@ U13b to U15 follow: writing several lines and dragging, accessibility, and the f
 - Title bars with buttons where the compositor draws none, and edges that change the size. Dialogs that have
   to be answered first, and windows that ask to come forward.
 - A light and a dark look, and what the desktop prefers. Colours follow at once.
+- A short way to build an interface, in which every property can follow a signal, the look, or what somebody
+  does with the element.
 - A list of the monitors that follows what is plugged in, and fullscreen on one of them.
 - Areas that scroll up and down by wheel, touchpad, keys and a scrollbar, and lists of any length that build
   only the rows that can be seen. The keys choose a row, and other items leave the view where it is.
@@ -629,6 +631,26 @@ reacted any more. The toolkit called a window tiled only if all four sides were.
 **What was seen on real compositors.** The test `windows_on_a_real_compositor` moves a window by its bar and
 changes its size by its corner in Sway and Wadi. In River with Wadi, the window manager draws a border of its
 own and cuts off the shadow. There the size changes only with the keys and buttons of the window manager.
+
+## Decisions for the friendlier API
+
+**A builder that runs once, and no macro language.** `Ui` reads like GPUI or egui, but nothing is built
+again: it calls the functions of the tree, one after the other. So everything after the first picture costs
+what it did before. The page of the notes example got from 709 lines to 548, with the same pixels.
+
+**Every property takes every kind of value.** `Value` tells a number from a signal and from a closure by
+its type. The other way was a function for each kind, such as `label_bound` or `background_from_look`, and
+nobody would remember them.
+
+**The first error ends the building.** With a `Result` from each line, the `?` was longer than the rest. Now
+the error has the line of the application, so nothing is lost.
+
+**It costs 1% of the first picture.** Each value is set on its own, and by hand they are set together. That
+is 0.5 us for a row of three elements. Collecting the values first saved nothing. See
+[performance.md](performance.md#building-with-ui).
+
+**What the review found.** The colour of a label came back when the look changed, although the application had
+given it another one. `Tree::unbind` now ends what a value replaces.
 
 ## Dependencies
 

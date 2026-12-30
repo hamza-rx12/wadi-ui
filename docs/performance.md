@@ -644,3 +644,32 @@ of 3 rounds in turns. The time runs from the start of the program until the comp
 - **The notes window is still above its limit of 12 MiB PSS.** On the same day, the example of U12 took 14.1. What
   is left are 5 MiB of code, 2.2 MiB of the Chinese font, 1 MiB for the picture, and memory of `fontconfig`.
 - The title bar, the dialog and the light and dark look add nothing that can be measured.
+
+## Building with Ui
+
+`Ui` calls the functions of the tree one after the other, so it can cost something only while an interface is
+built. `taskset -c 0 cargo bench --bench build`, median of 300 runs in turns, in the power profile "power
+saver". A row has three elements, eleven values, a click and one or three bindings.
+
+| 200 rows | By hand | With `Ui` |
+| --- | --- | --- |
+| Build, with a fixed look | 0.31 ms | 0.41 ms |
+| Build, with a look that can change | 0.42 ms | 0.55 ms |
+| Until the first picture is there | 13.0 ms | 13.1 ms |
+| Allocations, with a fixed look | 2615 | 2615 |
+
+- It costs 0.5 us for a row, or 1% of the first picture. Each value is set and checked on its own, and by
+  hand they are set together. Collecting them first took as long.
+- Rows of a long list are built while it scrolls. One more is 0.5 us of a frame that takes 2 to 3 ms.
+- The same notes example took 46 ms to its first picture and 13.1 to 13.2 MiB PSS both ways, in three rounds.
+  Its program grew from 6.16 to 6.22 MB.
+
+One property is now set without a copy of the whole style. That helps every binding (`--bench state`, two
+rounds each):
+
+| | U13 | Now |
+| --- | --- | --- |
+| A colour, by its handle | 0.061 us | 0.039 us |
+| A colour, by a signal | 0.25 us | 0.23 us |
+| A colour, through 2 derived values | 0.42 us | 0.38 us |
+| A text | the same | the same |
