@@ -1,17 +1,21 @@
 //! Painters turn the commands of `wadi-ui-core` into pixels.
 //!
-//! There is one so far, on the CPU, with `vello_cpu`. It does not show in this API, so it can
-//! be replaced.
+//! [`Painter`] works on the CPU, with `vello_cpu`. With the feature `gpu`, `GpuPainter` does the same
+//! with `vello_gpu`. Neither library shows in this API, so they can be replaced.
 
 #![forbid(unsafe_code)]
 
 mod damage;
+#[cfg(feature = "gpu")]
+mod gpu;
 mod scene;
 
 use std::fmt;
 use std::ops::Range;
 
 use glifo::FontEmbolden;
+#[cfg(feature = "gpu")]
+pub use gpu::{GpuError, GpuPainter};
 use scene::{Canvas, GlyphStyle, Scene, paint, same_calls};
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::{Affine, BezPath, Diagonal2, Rect};
@@ -123,7 +127,7 @@ struct CpuCanvas(RenderContext);
 impl Canvas for CpuCanvas {
     type Resources = Resources;
 
-    same_calls!(0);
+    same_calls!(0, false);
 
     fn set_picture(
         &mut self,
@@ -336,6 +340,15 @@ fn swap_red_and_blue(buffer: &mut [u8], width: u32, area: PixelRect) {
         for pixel in line[left..right].as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
+    }
+}
+
+/// Copies pixels from one [`PixelOrder`] into the other.
+#[cfg(feature = "gpu")]
+fn swapped(from: &[u8], to: &mut [u8]) {
+    let (from, to) = (from.as_chunks::<4>().0, to.as_chunks_mut::<4>().0);
+    for ([a, b, c, d], to) in from.iter().zip(to) {
+        *to = [*c, *b, *a, *d];
     }
 }
 

@@ -20,6 +20,9 @@ icu_segmenter = { version = "2.4.0", default-features = false, features = ["comp
 fontique = { version = "0.14.0", default-features = false, features = ["system", "fontconfig-dlopen"] }
 # Exact, because a new version may change its API or its pixels.
 vello_cpu = { version = "=0.5.0", default-features = false, features = ["std", "u8_pipeline", "text", "png"] }
+# The same shapes on the GPU. Only with the feature `gpu`.
+vello_gpu = { version = "=0.5.0", default-features = false, features = ["std", "wgpu", "text", "blurred_rounded_rect", "full_image_support", "gradient_sweep"] }
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "vulkan", "wgsl", "parking_lot"] }
 # The text part of `vello_cpu`, which does not hand on the type for bolder letters.
 glifo = { version = "=0.6.0", default-features = false }
 # Reads fonts for `glifo` and `parley`. Here it finds damaged glyphs, on which `glifo` panics.

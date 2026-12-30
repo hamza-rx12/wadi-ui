@@ -80,11 +80,14 @@ pub(crate) struct GlyphStyle<'a> {
     pub(crate) bolder: f64,
     pub(crate) variations: &'a [i16],
     pub(crate) has_hints: bool,
+    /// Whether some of them are pictures.
+    pub(crate) has_pictures: bool,
 }
 
 /// The calls that are the same in `vello_cpu` and `vello_gpu`, which have no trait for them.
 macro_rules! same_calls {
-    ($canvas:tt) => {
+    // `$has_atlas` says whether glyphs that are pictures have to be in the atlas.
+    ($canvas:tt, $has_atlas:literal) => {
         fn push_clip_rect(&mut self, rect: &Rect) {
             self.$canvas.push_clip_rect(rect);
         }
@@ -129,9 +132,9 @@ macro_rules! same_calls {
             glyphs: impl Iterator<Item = Glyph> + Clone,
         ) {
             let bolder = Diagonal2::new(style.bolder, style.bolder);
-            let _ = self
-                .$canvas
-                .glyph_run(resources, style.font)
+            let glyph_run = self.$canvas.glyph_run(resources, style.font);
+            let _ = glyph_run
+                .atlas_cache($has_atlas && style.has_pictures)
                 .hint(style.has_hints)
                 .font_size(style.size)
                 .font_embolden(FontEmbolden::new(bolder))
@@ -164,6 +167,8 @@ struct Known {
     is_sound: bool,
     /// Whether it has colours of its own, like emoji.
     has_colors: bool,
+    /// Whether it is a picture.
+    is_picture: bool,
     /// The last frame that showed it.
     frame: u64,
 }
@@ -303,7 +308,7 @@ impl<C: Canvas> Scene<C> {
         let kind = (id, index, run.size.to_bits(), run.embolden, &run.variations);
         kind.hash(&mut hasher);
         let kind = hasher.finish();
-        let (mut any_sound, mut any_colors) = (false, false);
+        let (mut any_sound, mut any_colors, mut any_pictures) = (false, false, false);
         let mut font = None;
         for glyph in &run.glyphs {
             let known = self.glyphs.entry((kind, glyph.id)).or_insert_with(|| {
@@ -314,12 +319,14 @@ impl<C: Canvas> Scene<C> {
                 Known {
                     is_sound: font.is_some_and(|font| font.can_draw(glyph.id)),
                     has_colors: font.is_some_and(|font| font.has_colors(glyph.id)),
+                    is_picture: font.is_some_and(|font| font.is_picture(glyph.id)),
                     frame: 0,
                 }
             });
             known.frame = self.frame;
             any_sound |= known.is_sound;
             any_colors |= known.has_colors;
+            any_pictures |= known.is_picture;
         }
         if !any_sound {
             // `glifo` opens the font even for nothing, and panics if it cannot.
@@ -348,6 +355,7 @@ impl<C: Canvas> Scene<C> {
             variations: &run.variations,
             // With hints, text that grows would need new outlines for every size on its way.
             has_hints: !is_transformed,
+            has_pictures: any_pictures,
         };
         let glyphs = sound.map(|glyph| Glyph {
             id: glyph.id,

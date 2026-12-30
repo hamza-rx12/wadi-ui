@@ -10,6 +10,12 @@ wadi-ui-core.workspace = true
 vello_cpu.workspace = true
 glifo.workspace = true
 skrifa.workspace = true
+vello_gpu = { workspace = true, optional = true }
+wgpu = { workspace = true, optional = true }
+
+[features]
+# A painter for the GPU, for pictures that keep moving.
+gpu = ["dep:vello_gpu", "dep:wgpu"]
 
 [lints]
 workspace = true

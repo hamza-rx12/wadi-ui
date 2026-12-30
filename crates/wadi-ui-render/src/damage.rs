@@ -75,6 +75,14 @@ impl<'a> Font<'a> {
         parts.are_sound
     }
 
+    /// Whether a glyph is a picture. Coloured shapes come first if it has both.
+    pub(crate) fn is_picture(&self, glyph: u32) -> bool {
+        let glyph = GlyphId::new(glyph);
+        let pictures = self.font.bitmap_strikes();
+        self.font.color_glyphs().get(glyph).is_none()
+            && pictures.glyph_for_size(self.size, glyph).is_some()
+    }
+
     /// Whether a glyph brings its own colours, as a picture or as coloured shapes.
     pub(crate) fn has_colors(&self, glyph: u32) -> bool {
         let glyph = GlyphId::new(glyph);

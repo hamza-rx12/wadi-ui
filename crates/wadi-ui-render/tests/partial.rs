@@ -115,6 +115,8 @@ fn a_partial_picture_equals_a_full_one() {
     // Shadows are often larger than what throws them, and some elements are three times as large. The
     // tests of the core say how much one motion draws.
     assert!(drawn < all * 9 / 10, "{drawn} of {all} pixels");
+    #[cfg(feature = "gpu")]
+    gpu::assert_many_were_compared(steps);
 }
 
 /// The test above has few fields, and most of them cannot be seen for long.
@@ -302,9 +304,56 @@ fn compare(
         if let Some(difference) = difference(&buffer.pixels, &expected, size.0) {
             panic!("{context}, step {step}: {difference}");
         }
+        #[cfg(feature = "gpu")]
+        if step % 8 == 0 {
+            gpu::assert_looks_the_same(&frame, &full, &format!("{context}, step {step}"));
+        }
     }
     let (drawn, all) = (painter.painted_pixels(), reference.painted_pixels());
     [frames as u64, rings, drawn, all]
+}
+
+/// The GPU does not give exactly the same pixels, but nobody can see the difference.
+#[cfg(feature = "gpu")]
+mod gpu {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, OnceLock, PoisonError};
+
+    use super::*;
+    use wadi_ui_render::GpuPainter;
+
+    static GPU: OnceLock<Option<Mutex<GpuPainter>>> = OnceLock::new();
+    static DRAWN: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn assert_looks_the_same(frame: &Frame<'_>, expected: &[u8], context: &str) {
+        let gpu = GPU.get_or_init(|| {
+            let gpu = GpuPainter::open().map_err(|why| eprintln!("the GPU is not tested: {why}"));
+            gpu.ok().map(Mutex::new)
+        });
+        let Some(gpu) = gpu else { return };
+        let mut gpu = gpu.lock().unwrap_or_else(PoisonError::into_inner);
+        if !gpu.fits(frame) {
+            return;
+        }
+        let whole = Areas::whole(frame.width, frame.height);
+        let mut pixels = vec![0; expected.len()];
+        gpu.paint(frame, &whole, PixelOrder::Rgba, &mut pixels)
+            .unwrap_or_else(|why| panic!("{context}: {why}"));
+        let is_other = |(is, should): (&u8, &u8)| is.abs_diff(*should) > 8;
+        if let Some(at) = pixels.iter().zip(expected).position(is_other) {
+            let (x, y) = (at / 4 % frame.width as usize, at / 4 / frame.width as usize);
+            let (is, should) = (pixels[at], expected[at]);
+            panic!("{context}: at {x}, {y} the GPU has {is}, not {should}");
+        }
+        DRAWN.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Few frames may be too difficult for the GPU.
+    pub(super) fn assert_many_were_compared(steps: u64) {
+        let drawn = DRAWN.load(Ordering::Relaxed);
+        let has_gpu = GPU.get().is_some_and(Option::is_some);
+        assert!(!has_gpu || drawn > steps / 32, "{drawn} of {steps} steps");
+    }
 }
 
 /// This finds what depends on the place of an area much sooner than the test above.
