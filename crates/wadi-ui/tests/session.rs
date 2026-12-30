@@ -5,36 +5,22 @@
 #[path = "../../../tests/support/fonts.rs"]
 mod fonts;
 
+#[path = "../../../tests/support/devices.rs"]
+mod devices;
+
 use std::cell::{Cell, RefCell};
-use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use devices::{Devices, run};
 use wadi_ui::{
     Align, App, BoxStyle, Color, Composition, Content, Curve, Derived, Direction, ElementId, Event,
     Headless, Input, Insets, Justify, KeyCode, Kinds, Length, Look, MAX_ENTERED, Menu, Modifiers,
     Motion, Offset, PopupOptions, Property, Reply, Scroll, Shadow, Shortcut, Side, Signal, States,
     TextStyle, Theme, Tree, Viewport, WaylandError, Window, WindowError, WindowOptions,
 };
-
-/// The compositor under test can show its screen in a window of another one. This one then has the
-/// screen, the pointer and the keyboard.
-fn on_the_screen(program: &str) -> Command {
-    let mut command = Command::new(program);
-    if let Ok(outer) = std::env::var("WADI_UI_SCREEN") {
-        command.env("WAYLAND_DISPLAY", outer);
-    }
-    command
-}
-
-fn run(program: &str, arguments: &[&str]) -> Vec<u8> {
-    let output = on_the_screen(program).args(arguments).output().unwrap();
-    let errors = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{program} {arguments:?}: {errors}");
-    output.stdout
-}
 
 /// Lets the application work until something is as expected.
 fn until(app: &App, what: &str, mut is_so: impl FnMut() -> bool) {
@@ -104,70 +90,6 @@ impl Screen {
             })?;
             Some((x / 3, y))
         })
-    }
-}
-
-/// A pointer and a keyboard. They go away with this.
-struct Devices {
-    process: Child,
-    answers: BufReader<ChildStdout>,
-}
-
-impl Devices {
-    fn new() -> Self {
-        Self::with(&[])
-    }
-
-    fn with(arguments: &[&str]) -> Self {
-        let script = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../scripts/virtual-input.py"
-        );
-        let mut command = on_the_screen(script);
-        command.stdin(Stdio::piped()).stdout(Stdio::piped());
-        let mut process = command.args(arguments).spawn().unwrap();
-        let answers = BufReader::new(process.stdout.take().unwrap());
-        let mut devices = Self { process, answers };
-        assert_eq!(devices.answer(), "ok");
-        devices
-    }
-
-    fn answer(&mut self) -> String {
-        let mut line = String::new();
-        self.answers.read_line(&mut line).unwrap();
-        line.trim_end_matches('\n').to_owned()
-    }
-
-    /// Returns when the compositor has handled it, which is before the window does.
-    fn send(&mut self, command: &str) {
-        assert_eq!(self.ask(command), "ok");
-    }
-
-    fn ask(&mut self, command: &str) -> String {
-        let input = self.process.stdin.as_mut().unwrap();
-        writeln!(input, "{command}").unwrap();
-        self.answer()
-    }
-
-    fn key(&mut self, code: u32) {
-        self.send(&format!("key {code} 1"));
-        self.send(&format!("key {code} 0"));
-    }
-
-    /// Ctrl with a key. One compositor looks at the modifiers, and another one at the key for Ctrl.
-    fn ctrl(&mut self, code: u32) {
-        self.send("key 29 1");
-        self.send("modifiers 4 0");
-        self.key(code);
-        self.send("key 29 0");
-        self.send("modifiers 0 0");
-    }
-}
-
-impl Drop for Devices {
-    fn drop(&mut self) {
-        let _ = self.process.kill();
-        let _ = self.process.wait();
     }
 }
 
