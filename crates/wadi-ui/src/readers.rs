@@ -239,7 +239,12 @@ impl Told {
         let is_plain = |root: &Description| root.role == Role::Generic && !root.is_focusable;
         let is_window = outline.elements.first().is_none_or(is_plain);
         let mut window = Node::new(kind);
-        window.set_label(title);
+        // A panel has no title, but its root can have a name.
+        let name = outline.elements.first().map(|root| root.name.as_str());
+        window.set_label(match title {
+            "" => name.unwrap_or_default(),
+            title => title,
+        });
         if kind == accesskit::Role::Dialog {
             window.set_modal();
         }

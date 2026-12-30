@@ -143,6 +143,21 @@ fn only_what_says_something_is_there() {
     assert!(outline.to_string().contains("Generic, LACKS A NAME"));
 }
 
+/// A row is called what it says, and not what somebody can do with it.
+#[test]
+fn a_row_does_not_say_its_buttons() {
+    let mut page = Page::new();
+    let row = page.add(Role::ListItem, 20.0);
+    let inside = page.tree().add(row, BoxStyle::default()).unwrap();
+    page.label(inside, "beach.png");
+    let button = page.tree().add(row, BoxStyle::default()).unwrap();
+    page.tree().set_role(button, Role::Button).unwrap();
+    page.label(button, "Remove");
+    let outline = page.describe();
+    assert_eq!(find(&outline, row).name, "beach.png");
+    assert_eq!(find(&outline, button).name, "Remove");
+}
+
 #[test]
 fn places_are_logical_pixels() {
     let mut page = Page::new();

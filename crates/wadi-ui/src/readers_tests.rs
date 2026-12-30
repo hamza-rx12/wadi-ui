@@ -331,6 +331,20 @@ fn roles_and_settings_arrive() {
     }
 }
 
+#[test]
+fn a_surface_without_a_title_has_the_name_of_its_root() {
+    let (_app, mut page) = page();
+    let tree = page.tree_mut();
+    tree.set_name(tree.root(), Some("Panel")).unwrap();
+    page.draw().unwrap();
+    for (title, name) in [("", "Panel"), ("Notes", "Notes")] {
+        let window = accesskit::Role::Window;
+        let update = Told::default().update(1, window, title, page.describe());
+        let tree = Tree::new(update, true);
+        assert_eq!(tree.state().root().label().unwrap(), name);
+    }
+}
+
 /// The answer of the service: a value of any kind, here yes or no.
 fn yes_or_no(value: u32) -> Vec<u8> {
     let mut body = b"\x01b\0\0".to_vec();

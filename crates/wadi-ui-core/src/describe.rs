@@ -24,7 +24,8 @@ pub enum Setting {
     Chosen(bool),
     /// Whether what belongs to it is shown, like the menu of a button.
     Open(bool),
-    /// A number between two others.
+    /// A number between two others. If somebody sets it from outside, the element gets
+    /// [`Event::Set`](crate::Event::Set).
     Number {
         /// The number itself.
         now: f64,
@@ -56,6 +57,7 @@ pub enum Action {
 
 /// What is in a view, see [`View::describe`].
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Outline {
     /// The root first, and every other one after the one that it is in.
     pub elements: Vec<Description>,
@@ -65,6 +67,7 @@ pub struct Outline {
 
 /// What there is to say about an element.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Description {
     /// The element.
     pub element: ElementId,
@@ -186,7 +189,12 @@ impl Tree {
             }
             words.push_str(&label.text);
         }
-        let children = known.children.iter();
+        // Whatever somebody can use in there is read by itself.
+        let is_part = |child: &&ElementId| {
+            let role = self.elements.get(**child).map(|child| child.role);
+            matches!(role, Some(Role::Label)) || !role.is_some_and(is_whole)
+        };
+        let children = known.children.iter().filter(is_part);
         children.for_each(|child| self.words(*child, words));
     }
 
