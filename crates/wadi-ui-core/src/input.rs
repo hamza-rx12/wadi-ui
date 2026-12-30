@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::ElementId;
+use crate::describe::Action;
 use crate::exchange::{Content, Kinds};
 
 /// Something that happened to a view, in the order in which it happened.
@@ -58,6 +59,8 @@ pub enum Input {
     DragLeave,
     /// Somebody let go of it, where it was last.
     Drop,
+    /// A screen reader or another tool does something with an element.
+    Act(ElementId, Action),
 }
 
 /// What an input method does in one go, for languages with more characters than keys.
@@ -254,6 +257,9 @@ pub enum Event {
     KeyDown(KeyPress),
     /// A key went up.
     KeyUp(KeyPress),
+    /// A screen reader or another tool sets the number of the element, see
+    /// [`Setting::Number`](crate::Setting::Number). It can be any number.
+    Set(f64),
 }
 
 /// Where the pointer is, in logical pixels.

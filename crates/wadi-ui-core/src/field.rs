@@ -22,7 +22,7 @@ use crate::property::Affects;
 use crate::state::Watch;
 use crate::text::Label;
 use crate::tree::{Element, Extras};
-use crate::{Color, ElementId, Role, Signal, TextStyle, Tree, TreeError, pixels};
+use crate::{Color, ElementId, FieldText, Role, Signal, TextStyle, Tree, TreeError, pixels};
 
 /// What a password shows for each character.
 const DOT: &str = "•";
@@ -287,6 +287,26 @@ impl Writing {
         Spot {
             at: self.to_shown(self.editor.cursor()),
             affinity: self.editor.affinity(),
+        }
+    }
+
+    /// What a screen reader reads, of the text that the field shows.
+    fn describe(&self, shown: &str) -> FieldText {
+        let mut lines = self.paragraphs.line_ranges(shown);
+        if lines.is_empty() {
+            let mut start = 0;
+            for line in shown.split('\n') {
+                lines.push(start..start + line.len());
+                start += line.len() + 1;
+            }
+        }
+        let place = |at| edit::settle(shown, self.to_shown(at));
+        FieldText {
+            text: shown.to_owned(),
+            lines,
+            selection: (place(self.editor.anchor()), place(self.editor.cursor())),
+            placeholder: self.options.placeholder.to_string(),
+            many_lines: self.options.has_lines(),
         }
     }
 
@@ -817,6 +837,12 @@ impl Writing {
 }
 
 impl Element {
+    /// The text that somebody writes, for people who do not see it.
+    pub(crate) fn written(&self) -> Option<FieldText> {
+        let label = self.label.as_deref()?;
+        Some(self.writing()?.describe(&label.text))
+    }
+
     pub(crate) fn writing(&self) -> Option<&Writing> {
         self.extras.as_deref()?.writing.as_deref()
     }
@@ -958,6 +984,20 @@ impl Tree {
             writing.stop_composing();
             let affinity = Affinity::Upstream;
             writing.editor.select(part.start, part.end, affinity);
+        })
+    }
+
+    /// Selects from one place in what the field shows to another one, where the cursor is then.
+    pub(crate) fn select_shown(
+        &mut self,
+        field: ElementId,
+        from: usize,
+        to: usize,
+    ) -> Result<(), TreeError> {
+        self.write(field, |writing, _| {
+            writing.stop_composing();
+            let (from, to) = (writing.to_text(from), writing.to_text(to));
+            writing.editor.select(from, to, Affinity::Upstream);
         })
     }
 

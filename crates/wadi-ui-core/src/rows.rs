@@ -198,6 +198,17 @@ impl Rows {
     }
 
     /// Everything that exists, for the layout.
+    /// The number of items.
+    pub(crate) fn count(&self) -> usize {
+        self.count
+    }
+
+    /// The number of the item that a row is for.
+    pub(crate) fn number_of(&self, element: ElementId) -> Option<usize> {
+        let row = self.all.iter().find(|row| row.element == Some(element));
+        row.map(|row| row.number)
+    }
+
     pub(crate) fn elements(&self) -> impl Iterator<Item = Option<ElementId>> {
         self.all.iter().map(|row| row.element)
     }

@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::describe::Action;
 use crate::exchange::Trade;
 use crate::focus::Handler;
 use crate::fonts::Fonts;
@@ -455,6 +456,37 @@ impl View {
             Input::DragMove { x, y, offers } => self.drag_over(Some(((x, y), offers)), fonts),
             Input::DragLeave => self.drag_over(None, fonts),
             Input::Drop => self.drop_here(fonts),
+            Input::Act(element, action) => self.act(element, action),
+        }
+    }
+
+    /// Does what a screen reader asks for. The element can be gone by now.
+    fn act(&mut self, element: ElementId, action: Action) {
+        if !self.tree.contains(element) || !self.tree.is_enabled(element) {
+            return;
+        }
+        let path: Vec<_> = self.tree.ancestors(element).collect();
+        match action {
+            Action::Click => self.send_enabled(Event::Click, path),
+            Action::Set(number) if number.is_finite() => {
+                self.send_enabled(Event::Set(number), path);
+            }
+            Action::Focus => {
+                let known = |id: &ElementId| self.tree.elements.get(*id);
+                let can = |id: &&ElementId| known(id).is_some_and(|element| element.focusable);
+                let focused = path.iter().find(can).copied();
+                if focused.is_some() {
+                    self.dispatch.by_keyboard = true;
+                    self.tree.attend(|attention| {
+                        attention.focused = focused;
+                        attention.by_keyboard = true;
+                    });
+                }
+            }
+            // These fail only for elements that cannot do it.
+            Action::Show => drop(self.tree.scroll_into_view(element)),
+            Action::Select(from, to) => drop(self.tree.select_shown(element, from, to)),
+            Action::Set(_) => {}
         }
     }
 

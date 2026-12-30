@@ -4,6 +4,7 @@
 //! one has the direction of its own letters, and the text library never sees a line break: in text from
 //! right to left it would put the cursor on the wrong side of it.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use parley::{Affinity, BaseDirection, Cursor, Layout, Selection};
@@ -248,6 +249,26 @@ impl Paragraphs {
     pub(crate) fn layouts(&self) -> impl Iterator<Item = &Layout<()>> {
         let all = self.all.iter();
         all.filter_map(|paragraph| paragraph.layout.as_deref())
+    }
+
+    /// The lines in the text that they are for, in bytes and without the ends of the lines. Nothing if they
+    /// are not up to date with it.
+    pub(crate) fn line_ranges(&self, text: &str) -> Vec<Range<usize>> {
+        let mut lines = Vec::new();
+        let is_whole = self.all.last().is_some_and(|last| last.end() == text.len());
+        if !self.is_current || !is_whole {
+            return lines;
+        }
+        for paragraph in &self.all {
+            match &paragraph.layout {
+                Some(layout) => lines.extend(layout.lines().map(|line| {
+                    let range = line.text_range();
+                    paragraph.start + range.start..paragraph.start + range.end
+                })),
+                None => lines.push(paragraph.start..paragraph.start),
+            }
+        }
+        lines
     }
 
     /// Every line by itself, so that a painter only has to draw those that changed. Paragraphs that stayed

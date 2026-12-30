@@ -121,6 +121,23 @@ impl Property<String> {
         affects: Affects::Text,
         field: Field::Content(|text| text),
     });
+
+    /// What a screen reader calls an element, see [`Tree::set_name`].
+    pub const Name: Self = Self(&Definition {
+        name: "Name",
+        affects: Affects::Input,
+        field: Field::Set(|tree, element, name| tree.set_name(element, Some(&name))),
+    });
+}
+
+#[allow(non_upper_case_globals)]
+impl Property<crate::Setting> {
+    /// What an element is set to, for people who do not see it.
+    pub const Setting: Self = Self(&Definition {
+        name: "Setting",
+        affects: Affects::Input,
+        field: Field::Set(|tree, element, setting| tree.set_setting(element, Some(setting))),
+    });
 }
 
 #[allow(non_upper_case_globals)]
@@ -179,6 +196,12 @@ impl Property<Option<crate::FocusRing>> {
             Ok(())
         }),
     });
+}
+
+impl<T> PartialEq for Property<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.name == other.0.name
+    }
 }
 
 impl<T> Property<T> {

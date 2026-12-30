@@ -189,6 +189,8 @@ pub(crate) struct Extras {
     pub(crate) scroller: Option<Box<Scroller>>,
     pub(crate) writing: Option<Box<Writing>>,
     pub(crate) exchange: Option<Box<Exchange>>,
+    /// What it is set to, for people who do not see it.
+    pub(crate) setting: Option<Box<crate::Setting>>,
 }
 
 impl Extras {

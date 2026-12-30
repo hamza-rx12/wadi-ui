@@ -14,16 +14,27 @@ type Handle = dyn FnMut(&Event) -> Reply;
 
 /// A function of the application. Nothing of ours is borrowed while it runs.
 #[derive(Clone)]
-pub(crate) struct Handler(Rc<RefCell<Handle>>);
+pub(crate) struct Handler {
+    handle: Rc<RefCell<Handle>>,
+    /// Whether it only waits for clicks.
+    is_click: bool,
+}
 
 impl Handler {
     pub(crate) fn new(handle: impl FnMut(&Event) -> Reply + 'static) -> Self {
-        Self(Rc::new(RefCell::new(handle)))
+        Self {
+            handle: Rc::new(RefCell::new(handle)),
+            is_click: false,
+        }
+    }
+
+    pub(crate) fn is_click(&self) -> bool {
+        self.is_click
     }
 
     /// Runs it, unless it is running already and made the application handle more input.
     pub(crate) fn run(&self, event: &Event) -> Reply {
-        match self.0.try_borrow_mut() {
+        match self.handle.try_borrow_mut() {
             Ok(mut handle) => handle(event),
             Err(_) => Reply::Pass,
         }
@@ -83,13 +94,18 @@ impl Tree {
         element: ElementId,
         mut click: impl FnMut() + 'static,
     ) -> Result<(), TreeError> {
-        self.on_event(element, move |event| match event {
+        let handler = Handler::new(move |event| match event {
             Event::Click => {
                 click();
                 Reply::Stop
             }
             _ => Reply::Pass,
-        })
+        });
+        self.extras_mut(element)?.handlers.push(Handler {
+            is_click: true,
+            ..handler
+        });
+        Ok(())
     }
 
     /// Runs a function when somebody presses these keys, wherever the focus is. Elements come
