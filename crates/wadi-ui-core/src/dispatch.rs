@@ -40,6 +40,8 @@ pub(crate) struct Dispatch {
     /// The last press: the button, when and where, and how many there were in a row.
     last_press: Option<(Button, Duration, (f64, f64))>,
     pub(crate) clicks: u32,
+    /// The last element that was clicked, and how many times in a row.
+    clicked: Option<(ElementId, u32)>,
 }
 
 /// One event on its way from the inside out.
@@ -475,7 +477,13 @@ impl View {
             if let Some(pressed) = pressed.filter(is_over) {
                 let path: Vec<_> = self.tree.ancestors(pressed).collect();
                 self.send_enabled(Event::Click, path.clone());
-                if self.dispatch.clicks.is_multiple_of(2) {
+                // Presses at one place can still meet two elements, if the first one went away.
+                let times = match self.dispatch.clicked {
+                    Some((last, times)) if last == pressed && self.dispatch.clicks > 1 => times + 1,
+                    _ => 1,
+                };
+                self.dispatch.clicked = Some((pressed, times));
+                if times % 2 == 0 {
                     self.send_enabled(Event::DoubleClick, path);
                 }
             }

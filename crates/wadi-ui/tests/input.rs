@@ -102,6 +102,47 @@ fn boxes(ui: &mut Headless) -> [ElementId; 3] {
 }
 
 #[test]
+fn two_clicks_on_one_element_are_a_double_click() {
+    let (_, mut ui) = window(1.0);
+    let [first, _, second] = boxes(&mut ui);
+    let log = Log::default();
+    let write = |ui: &mut Headless, element, name: &'static str| {
+        let log = Rc::clone(&log);
+        let write = move |event: &Event| {
+            if matches!(event, Event::Click | Event::DoubleClick) {
+                let times = if *event == Event::Click { "" } else { " twice" };
+                log.borrow_mut().push(format!("{name}{times}"));
+            }
+            Reply::Pass
+        };
+        ui.tree_mut().on_event(element, write).unwrap();
+    };
+    write(&mut ui, first, "first");
+    write(&mut ui, second, "second");
+    let press = |ui: &mut Headless, x: f64, time: u64| {
+        ui.input(to(x, 30.0));
+        ui.input(Input::ButtonDown(PRIMARY, Duration::from_millis(time)));
+        ui.input(Input::ButtonUp(PRIMARY));
+    };
+    for time in [0, 100, 200, 300] {
+        press(&mut ui, 50.0, time);
+    }
+    let twice = ["first", "first", "first twice"];
+    assert_eq!(log.take(), [twice, twice].concat());
+    // Too late, and too far away.
+    press(&mut ui, 50.0, 2000);
+    press(&mut ui, 50.0, 4000);
+    press(&mut ui, 80.0, 4100);
+    assert_eq!(log.take(), ["first"; 3]);
+    // Close to each other, but not on the same element.
+    press(&mut ui, 99.0, 6000);
+    press(&mut ui, 101.0, 6100);
+    assert_eq!(log.take(), ["first", "second"]);
+    press(&mut ui, 101.0, 6200);
+    assert_eq!(log.take(), ["second", "second twice"]);
+}
+
+#[test]
 fn events_go_from_the_inside_out_until_somebody_stops_them() {
     for scale in [1.0, 1.25, 1.6] {
         let (_, mut ui) = window(scale);
