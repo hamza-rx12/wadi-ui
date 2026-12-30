@@ -121,7 +121,8 @@ impl App {
         let open = |wayland: &mut Wayland| wayland.open_window(options, Some(owner.id));
         let dialog = self.show(options.size, &options.title, Some(Rc::clone(owner)), open)?;
         // Nothing below looks as if it could be used.
-        owner.inputs.borrow_mut().push(Input::PointerLeave);
+        let ends = [Input::PointerLeave, Input::DragLeave];
+        owner.inputs.borrow_mut().extend(ends);
         Ok(dialog)
     }
 

@@ -173,7 +173,10 @@ impl App {
                 | Input::ButtonUp(_)
                 | Input::KeyUp(_)
                 | Input::Modifiers(_)
-                | Input::Active(_) => Some(window),
+                | Input::Active(_)
+                | Input::DragLeave
+                | Input::Drop
+                | Input::Receive(..) => Some(window),
                 Input::ButtonDown(..) => {
                     self.with_backend(|wayland| wayland.activate(dialog.id));
                     None

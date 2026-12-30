@@ -57,7 +57,7 @@ fn enter_begins_a_line_and_the_field_grows() {
 
 #[test]
 fn a_letter_only_draws_its_own_line_again() {
-    let text = vec!["some words"; 6].join("\n");
+    let text = ["some words"; 6].join("\n");
     let mut desk = area(&text);
     let line = desk.bounds().height / 6.0;
     let mut heights = |act: &str| {

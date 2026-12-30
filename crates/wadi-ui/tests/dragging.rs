@@ -242,12 +242,57 @@ fn a_window_can_close_in_the_middle() {
     assert!(desk.let_go());
     desk.window.close();
     desk.session.settle();
+    assert_eq!(desk.counts(), (0, 1));
     let mut desk = Desk::new();
     desk.press(CARD);
     desk.pull((CARD.0 + 20.0, CARD.1));
     assert!(desk.session.compositor.desk.dragging.source.is_some());
     desk.window.close();
     desk.session.settle();
+}
+
+#[test]
+fn a_link_is_a_text() {
+    let mut desk = Desk::new();
+    let link = b"https://example.org/\r\n";
+    desk.drag_in(FIELD, &FILES);
+    assert!(desk.let_go());
+    desk.send("text/uri-list", &[link]);
+    assert_eq!(desk.text.get(), "https://example.org/");
+    assert_eq!(desk.counts(), (1, 0));
+    desk.session.compositor.copy_elsewhere(false, &FILES);
+    desk.session.settle();
+    desk.ctrl(keymap::V);
+    let (_, pipe) = desk.session.compositor.desk.writing.copied.asked.remove(0);
+    std::fs::File::from(pipe).write_all(link).unwrap();
+    desk.session.settle();
+    assert_eq!(desk.text.get(), "https://example.org/".repeat(2));
+    assert_eq!(desk.got.take(), []);
+}
+
+/// The window behind it takes nothing, and whoever drags something over it hears that.
+#[test]
+fn a_dialog_can_open_in_the_middle() {
+    let mut desk = Desk::new();
+    desk.drag_in(PAGE, &FILES);
+    assert!(desk.states.get().dropping);
+    let dialog = desk.window.open_dialog(&options(100, 50)).unwrap();
+    desk.session.settle();
+    assert!(!desk.states.get().dropping);
+    // The compositor does not know that yet.
+    desk.let_go();
+    assert_eq!(desk.counts(), (0, 1));
+    dialog.close();
+    desk.session.settle();
+    // This one began before.
+    desk.drag_in(PAGE, &FILES);
+    assert!(desk.let_go());
+    let dialog = desk.window.open_dialog(&options(100, 50)).unwrap();
+    desk.session.settle();
+    desk.send("text/uri-list", &[b"file:///a\r\n"]);
+    assert_eq!(desk.got.take(), [vec![PathBuf::from("/a")].into()]);
+    assert_eq!(desk.counts(), (1, 1));
+    dialog.close();
 }
 
 #[test]

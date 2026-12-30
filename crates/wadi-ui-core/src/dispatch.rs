@@ -233,6 +233,8 @@ impl View {
         self.dispatch.steps.clear();
         self.dispatch.current = None;
         self.dispatch.is_followed = false;
+        self.lose_grip();
+        self.exchanging.next = None;
         let view = Arc::clone(&self.identity);
         let Dispatch {
             is_active,
@@ -492,11 +494,11 @@ impl View {
         self.tree.hold(&path);
         let element = |id: &ElementId| self.tree.elements.get(*id);
         let is_field = |id: &ElementId| element(id).is_some_and(|e| e.writing().is_some());
+        let reacts = |id: &&ElementId| !self.tree.handlers(**id).is_empty() || is_field(id);
+        let pressed = path.iter().find(reacts).copied();
         // The middle button pastes into a field.
         let writes = button == Button::Middle && path.first().is_some_and(is_field);
         if button == Button::Primary || writes {
-            let reacts = |id: &&ElementId| !self.tree.handlers(**id).is_empty() || is_field(id);
-            let pressed = path.iter().find(reacts).copied();
             let can_focus = |id: &&ElementId| element(id).is_some_and(|e| e.focusable);
             // Beside of everything, the focus stays where it is.
             let focused = path.iter().find(can_focus).copied();
@@ -510,7 +512,7 @@ impl View {
             });
         }
         if button == Button::Primary {
-            self.grip(&path);
+            self.grip(&path, pressed);
         }
         self.send_enabled(Event::Press(button, NOWHERE), path);
     }

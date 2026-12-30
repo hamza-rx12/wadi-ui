@@ -250,8 +250,7 @@ impl View {
             }
         });
         if pastes {
-            let from = Clipboard::Selected;
-            self.requests.push(Request::Paste(from, id, Kinds::TEXT));
+            self.ask_for(Clipboard::Selected, id, Kinds::TEXT);
         }
         true
     }

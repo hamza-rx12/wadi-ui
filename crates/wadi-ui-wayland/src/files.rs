@@ -12,6 +12,14 @@ pub(crate) fn read(list: &[u8]) -> Vec<PathBuf> {
     lines.filter_map(path).collect()
 }
 
+/// The other addresses in it, one on each line, as a text.
+pub(crate) fn read_others(list: &[u8]) -> Vec<u8> {
+    let lines = list.split(|byte| matches!(byte, b'\n' | b'\r'));
+    let is_address = |line: &&[u8]| !line.starts_with(b"#") && line.contains(&b':');
+    let others: Vec<_> = lines.filter(is_address).collect();
+    others.join(&b'\n')
+}
+
 fn path(address: &[u8]) -> Option<PathBuf> {
     let (scheme, rest) = address.split_at_checked(5)?;
     if !scheme.eq_ignore_ascii_case(b"file:") {
@@ -104,5 +112,8 @@ mod tests {
         let paths: Vec<_> = ["/a", "/c", "/e"].iter().map(PathBuf::from).collect();
         assert_eq!(read(list), paths);
         assert!(read(b"").is_empty());
+        let links = b"# a comment\r\nhttps://example.org/a%20b\r\n\r\nmailto:a@example.org\r\ncopy";
+        let expected = b"https://example.org/a%20b\nmailto:a@example.org";
+        assert_eq!(read_others(links), expected);
     }
 }

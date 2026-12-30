@@ -182,8 +182,10 @@ pub(crate) struct Exchanging {
     over: Option<((f64, f64), Kinds)>,
     /// As what it would be taken. The other side knows this.
     accepted: Kinds,
-    /// Where the button went down on something that can be dragged.
-    grip: Option<(f64, f64)>,
+    /// Where the button went down on something that can be dragged, and on what.
+    grip: Option<((f64, f64), ElementId)>,
+    /// Where somebody let go of what looked like files. It can still turn out to be a text.
+    dropped: Option<(f64, f64)>,
     /// The function that is next.
     pub(crate) next: Option<Trade>,
 }
@@ -195,7 +197,7 @@ impl Tree {
     /// the first.
     ///
     /// The innermost element that takes something gets it. If there are files, only elements that take
-    /// files count. Fields take text without this. While something is over the element that would take it,
+    /// files count. Addresses in the web are no files, but a text. Fields take text without this. While something is over the element that would take it,
     /// [`States::dropping`](crate::States::dropping) is `true`.
     ///
     /// ```
@@ -225,7 +227,8 @@ impl Tree {
     /// function takes the place of the first.
     ///
     /// Whoever gets it gets a copy, and nobody says what happened to it. In a field, the selected text can
-    /// be dragged and copied without this.
+    /// be dragged and copied without this. Something inside of the element that reacts to a press, such as a
+    /// button, does not start a drag.
     pub fn on_give(
         &mut self,
         element: ElementId,
@@ -278,11 +281,17 @@ impl Tree {
         kinds.text && self.is_field(taker) && own.is_none_or(|(own, _)| !own.text)
     }
 
-    /// The function that says what somebody drags or copies from one of these elements.
-    fn giver(&self, path: &[ElementId]) -> Option<Give> {
-        let gives = |id: &ElementId| self.exchange(*id)?.gives.clone();
+    /// What these elements take of what is offered, all together.
+    fn all_takes(&self, path: &[ElementId], offered: Kinds) -> Kinds {
         let is_enabled = path.first().is_some_and(|id| self.is_enabled(*id));
-        path.iter().filter(|_| is_enabled).find_map(gives)
+        let all = path.iter().filter(|_| is_enabled);
+        let all = all.map(|id| self.takes(*id));
+        all.fold(Kinds::NONE, Kinds::or).and(offered)
+    }
+
+    /// The function that says what somebody drags or copies from an element.
+    fn gives(&self, id: ElementId) -> Option<Give> {
+        self.exchange(id)?.gives.clone()
     }
 }
 
@@ -324,26 +333,46 @@ impl View {
     /// Somebody let go of what they dragged. It comes later.
     pub(crate) fn drop_here(&mut self, fonts: &mut Fonts) {
         self.aim();
-        let Some((at, _)) = self.exchanging.over else {
+        let Some((at, offered)) = self.exchanging.over else {
+            // It left before, but whoever dragged it has to know.
+            self.requests.push(Request::Drop(None));
             return;
         };
         let kinds = self.exchanging.accepted;
         let taker = self.tree.attention.dropping.filter(|_| kinds.any());
-        if let Some(field) = taker.filter(|id| self.tree.lands_in_field(*id, kinds)) {
-            self.dispatch.clicks = 0;
-            self.point_at(field, at, Hit::Place, fonts);
-            self.let_go_of(field);
-            self.tree
-                .attend(|attention| attention.focused = Some(field));
+        let field = taker.filter(|id| self.tree.lands_in_field(*id, kinds));
+        match field {
+            Some(field) => self.land(field, at, fonts),
+            None => self.exchanging.dropped = Some(at),
         }
+        // What arrives decides in the end who gets it.
+        let path = self.path_at(at);
+        let kinds = self.tree.all_takes(&path, offered);
+        let innermost = path.first().filter(|_| taker.is_some());
         self.requests
-            .push(Request::Drop(taker.map(|taker| (taker, kinds))));
+            .push(Request::Drop(innermost.map(|id| (*id, kinds))));
         self.exchanging.accepted = Kinds::NONE;
         self.drag_over(None, fonts);
     }
 
+    /// Brings the cursor to the place in a field where a text was dropped.
+    fn land(&mut self, field: ElementId, at: (f64, f64), fonts: &mut Fonts) {
+        self.dispatch.clicks = 0;
+        self.point_at(field, at, Hit::Place, fonts);
+        self.let_go_of(field);
+        self.tree
+            .attend(|attention| attention.focused = Some(field));
+    }
+
+    /// Asks for what somebody copied or selected.
+    pub(crate) fn ask_for(&mut self, from: Clipboard, element: ElementId, kinds: Kinds) {
+        self.exchanging.dropped = None;
+        self.requests.push(Request::Paste(from, element, kinds));
+    }
+
     /// Gives what arrived to the element that takes it.
     pub(crate) fn receive(&mut self, element: ElementId, content: Content, fonts: &mut Fonts) {
+        let dropped = self.exchanging.dropped.take();
         if !self.tree.contains(element) {
             return;
         }
@@ -353,6 +382,9 @@ impl View {
         };
         if self.tree.lands_in_field(taker, kinds) {
             if let Content::Text(text) = content {
+                if let Some(at) = dropped {
+                    self.land(taker, at, fonts);
+                }
                 self.write(taker, Written::Paste(text), fonts);
             }
             return;
@@ -363,31 +395,36 @@ impl View {
 
     /// Asks for what somebody copied. Returns whether one of these elements takes anything.
     pub(crate) fn ask_to_paste(&mut self, path: &[ElementId]) -> bool {
-        let is_enabled = path.first().is_some_and(|id| self.tree.is_enabled(*id));
-        let all = path.iter().map(|id| self.tree.takes(*id));
-        let kinds = all.filter(|_| is_enabled).fold(Kinds::NONE, Kinds::or);
+        let kinds = self.tree.all_takes(path, Kinds::ALL);
         if let Some(element) = path.first().filter(|_| kinds.any()) {
-            self.requests
-                .push(Request::Paste(Clipboard::Copied, *element, kinds));
+            self.ask_for(Clipboard::Copied, *element, kinds);
         }
         kinds.any()
     }
 
     /// Copies what one of these elements gives. Returns whether one gives anything.
     pub(crate) fn ask_to_copy(&mut self, path: &[ElementId]) -> bool {
-        let giver = self.tree.giver(path);
+        let is_enabled = path.first().is_some_and(|id| self.tree.is_enabled(*id));
+        let mut all = path.iter().filter(|_| is_enabled);
+        let giver = all.find_map(|id| self.tree.gives(*id));
         let has_giver = giver.is_some();
         self.exchanging.next = giver.map(|give| Trade::Give(give, false));
         has_giver
     }
 
-    /// Notes where the button went down, if something there can be dragged.
-    pub(crate) fn grip(&mut self, path: &[ElementId]) {
-        let can_drag = path.iter().any(|id| self.tree.is_field(*id)) || {
-            let giver = self.tree.giver(path);
-            giver.is_some()
-        };
-        self.exchanging.grip = self.dispatch.position.filter(|_| can_drag);
+    /// Notes where the button went down, if something there can be dragged. `pressed` is the innermost
+    /// element that does something with a press. What is around that one cannot be dragged from there, or
+    /// nobody could use a slider on something that can.
+    pub(crate) fn grip(&mut self, path: &[ElementId], pressed: Option<ElementId>) {
+        let mut element = None;
+        for id in path {
+            let can_drag = self.tree.is_field(*id) || self.tree.gives(*id).is_some();
+            element = can_drag.then_some(*id);
+            if can_drag || pressed == Some(*id) {
+                break;
+            }
+        }
+        self.exchanging.grip = self.dispatch.position.zip(element);
     }
 
     pub(crate) fn lose_grip(&mut self) {
@@ -397,13 +434,15 @@ impl View {
     /// Finds out whether the pointer went so far that this is a drag, once for each press. A function can
     /// still say that there is nothing to drag.
     pub(crate) fn pull(&mut self, (x, y): (f64, f64)) {
-        let far = |from: &mut (f64, f64)| (x - from.0).hypot(y - from.1) > PULL;
-        if self.exchanging.grip.take_if(far).is_none() {
+        let far = |(from, _): &mut ((f64, f64), ElementId)| {
+            let distance = (x - from.0).hypot(y - from.1);
+            distance > PULL
+        };
+        let Some((_, element)) = self.exchanging.grip.take_if(far) else {
             return;
-        }
-        let path = self.held();
-        if let Some(field) = path.first().filter(|id| self.tree.is_field(**id)) {
-            let writing = self.tree.elements.get(*field).and_then(|e| e.writing());
+        };
+        if self.tree.is_field(element) {
+            let writing = self.tree.elements.get(element).and_then(|e| e.writing());
             let grabbed = writing.filter(|writing| writing.is_grabbed());
             // Otherwise the pointer selects something.
             if let Some(text) = grabbed.and_then(|writing| writing.selected()) {
@@ -412,8 +451,8 @@ impl View {
             }
             return;
         }
-        let giver = self.tree.giver(&path);
-        self.exchanging.next = giver.map(|give| Trade::Give(give, true));
+        let give = self.tree.gives(element);
+        self.exchanging.next = give.map(|give| Trade::Give(give, true));
     }
 
     /// From now on the pointer belongs to whoever shows the drag, so the press is over.

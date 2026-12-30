@@ -100,7 +100,9 @@ enum Way {
         bytes: Vec<u8>,
         surface: SurfaceId,
         element: ElementId,
+        /// What the element takes, and whether this is a list of files.
         kinds: Kinds,
+        is_list: bool,
         /// Whoever dragged it wants to know that it arrived.
         dropped: Option<Over>,
     },
@@ -207,8 +209,8 @@ impl Clipboards {
             return over.offer.destroy();
         };
         let name = over.offer.with_mime_types(|offered| best(offered, kinds));
-        let pipe = name.and_then(|(name, kinds)| Some((over.offer.receive(name).ok()?, kinds)));
-        let Some((pipe, kinds)) = pipe else {
+        let pipe = name.and_then(|(name, kind)| Some((over.offer.receive(name).ok()?, kind)));
+        let Some((pipe, kind)) = pipe else {
             return over.offer.destroy();
         };
         let way = Way::Here {
@@ -217,6 +219,7 @@ impl Clipboards {
             surface: over.surface,
             element,
             kinds,
+            is_list: kind.files,
             dropped: Some(over),
         };
         self.start(way, now);
@@ -258,17 +261,33 @@ impl Clipboards {
                 })
             }
         };
-        if let Some((pipe, kinds)) = pipe {
+        if let Some((pipe, kind)) = pipe {
             let way = Way::Here {
                 pipe,
                 bytes: Vec::new(),
                 surface,
                 element,
                 kinds,
+                is_list: kind.files,
                 dropped: None,
             };
             self.start(way, now);
         }
+    }
+
+    /// A surface is gone. Whoever dragged something there has to know.
+    pub(crate) fn forget(&mut self, gone: SurfaceId) {
+        self.over.take_if(|over| over.surface == gone);
+        if let Some(over) = self.dropped.take_if(|over| over.surface == gone) {
+            over.offer.destroy();
+        }
+        self.transfers.retain_mut(|transfer| {
+            let is_for_it = matches!(&transfer.way, Way::Here { surface, .. } if *surface == gone);
+            if is_for_it {
+                transfer.way.end(false);
+            }
+            !is_for_it
+        });
     }
 
     fn start(&mut self, mut way: Way, now: Instant) {
@@ -333,23 +352,33 @@ impl Way {
             surface,
             element,
             kinds,
+            is_list,
             ..
         } = self
         else {
             return None;
         };
-        let bytes = std::mem::take(bytes);
-        let content = match kinds.files {
-            true => {
-                let paths = files::read(&bytes);
-                (!paths.is_empty()).then_some(Content::Files(paths))
+        let mut bytes = std::mem::take(bytes);
+        if *is_list {
+            if bytes.len() >= MAX_PASTED {
+                // The last address is cut, and could be the one of another file.
+                let end = bytes.iter().rposition(|byte| *byte == b'\n');
+                bytes.truncate(end.unwrap_or(0));
             }
-            false => {
-                let text = decode(bytes);
-                (!text.is_empty()).then_some(Content::Text(text))
+            let paths = files::read(&bytes);
+            if !paths.is_empty() {
+                let content = Content::Files(paths);
+                return Some(Event::Input(*surface, Input::Receive(*element, content)));
             }
-        };
-        Some(Event::Input(*surface, Input::Receive(*element, content?)))
+            // Browsers offer links in the same way as files.
+            bytes = match kinds.text {
+                true => files::read_others(&bytes),
+                false => Vec::new(),
+            };
+        }
+        let text = Some(decode(bytes)).filter(|text| !text.is_empty())?;
+        let content = Content::Text(text);
+        Some(Event::Input(*surface, Input::Receive(*element, content)))
     }
 
     /// Tells whoever dragged something whether it arrived.
@@ -645,6 +674,7 @@ mod tests {
     use super::*;
     use std::io::{PipeReader, pipe};
     use std::os::fd::OwnedFd;
+    use std::path::PathBuf;
 
     fn empty() -> Clipboards {
         Clipboards {
@@ -719,6 +749,13 @@ mod tests {
 
     /// Reads from the other end until this is over, and returns what a field would get.
     fn here(all: &mut Clipboards, pipe: OwnedFd) -> Option<String> {
+        match arrive(all, pipe, false)? {
+            Content::Text(text) => Some(text),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn arrive(all: &mut Clipboards, pipe: OwnedFd, is_list: bool) -> Option<Content> {
         let runtime = wadi_ui_core::Runtime::new();
         let viewport = wadi_ui_core::Viewport::new(10, 10, 1.0).unwrap();
         let field = wadi_ui_core::View::new(viewport, &runtime).tree().root();
@@ -727,7 +764,8 @@ mod tests {
             bytes: Vec::new(),
             surface: SurfaceId(0),
             element: field,
-            kinds: Kinds::TEXT,
+            kinds: Kinds::ALL,
+            is_list,
             dropped: None,
         };
         let start = Instant::now();
@@ -736,11 +774,29 @@ mod tests {
             let arrived = all.go_on(start).pop();
             if all.transfers.is_empty() {
                 return arrived.map(|event| match event {
-                    Event::Input(_, Input::Receive(_, Content::Text(text))) => text,
+                    Event::Input(_, Input::Receive(_, content)) => content,
                     other => panic!("{other:?}"),
                 });
             }
         }
+    }
+
+    #[test]
+    fn the_last_file_of_a_very_long_list_is_not_another_one() {
+        let (read, mut write) = pipe().unwrap();
+        let line = "file:///home/somebody/a/picture.png\r\n";
+        let list = line.repeat(MAX_PASTED / line.len() + 100);
+        let writer = std::thread::spawn(move || {
+            // The reader does not wait for all of it.
+            let _ = write.write_all(list.as_bytes());
+        });
+        let Some(Content::Files(paths)) = arrive(&mut empty(), read.into(), true) else {
+            panic!("no files");
+        };
+        writer.join().unwrap();
+        assert!(paths.len() > 20_000);
+        let is_right = |path: &PathBuf| path.ends_with("a/picture.png");
+        assert!(paths.iter().all(is_right));
     }
 
     #[test]

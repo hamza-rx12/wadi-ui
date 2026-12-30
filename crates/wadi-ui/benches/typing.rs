@@ -40,11 +40,8 @@ fn main() {
     let paragraph = "some milk ".repeat(16);
     let pages = [
         ("empty", String::new()),
-        ("1,000 letters", vec![paragraph.as_str(); 6].join("\n")),
-        (
-            "16 KiB in 100 parts",
-            vec![paragraph.as_str(); 101].join("\n"),
-        ),
+        ("1,000 letters", [paragraph.as_str(); 6].join("\n")),
+        ("16 KiB in 100 parts", [paragraph.as_str(); 101].join("\n")),
         ("16 KiB in one part", "some milk ".repeat(1630)),
     ];
     for (what, text) in pages {

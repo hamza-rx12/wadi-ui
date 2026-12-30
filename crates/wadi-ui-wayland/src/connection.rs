@@ -405,6 +405,7 @@ impl Wayland {
     /// Closes a surface. The compositor removes it at once.
     pub fn close(&mut self, id: SurfaceId) {
         self.state.seats.forget(id);
+        self.state.clipboards.forget(id);
         let closed = self.state.surfaces.remove(&id);
         let had_grab = closed.is_some_and(|closed| closed.has_grab);
         if had_grab && !self.state.surfaces.values().any(|other| other.has_grab) {

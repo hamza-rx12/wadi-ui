@@ -138,7 +138,8 @@ fn nobody_gets_what_nobody_takes() {
     on.desk.input(Input::DragLeave);
     assert!(!on.states.get().dropping);
     on.desk.input(Input::Drop);
-    assert_eq!(on.asked(), [Request::Accept(Kinds::FILES)]);
+    let refused = [Request::Accept(Kinds::FILES), Request::Drop(None)];
+    assert_eq!(on.asked(), refused, "the other side waits for an answer");
     // Something disabled takes nothing.
     on.desk.tree().set_disabled(page, true).unwrap();
     on.drag(page, (5.0, 40.0), Kinds::FILES);
@@ -156,6 +157,70 @@ fn nobody_gets_what_nobody_takes() {
     assert_eq!(on.asked(), refused);
     on.desk.input(Input::Receive(page, files(&["/a"])));
     assert_eq!(on.got.take(), []);
+}
+
+/// Browsers offer a link in the same way as a file. Only what arrives says what it is.
+#[test]
+fn what_looked_like_files_can_be_a_text() {
+    let mut on = Page::new("one two");
+    let (page, field) = (on.page, on.desk.field);
+    let (x, _) = on.desk.beside("one");
+    let left = x as f32 - on.desk.view.bounds(field).unwrap().x;
+    on.desk.tree().focus(None).unwrap();
+    on.drag(field, (left, 5.0), Kinds::ALL);
+    on.desk.input(Input::Drop);
+    let asked = Request::Drop(Some((field, Kinds::ALL)));
+    assert_eq!(on.asked(), [Request::Accept(Kinds::FILES), asked]);
+    on.desk.input(Input::Receive(field, text(" a:b")));
+    on.desk.expect("one a:b| two");
+    assert_eq!(on.desk.view.tree().focused(), Some(field));
+    // If they are files, the cursor stays where it is.
+    on.desk.press("ctrl+home");
+    on.drag(field, (left, 5.0), Kinds::ALL);
+    on.desk.input(Input::Drop);
+    on.desk.input(Input::Receive(field, files(&["/a"])));
+    assert_eq!(on.got.take(), [files(&["/a"])]);
+    on.desk.expect("|one a:b two");
+    // These never came, and a text that somebody pastes later has nothing to do with them.
+    on.drag(field, (left, 5.0), Kinds::ALL);
+    on.desk.input(Input::Drop);
+    on.desk.files = None;
+    on.desk.copied = "x".to_owned();
+    on.desk.press("ctrl+v");
+    on.desk.expect("x|one a:b two");
+    // Beside of the field, nobody takes the text.
+    on.drag(page, (250.0, 40.0), Kinds::ALL);
+    on.desk.input(Input::Drop);
+    on.desk.input(Input::Receive(page, text("no")));
+    on.desk.expect("x|one a:b two");
+}
+
+/// Such as a slider or a button on a card.
+#[test]
+fn what_reacts_to_a_press_is_not_dragged_with_what_is_around_it() {
+    let mut on = Page::new("");
+    let card = on.card;
+    let tree = on.desk.tree();
+    let small = BoxStyle {
+        width: Length::Px(20.0),
+        ..BoxStyle::default()
+    };
+    let icon = tree.add(card, small).unwrap();
+    on.desk.draw();
+    on.start(icon, (0.0, 9.0));
+    assert_eq!(on.asked(), [Request::Drag(files(&["/a b"]))]);
+    on.desk.up();
+    let moves = Rc::new(Cell::new(0));
+    let count = Rc::clone(&moves);
+    let slide = move |event: &Event| {
+        count.set(count.get() + usize::from(matches!(event, Event::Move(_))));
+        Reply::Pass
+    };
+    on.desk.tree().on_event(icon, slide).unwrap();
+    on.start(icon, (0.0, 9.0));
+    assert_eq!(on.asked(), []);
+    assert!(moves.get() > 0);
+    on.desk.up();
 }
 
 #[test]
