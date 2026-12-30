@@ -384,6 +384,7 @@ impl Events {
             for input in window.inputs.take() {
                 view.input(input);
             }
+            view.catch_up();
             let Some(call) = view.next_call(can_draw, &mut app.shared().fonts) else {
                 let requests = view.take_requests();
                 if requests.is_empty() {

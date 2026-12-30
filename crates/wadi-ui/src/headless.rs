@@ -198,6 +198,7 @@ impl Headless {
 
     fn deliver(&mut self) {
         loop {
+            self.view.catch_up();
             // The fonts are free again before a function runs.
             let call = self.view.next_call(true, &mut self.app.shared().fonts);
             if let Some(call) = call {

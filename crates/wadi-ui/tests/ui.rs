@@ -285,3 +285,43 @@ fn the_trace_names_the_lines_of_the_application() {
     let wanted = [(bound[0], first), (bound[1], first), (bound[2], second)];
     assert_eq!(*runs.borrow(), wanted);
 }
+
+/// What the notes example does: a shortcut adds an item, and its row takes the focus.
+#[test]
+fn a_new_row_can_take_the_focus() {
+    let (app, mut page) = page();
+    let titles = app.signal(vec![(0, app.signal("old".to_owned()))]);
+    let new = app.signal(String::new());
+    let build = page.build(&Theme::default(), |ui| {
+        ui.list(
+            &titles,
+            |(id, _)| *id,
+            |row, title| {
+                let (id, title) = title.with(Clone::clone);
+                row.children(|ui| {
+                    let field = ui.field("Title", &title, "Title");
+                    if id > 0 {
+                        field.focus();
+                    }
+                });
+            },
+        );
+        let add = clone!(titles, new => move || titles.set(vec![(1, new.clone())]));
+        ui.shortcut(wadi_ui::Shortcut::new(wadi_ui::Modifiers::CTRL, 'n'), add);
+    });
+    build.unwrap();
+    page.draw().unwrap();
+    page.input(Input::Active(true));
+    let key = |letter| Key {
+        code: KeyCode::Character(letter),
+        latin: Some(letter),
+    };
+    page.input(Input::Modifiers(wadi_ui::Modifiers::CTRL));
+    page.input(Input::KeyDown(key('n')));
+    page.input(Input::Modifiers(wadi_ui::Modifiers::NONE));
+    page.input(Input::KeyDown(key('a')));
+    page.draw().unwrap();
+    page.input(Input::KeyDown(key('e')));
+    page.draw().unwrap();
+    assert_eq!(new.get(), "ae");
+}

@@ -131,6 +131,23 @@ impl View {
         !self.dispatch.waiting.is_empty() || !steps.is_empty() || current.is_some()
     }
 
+    /// Runs the bindings that wait, if a key comes next. A function that ran before can have opened something
+    /// to write into, and nobody waits for a frame before they type. Call this before [`View::next_call`],
+    /// while nothing is borrowed that a closure of the application could need.
+    pub fn catch_up(&mut self) {
+        let Dispatch { steps, current, .. } = &self.dispatch;
+        let is_key = |input: &Input| {
+            matches!(
+                input,
+                Input::KeyDown(_) | Input::KeyRepeat(_) | Input::Compose(_)
+            )
+        };
+        let is_next = steps.is_empty() && current.is_none();
+        if is_next && self.dispatch.waiting.front().is_some_and(is_key) {
+            self.tree.update();
+        }
+    }
+
     /// The function that is next. `None` means that all input is handled, or that a field waits for
     /// something, see [`View::take_requests`].
     ///

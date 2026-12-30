@@ -650,7 +650,9 @@ is 0.5 us for a row of three elements. Collecting the values first saved nothing
 [performance.md](performance.md#building-with-ui).
 
 **What the review found.** The colour of a label came back when the look changed, although the application had
-given it another one. `Tree::unbind` now ends what a value replaces.
+given it another one. `Tree::unbind` now ends what a value replaces. Letters that were typed right after
+Ctrl+N, before the next frame, were lost, also in U13. Now what a function opened is there before the next
+key.
 
 ## Dependencies
 
