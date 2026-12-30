@@ -29,10 +29,13 @@
 mod app;
 mod elements;
 mod events;
+#[cfg(feature = "gpu")]
+mod gpu;
 mod headless;
 mod images;
 mod menu;
 mod messages;
+mod painters;
 mod popup;
 mod timers;
 mod tooltip;
@@ -41,6 +44,8 @@ mod window;
 pub use app::App;
 pub use elements::Look;
 pub use events::WindowError;
+#[cfg(feature = "gpu")]
+pub use gpu::UseGpu;
 pub use headless::{Counters, Headless, Picture};
 pub use images::ImageStats;
 pub use menu::Menu;
@@ -55,6 +60,8 @@ pub use wadi_ui_core::{
     Motion, Offset, Pointer, Property, Reply, Role, Run, Runtime, Scroll, Scrolled, Shadow,
     Shortcut, Signal, States, TextAlign, TextStyle, Tree, TreeError, Viewport, ViewportError,
 };
+#[cfg(feature = "gpu")]
+pub use wadi_ui_render::GpuError;
 pub use wadi_ui_render::PaintError;
 /// For implementing a [`SurfaceRole`].
 pub use wadi_ui_wayland::wayland_client;

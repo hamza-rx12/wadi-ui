@@ -24,6 +24,8 @@ pub struct Headless {
     width: u32,
     height: u32,
     pixels: Vec<u8>,
+    on_gpu: bool,
+    gpu_frames: u64,
 }
 
 /// Work done so far. It does not vary between runs, so tests can rely on it.
@@ -36,6 +38,8 @@ pub struct Counters {
     pub placed: u64,
     /// How many frames were drawn.
     pub frames: u64,
+    /// How many of them the GPU drew. Always 0 without the feature `gpu`.
+    pub gpu_frames: u64,
     /// How many pixels were written.
     pub painted_pixels: u64,
     /// How often a text was turned into glyphs. A label that ends with an ellipsis needs it
@@ -54,6 +58,7 @@ impl Counters {
             layouts: view.layouts,
             placed: view.placed,
             frames: view.frames,
+            gpu_frames: 0,
             painted_pixels,
             shaped: view.shaped,
             bindings: view.bindings,
@@ -98,6 +103,8 @@ impl Headless {
             width: 0,
             height: 0,
             pixels: Vec::new(),
+            on_gpu: false,
+            gpu_frames: 0,
         }
     }
 
@@ -130,6 +137,22 @@ impl Headless {
     /// Colours every area for a moment when it is drawn again. This shows what costs energy.
     pub fn show_changes(&mut self, show: bool) {
         self.view.show_changes(show);
+    }
+
+    /// Chooses the painter, and draws everything again with it. An error means that there is no GPU
+    /// that works, and then the CPU goes on. A window starts there too.
+    ///
+    /// The pictures of both look the same, but some pixels differ a little.
+    #[cfg(feature = "gpu")]
+    pub fn use_gpu(&mut self, use_it: bool) -> Result<(), crate::GpuError> {
+        if use_it != self.on_gpu {
+            if use_it {
+                self.app.shared().painters.gpu.start_now()?;
+            }
+            self.on_gpu = use_it;
+            self.view.redraw();
+        }
+        Ok(())
     }
 
     /// When the picture changes by itself, if nothing else happens until then. `None` means
@@ -231,11 +254,17 @@ impl Headless {
         };
         let pixels = frame.width as usize * frame.height as usize;
         self.pixels.resize(pixels * 4, 0);
-        let before = shared.painter.painted_pixels();
-        shared
-            .painter
-            .paint(&frame, frame.changed, PixelOrder::Rgba, &mut self.pixels)?;
-        self.painted_pixels += shared.painter.painted_pixels() - before;
+        let painters = &mut shared.painters;
+        let before = painters.painted_pixels();
+        let (areas, order) = (frame.changed, PixelOrder::Rgba);
+        painters.paint(self.on_gpu, &frame, areas, order, &mut self.pixels)?;
+        self.painted_pixels += painters.painted_pixels() - before;
+        #[cfg(feature = "gpu")]
+        if self.on_gpu {
+            // After a failure the CPU did it, and it goes on.
+            self.on_gpu = painters.gpu.is_ready();
+            self.gpu_frames += u64::from(self.on_gpu);
+        }
         (self.width, self.height) = (frame.width, frame.height);
         Ok(true)
     }
@@ -251,6 +280,9 @@ impl Headless {
 
     /// Work done so far.
     pub fn counters(&self) -> Counters {
-        Counters::new(&self.view, self.painted_pixels)
+        Counters {
+            gpu_frames: self.gpu_frames,
+            ..Counters::new(&self.view, self.painted_pixels)
+        }
     }
 }

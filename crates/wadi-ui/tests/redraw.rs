@@ -52,6 +52,7 @@ fn work(ui: &mut Headless, change: impl FnOnce(&mut Tree)) -> Counters {
         layouts: after.layouts - before.layouts,
         placed: after.placed - before.placed,
         frames: after.frames - before.frames,
+        gpu_frames: 0,
         painted_pixels: after.painted_pixels - before.painted_pixels,
         shaped: after.shaped - before.shaped,
         bindings: after.bindings - before.bindings,

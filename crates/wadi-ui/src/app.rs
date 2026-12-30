@@ -9,11 +9,11 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use wadi_ui_core::{BindingError, Derived, FontError, Fonts, Runtime, Signal, View};
-use wadi_ui_render::Painter;
 use wadi_ui_wayland::{Monitor, SurfaceId, SurfaceRole, Wayland, WindowOptions};
 
 use crate::events::Events;
 use crate::messages::{Watch, inbox};
+use crate::painters::Painters;
 use crate::timers::Call;
 use crate::window::Shown;
 use crate::{Sender, Timer, Window, WindowError};
@@ -68,7 +68,7 @@ impl WeakApp {
 #[derive(Debug)]
 pub(crate) struct Shared {
     pub(crate) fonts: Fonts,
-    pub(crate) painter: Painter,
+    pub(crate) painters: Painters,
     pub(crate) images: crate::images::Images,
 }
 
@@ -91,11 +91,10 @@ impl App {
     }
 
     fn with(fonts: Fonts) -> Self {
-        let painter = Painter::new();
         Self {
             shared: Rc::new(RefCell::new(Shared {
                 fonts,
-                painter,
+                painters: Painters::default(),
                 images: Default::default(),
             })),
             runtime: Runtime::new(),
@@ -262,6 +261,29 @@ impl App {
             }
         }
         view.tree_mut().update();
+    }
+
+    /// Starts the GPU, because large pictures move soon in one of the windows. Without this, the CPU
+    /// draws the beginning of their motion. If nothing uses the GPU, it goes away again as after its
+    /// last frame, see [`App::keep_gpu`]. Needs [`App::run`].
+    #[cfg(feature = "gpu")]
+    pub fn prepare_gpu(&self) {
+        let waker = self.image_waker();
+        let now = self.events.now();
+        self.shared().painters.gpu.announce(now, waker);
+    }
+
+    /// How long the GPU stays after its last frame. Starting it takes some energy, keeping it takes
+    /// memory. At first it is five seconds.
+    #[cfg(feature = "gpu")]
+    pub fn keep_gpu(&self, after: Duration) {
+        self.shared().painters.gpu.keep(after);
+    }
+
+    /// Whether the GPU is there now. It never is if there is none that works.
+    #[cfg(feature = "gpu")]
+    pub fn has_gpu(&self) -> bool {
+        self.shared().painters.gpu.is_ready()
     }
 
     /// The backend, if there is one. No function of the application may run meanwhile.

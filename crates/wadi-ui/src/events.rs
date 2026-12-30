@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
-use wadi_ui_core::{BindingError, Input, Request, Signal, Viewport};
+use wadi_ui_core::{Areas, BindingError, Input, Request, Signal, Viewport};
 use wadi_ui_render::{PaintError, PixelOrder};
 use wadi_ui_wayland::{Event, Monitor, Wayland, WaylandError};
 
@@ -254,6 +254,8 @@ impl Events {
             if let Some(waker) = self.waker.get() {
                 waker.reset();
             }
+            #[cfg(feature = "gpu")]
+            app.shared().painters.gpu.receive(self.now());
             let inboxes = self.inboxes.borrow().clone();
             for inbox in inboxes {
                 if inbox.handle() == ControlFlow::Break(()) {
@@ -334,7 +336,21 @@ impl Events {
         if self.run_closed() {
             self.draw(app)?;
         }
+        #[cfg(feature = "gpu")]
+        if self.gpu_left(app).is_some_and(|left| left.is_zero()) {
+            app.shared().painters.gpu.release();
+        }
         Ok(())
+    }
+
+    /// How long the GPU stays if nothing uses it. `None` if it is not there or if a window needs it
+    /// all the time.
+    #[cfg(feature = "gpu")]
+    fn gpu_left(&self, app: &App) -> Option<Duration> {
+        let due = app.shared().painters.gpu.release_at()?;
+        let always = |window: &Rc<Shown>| window.gpu.borrow().wish == crate::UseGpu::Always;
+        let is_free = !self.windows.borrow().iter().any(always);
+        is_free.then(|| due.saturating_sub(self.now()))
     }
 
     /// Runs the functions of the elements for what somebody did.
@@ -431,18 +447,35 @@ impl Events {
             let Some(wayland) = wayland.as_mut() else {
                 return Ok(());
             };
-            if let Some(frame) = shared
+            if let Some(mut frame) = shared
                 .images
                 .frame(&mut view, now, &mut shared.fonts, || app.image_waker())
             {
-                let before = shared.painter.painted_pixels();
+                let painters = &mut shared.painters;
+                #[cfg(feature = "gpu")]
+                let (on_gpu, is_other) = {
+                    let choice = &mut *window.gpu.borrow_mut();
+                    painters
+                        .gpu
+                        .choose(choice, &frame, now, || app.image_waker())
+                };
+                #[cfg(not(feature = "gpu"))]
+                let (on_gpu, is_other) = (false, false);
+                let whole;
+                if is_other {
+                    whole = Areas::whole(frame.width, frame.height);
+                    frame.changed = &whole;
+                }
+                let before = painters.painted_pixels();
                 wayland.draw(window.id, &frame, |areas, pixels| {
-                    let painted = shared
-                        .painter
-                        .paint(&frame, areas, PixelOrder::Bgra, pixels);
+                    let painted = painters.paint(on_gpu, &frame, areas, PixelOrder::Bgra, pixels);
                     painted.map_err(WindowError::from)
                 })?;
-                let drawn = shared.painter.painted_pixels() - before;
+                let drawn = painters.painted_pixels() - before;
+                #[cfg(feature = "gpu")]
+                if on_gpu && painters.gpu.is_ready() {
+                    window.gpu.borrow_mut().frames += 1;
+                }
                 window
                     .painted_pixels
                     .set(window.painted_pixels.get() + drawn);
@@ -483,11 +516,14 @@ impl Events {
                 return Ok(());
             }
             let is_done = self.closed.borrow().is_empty();
-            let ready = self.wait(if is_done {
+            let longest = if is_done {
                 longest
             } else {
                 Some(Duration::ZERO)
-            })?;
+            };
+            #[cfg(feature = "gpu")]
+            let longest = [longest, self.gpu_left(app)].into_iter().flatten().min();
+            let ready = self.wait(longest)?;
             self.handle(app, ready)?;
             self.settle(app)
         };

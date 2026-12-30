@@ -56,7 +56,33 @@ fn write(path: &Path, picture: Picture<'_>) {
     writer.write_image_data(&png_pixels(picture)).unwrap();
 }
 
-fn assert_matches(name: &str, picture: Picture<'_>) {
+fn assert_matches(name: &str, ui: &mut Headless) {
+    assert_is_stored(name, ui.picture());
+    #[cfg(feature = "gpu")]
+    assert_gpu_looks_the_same(name, ui);
+}
+
+/// The GPU draws edges a little differently, but nobody can see it.
+#[cfg(feature = "gpu")]
+fn assert_gpu_looks_the_same(name: &str, ui: &mut Headless) {
+    let expected = ui.picture().pixels.to_vec();
+    let before = ui.counters().gpu_frames;
+    if let Err(why) = ui.use_gpu(true) {
+        eprintln!("the GPU is not tested: {why}");
+        return;
+    }
+    assert_eq!(ui.draw(), Ok(true));
+    assert_eq!(ui.counters().gpu_frames, before + 1);
+    let picture = ui.picture();
+    let mut pairs = expected.iter().zip(picture.pixels);
+    let is_close = pairs.all(|(cpu, gpu)| cpu.abs_diff(*gpu) <= 4);
+    assert!(is_close, "{name} looks different on the GPU");
+    ui.use_gpu(false).unwrap();
+    assert_eq!(ui.draw(), Ok(true));
+    assert_eq!(ui.picture().pixels, expected);
+}
+
+fn assert_is_stored(name: &str, picture: Picture<'_>) {
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/references");
     let stored = folder.join(format!("{name}.png"));
     if std::env::var_os("WADI_UI_UPDATE").is_some() {
@@ -199,7 +225,7 @@ fn boxes_look_right_at_every_scale() {
         );
         build(ui.tree_mut()).unwrap();
         assert_eq!(ui.draw(), Ok(true));
-        assert_matches(&format!("boxes-{scale}"), ui.picture());
+        assert_matches(&format!("boxes-{scale}"), &mut ui);
     }
 }
 
@@ -253,7 +279,7 @@ fn transparent_windows_keep_their_alpha() {
         // Multiplied into the colours, alpha is never smaller than one of them.
         let mut pixels = picture.pixels.chunks(4);
         assert!(pixels.all(|pixel| pixel[..3].iter().all(|color| *color <= pixel[3])));
-        assert_matches(&format!("transparent-{scale}"), picture);
+        assert_matches(&format!("transparent-{scale}"), &mut ui);
     }
 }
 
@@ -371,7 +397,7 @@ fn text_looks_right_at_every_scale() {
         let mut ui = Headless::new(&app_with_fonts(), Viewport::new(364, 424, scale).unwrap());
         build_text(ui.tree_mut()).unwrap();
         assert_eq!(ui.draw(), Ok(true));
-        assert_matches(&format!("text-{scale}"), ui.picture());
+        assert_matches(&format!("text-{scale}"), &mut ui);
     }
 }
 
@@ -455,7 +481,7 @@ fn groups_match_their_pictures() {
         let mut ui = Headless::new(&app, Viewport::new(340, 70, scale).unwrap());
         build_groups(ui.tree_mut()).unwrap();
         ui.draw().unwrap();
-        assert_matches(name, ui.picture());
+        assert_matches(name, &mut ui);
     }
 }
 
@@ -499,6 +525,7 @@ fn nothing_is_drawn_until_something_visible_changes() {
         layouts: 1,
         placed: ui.counters().placed,
         frames: 1,
+        gpu_frames: 0,
         painted_pixels: 160 * 80,
         marked: 1,
         ..Counters::default()
@@ -515,6 +542,7 @@ fn nothing_is_drawn_until_something_visible_changes() {
     assert_eq!(ui.draw(), Ok(true));
     let twice = Counters {
         frames: 2,
+        gpu_frames: 0,
         painted_pixels: 160 * 80 + 16 * 16,
         marked: 2,
         ..once
@@ -570,7 +598,7 @@ fn shadows() {
         let mut ui = window(316, 88, scale);
         build(ui.tree_mut()).unwrap();
         ui.draw().unwrap();
-        assert_matches(name, ui.picture());
+        assert_matches(name, &mut ui);
     }
 }
 
@@ -666,7 +694,7 @@ fn pictures_and_icons_at_fractional_scale() {
     app.wait_for_images();
     ui.draw().unwrap();
     assert_eq!(app.image_stats().decoded, 3);
-    assert_matches("images-1.6", ui.picture());
+    assert_matches("images-1.6", &mut ui);
 }
 
 /// A row of cards in the middle of what can happen to them: standing, moved, smaller, turned, both,
@@ -750,7 +778,7 @@ fn cards_on_their_way() {
         ui.advance(Duration::from_millis(25));
         ui.draw().unwrap();
     }
-    assert_matches("motion-1.6", ui.picture());
+    assert_matches("motion-1.6", &mut ui);
 }
 
 /// A list somewhere in its middle, with rows of different heights, a chosen one, the line around the
@@ -824,7 +852,7 @@ fn a_list_in_its_middle() {
         ..Scroll::default()
     }));
     ui.draw().unwrap();
-    assert_matches("list-1.6", ui.picture());
+    assert_matches("list-1.6", &mut ui);
 }
 
 /// Every state that a field can have, and one after the other the focus in three of them.
@@ -886,7 +914,7 @@ fn fields_show_what_somebody_does() {
                 }));
             }
             ui.draw().unwrap();
-            assert_matches(&format!("field-{name}-{scale:.1}"), ui.picture());
+            assert_matches(&format!("field-{name}-{scale:.1}"), &mut ui);
         }
     }
 }

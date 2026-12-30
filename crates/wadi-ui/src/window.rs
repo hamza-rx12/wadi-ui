@@ -34,6 +34,8 @@ pub(crate) struct Shown {
     pub(crate) is_open: Cell<bool>,
     pub(crate) is_active: Cell<bool>,
     pub(crate) has_blur: Cell<bool>,
+    #[cfg(feature = "gpu")]
+    pub(crate) gpu: RefCell<crate::gpu::Choice>,
     pub(crate) popup: Option<Popup>,
     pub(crate) on_close: RefCell<Option<Call>>,
     pub(crate) on_closed: RefCell<Vec<Box<dyn FnOnce()>>>,
@@ -67,6 +69,8 @@ impl Window {
                 is_open: Cell::new(true),
                 is_active: Cell::new(false),
                 has_blur: Cell::new(false),
+                #[cfg(feature = "gpu")]
+                gpu: RefCell::default(),
                 popup,
                 on_close: RefCell::new(None),
                 on_closed: RefCell::new(Vec::new()),
@@ -104,6 +108,12 @@ impl Window {
     pub fn set_title(&self, title: &str) {
         self.app
             .with_backend(|wayland| wayland.set_title(self.shown.id, title));
+    }
+
+    /// Chooses when the GPU draws this window. It counts from the next frame.
+    #[cfg(feature = "gpu")]
+    pub fn use_gpu(&self, when: crate::UseGpu) {
+        self.shown.gpu.borrow_mut().wish = when;
     }
 
     /// Asks for a window as large as the screen, or for the size that it had before.
@@ -178,7 +188,11 @@ impl Window {
     /// Work done so far.
     pub fn counters(&self) -> Counters {
         let view = self.shown.view.borrow();
-        Counters::new(&view, self.shown.painted_pixels.get())
+        Counters {
+            #[cfg(feature = "gpu")]
+            gpu_frames: self.shown.gpu.borrow().frames,
+            ..Counters::new(&view, self.shown.painted_pixels.get())
+        }
     }
 }
 

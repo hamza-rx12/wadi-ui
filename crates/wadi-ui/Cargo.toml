@@ -14,6 +14,10 @@ png.workspace = true
 jpeg-decoder.workspace = true
 resvg.workspace = true
 
+[features]
+# Draws pictures that keep moving on the GPU, with Vulkan.
+gpu = ["wadi-ui-render/gpu"]
+
 [dev-dependencies]
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["server", "unstable"] }

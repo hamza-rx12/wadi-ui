@@ -214,6 +214,12 @@ impl View {
         }
     }
 
+    /// Makes the next frame a complete one, for a backend that lost its picture.
+    pub fn redraw(&mut self) {
+        self.last_size = None;
+        self.tree.changed = true;
+    }
+
     /// When the next frame is due, if nothing else changes until then. `None` means never.
     ///
     /// While something moves, this is the time of the last frame, because the next one is due as soon
