@@ -98,6 +98,27 @@ impl Collection {
         }
     }
 
+    /// Frees memory that is only needed to look up system fonts for the first time.
+    ///
+    /// It is loaded again when a family or a fallback is needed that was not looked up before.
+    /// So far this is only about fontconfig, and does nothing on other platforms.
+    pub fn release_system_resources(&mut self) {
+        #[cfg(all(
+            feature = "system",
+            any(
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "netbsd",
+                target_os = "openbsd",
+                target_os = "dragonfly"
+            ),
+            not(target_env = "ohos")
+        ))]
+        if let Some(system) = &self.inner.system {
+            system.fonts.lock().unwrap().release_resources();
+        }
+    }
+
     /// Loads all fonts contained within the specified directory(s)
     #[cfg(feature = "std")]
     pub fn load_fonts_from_paths(&mut self, paths: impl IntoIterator<Item = impl AsRef<Path>>) {

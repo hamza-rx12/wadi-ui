@@ -594,11 +594,42 @@ pub(crate) struct SystemFonts {
     pub(crate) generic_families: Arc<GenericFamilyMap>,
     source_cache: SourcePathMap,
     family_map: HashMap<FamilyId, Option<FamilyInfo>>,
-    config: Option<Config>,
+    fallback_map: HashMap<FallbackKey, Option<FamilyId>>,
+    config: LazyConfig,
     script_charsets: ScriptCharSetMap,
 }
 
 unsafe impl Send for SystemFonts {}
+
+/// The parsed rules of fontconfig. They take about a megabyte, and are only needed to look up a
+/// family or a fallback for the first time, so they can be released in between.
+#[derive(Default)]
+struct LazyConfig(Option<Config>);
+
+impl LazyConfig {
+    fn get_or_load(&mut self) -> Option<&Config> {
+        #[cfg(feature = "fontconfig-dlopen")]
+        if LIB_RESULT.is_err() {
+            return None;
+        }
+        if self.0.is_none() {
+            // fontconfig returns a new config object each time we call FcInitLoadConfig
+            let config =
+                unsafe { ffi_dispatch!(feature = "fontconfig-dlopen", LIB, FcInitLoadConfig,) };
+            let config = unsafe { Config::from_raw(config, Ownership::Application) }?;
+            unsafe {
+                ffi_dispatch!(
+                    feature = "fontconfig-dlopen",
+                    LIB,
+                    FcConfigBuildFonts,
+                    config.inner.as_ptr()
+                );
+            }
+            self.0 = Some(config);
+        }
+        self.0.as_ref()
+    }
+}
 
 impl SystemFonts {
     pub(crate) fn new() -> Self {
@@ -611,21 +642,10 @@ impl SystemFonts {
             return Self::default();
         }
 
-        // Initialize the config
-        let config =
-            unsafe { ffi_dispatch!(feature = "fontconfig-dlopen", LIB, FcInitLoadConfig,) };
-        // fontconfig returns a new config object each time we call FcInitLoadConfig
-        let Some(config) = (unsafe { Config::from_raw(config, Ownership::Application) }) else {
+        let mut lazy = LazyConfig::default();
+        let Some(config) = lazy.get_or_load() else {
             return Self::default();
         };
-        unsafe {
-            ffi_dispatch!(
-                feature = "fontconfig-dlopen",
-                LIB,
-                FcConfigBuildFonts,
-                config.inner.as_ptr()
-            );
-        }
 
         // Get all the fonts.
 
@@ -721,7 +741,8 @@ impl SystemFonts {
             generic_families: Arc::new(generic_families),
             source_cache: SourcePathMap::default(),
             family_map: HashMap::default(),
-            config: Some(config),
+            fallback_map: HashMap::default(),
+            config: lazy,
             script_charsets: ScriptCharSetMap::default(),
         }
     }
@@ -738,9 +759,23 @@ impl SystemFonts {
         family
     }
 
+    pub(crate) fn release_resources(&mut self) {
+        self.config = LazyConfig::default();
+    }
+
     pub(crate) fn fallback(&mut self, key: impl Into<FallbackKey>) -> Option<FamilyId> {
-        let config = self.config.as_ref()?;
         let key: FallbackKey = key.into();
+        // The collection only remembers tracked pairs of script and locale.
+        if let Some(family) = self.fallback_map.get(&key) {
+            return *family;
+        }
+        let family = self.fallback_uncached(key);
+        self.fallback_map.insert(key, family);
+        family
+    }
+
+    fn fallback_uncached(&mut self, key: FallbackKey) -> Option<FamilyId> {
+        let config = self.config.get_or_load()?;
 
         let mut pattern = Pattern::new()?;
 
@@ -770,7 +805,7 @@ impl SystemFonts {
 
 impl SystemFonts {
     fn family_uncached(&mut self, id: FamilyId) -> Option<FamilyInfo> {
-        let config = self.config.as_ref()?;
+        let config = self.config.get_or_load()?;
         let name = self.name_map.get_by_id(id).cloned()?;
 
         // Match by family name.

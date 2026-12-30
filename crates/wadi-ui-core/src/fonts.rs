@@ -34,6 +34,15 @@ impl fmt::Display for FontError {
 
 impl std::error::Error for FontError {}
 
+/// Our copy of `fontique` has a function with this name, and Rust prefers that one. An application that does not
+/// use our copy gets this one, and only needs more memory. See `vendor/README.md`.
+trait ReleaseNothing {
+    #[allow(dead_code, reason = "it is not used together with our copy")]
+    fn release_system_resources(&mut self) {}
+}
+
+impl ReleaseNothing for Collection {}
+
 /// The fonts that views use. Views of one application should share them.
 ///
 /// Finding the fonts of the system takes several milliseconds, so it waits for the first text.
@@ -48,6 +57,8 @@ pub struct Fonts {
     /// Replaced when text can look different from now on.
     pub(crate) version: Arc<()>,
     pub(crate) shaped: u64,
+    /// What `shaped` was at the last [`Fonts::release`].
+    released: u64,
     /// The last result of [`Fonts::width`]. Labels often share a style.
     measured: Option<(TextStyle, f64, f32)>,
     pub(crate) ink: Ink,
@@ -89,6 +100,7 @@ impl Fonts {
             language: None,
             version: Arc::new(()),
             shaped: 0,
+            released: 0,
             measured: None,
             ink: Ink::default(),
         }
@@ -132,6 +144,14 @@ impl Fonts {
     fn changed(&mut self) {
         self.version = Arc::new(());
         self.measured = None;
+    }
+
+    /// Gives back what was only needed to find fonts of the system, so that drawing can use that memory.
+    /// Looking for another font loads it again, which takes about 4 ms.
+    pub(crate) fn release(&mut self) {
+        if std::mem::replace(&mut self.released, self.shaped) != self.shaped {
+            self.fonts.collection.release_system_resources();
+        }
     }
 
     /// Finds glyphs for a text. The lines are not broken yet.

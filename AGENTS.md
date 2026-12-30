@@ -26,6 +26,7 @@ Read [docs/architecture.md](docs/architecture.md) for what belongs here,
 
 - Safe Rust. The library crates forbid `unsafe`. The one exception is the counting
   allocator in `tests/support`.
+- `vendor` has a changed copy of a crate, which is not ours to tidy up. See [its README](vendor/README.md).
 - No panics on input, fonts, images or compositor behaviour. Return errors.
 - All rounding to whole pixels happens in `crates/wadi-ui-core/src/pixels.rs`.
 - The table in `crates/wadi-ui-core/src/property.rs` says what each property affects. Nothing

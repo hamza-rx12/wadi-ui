@@ -770,6 +770,19 @@ compare the last one with `examples/tasks.rs`, so it cannot become wrong unnotic
 
 **No licence and no release.** Both are decisions of the owner.
 
+## Decisions about memory after U15
+
+**fontconfig does not stay.** `fontique` kept its rules for as long as the program ran. No version has a way to give them
+back, so `vendor` holds [our copy](../vendor/README.md) of 0.14.0 with 73 new lines. It also remembers which font it found for
+a script in another language, because it would read all rules again for each of these texts otherwise. The changed files
+call the C library with `unsafe`, as before. Ours still do not.
+
+**Nobody has to use the copy.** Cargo takes a changed crate only from the `Cargo.toml` of the application. Without these
+two lines everything works, and only the saving is missing.
+
+**No `unsafe` for `malloc_trim`.** It would save more after hours of use. The owner prefers safe code, and variables of
+the environment do the same. What else was tried is in the [measurements](performance.md#hours-of-random-use).
+
 ## What blocks a release
 
 | What | Who can do it |
@@ -786,7 +799,7 @@ These do not block it, but have to be said in the release:
   second after a reader has gone. Its newest version, 1.7.0, still does that.
 - `accesskit_unix` uses `zbus` 5. Three of its parts, `zbus_names`, `zvariant` and `zvariant_derive`, count as
   unmaintained, because `zbus` 6 contains them. No known problem in them is open.
-- The notes window needs more memory than its limit of 12 MiB.
+- The notes window can need more memory than its limit of 12 MiB, depending on the fonts that other programs have open.
 
 ## Dependencies
 
@@ -801,7 +814,7 @@ from `parley`, with the tables of Unicode, and from `resvg`. The feature `gpu` b
 | `taffy` 0.17 | MIT | Flexbox | Writing our own, which would not pay off |
 | `parley` 0.14 | Apache-2.0 or MIT | Shaping, line breaks, both directions, fallback | `cosmic-text`, see the [research](stack-research.md) |
 | `icu_segmenter` 2.4 | Unicode-3.0 | Where a character begins and ends. From the Unicode project. `parley` brings it with the same tables, so it adds nothing | `unicode-segmentation`, which would bring the tables a second time |
-| `fontique` 0.14 | Apache-2.0 or MIT | Part of `parley`. Named only to load fontconfig late | |
+| `fontique` 0.14 | Apache-2.0 or MIT | Part of `parley`. Named to load fontconfig late, and changed to let it go again, see [vendor](../vendor/README.md) | Waiting until its authors have the same |
 | `vello_cpu` 0.5 | Apache-2.0 or MIT | Drawing | `tiny-skia`, 4 to 7 times slower with pictures in the research |
 | `vello_gpu` 0.5 | Apache-2.0 or MIT | The GPU painter. Only with the feature `gpu`. From the same project as `vello_cpu`, with the same shapes | `vello`, which runs on compute shaders. It was not compared |
 | `wgpu` 30 | MIT or Apache-2.0 | Vulkan without `unsafe`. Only with the feature `gpu`. Firefox uses it for WebGPU, and `vello_gpu` is built on it | `ash`, which is `unsafe` everywhere |
@@ -888,7 +901,9 @@ from `parley`, with the tables of Unicode, and from `resvg`. The feature `gpu` b
 - An SVG with a pattern is refused, and text in an SVG is missing.
 - Title bars, dialogs and edges were not tested on GNOME and KDE, only on Sway, River and Wadi. There is a
   [list](desktop-checklist.md) of what to try.
-- The notes window takes 13 MiB, and its limit is 12.
+- With a D-Bus session, the notes window took up to 12.9 MiB in U14, and its limit is 12. It needs 0.7 MiB less
+  [since then](performance.md#the-rules-of-fontconfig). The rest depends on the fonts that other programs have open.
+- Nobody tried what happens when fonts are installed while a program runs.
 - The buttons of a title bar have English names, cannot be reached with Tab, and are always on the right side.
 - A press on a title bar with a finger does nothing, like every touch.
 - A program that was started with permission to come forward passes `XDG_ACTIVATION_TOKEN` on to the programs

@@ -796,3 +796,43 @@ saver:
 Without these, the allocator of glibc raises its limits when a large picture is given back, and takes the next ones
 from memory that it cannot return. The library cannot set this, because that needs `unsafe`. A program that runs for days,
 such as a shell, should be started with them. What they cost in time was not measured.
+
+**No other safe way was as good.** All of it in a hidden Sway, power saver, private memory:
+
+| | glibc | `jemalloc` 0.6 | `dlmalloc` 0.2 | `mimalloc` 0.1 |
+| --- | --- | --- | --- | --- |
+| The notes window, without code and fonts | 3.4 MiB | 4.3 MiB | 3.6 MiB | 15.8 MiB |
+| 30 large pictures in turn, then none | 5.4 MiB | 13.4 MiB | 34 to 42 MiB | 53 to 63 MiB |
+
+- With the first line of variables, 1.1 MiB is left after the 30 pictures.
+- An application can choose an allocator in one safe line. In random use, `jemalloc` took 13 MiB where glibc took 16, in
+  one run. That is not enough to recommend it.
+- Giving back what the painter and the text layout keep does not help, because glibc cannot return memory
+  from the middle. `malloc_trim` can, but it needs `unsafe`.
+- glibc does not raise its limits for blocks above 32 MiB. Reserving that much for each picture changed nothing for the
+  better, because the decoders have large blocks of their own.
+
+## The rules of fontconfig
+
+fontconfig keeps its rules in 23,000 small pieces, 0.9 MiB together. They are only needed to look for a font. Now they go
+after each picture for which somebody looked for one, and what is drawn next uses their place.
+
+The notes example before and after, in turns, three rounds in a hidden Sway at scale 1.6, power saver. With a D-Bus session
+it is the same:
+
+| | Before | Now |
+| --- | --- | --- |
+| Until the window is shown, without the first start of all | 45 to 55 ms | 45 to 86 ms, 48 in the middle |
+| PSS. The limit is 12 MiB | 12.3 to 12.4 MiB | 11.6 to 11.7 MiB |
+| Private memory | 10.9 to 11.1 MiB | 10.3 to 10.4 MiB |
+| Wakeups in 3 s at rest | 0 | 0 |
+| The stripped program | 6.35 MB | 6.35 MB |
+
+- One hour earlier it was 10.4 and 9.7 MiB. The fonts that other programs have open make that difference, and the change
+  saves 0.7 MiB either way.
+
+- Looking for another font reads the rules again, which takes 3.3 to 3.6 ms. That happens once for each script
+  and each family.
+- In random use with three seeds, nine rounds of 15 s, 16.6 to 21.0 MiB were left instead of 17.3 to 30.5. In most
+  rounds the difference was 0.1 to 1 MiB.
+- `--test system_fonts` counts how often files are read: 174 times for a new script, and 4 times for a known one.

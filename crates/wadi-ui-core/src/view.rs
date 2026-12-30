@@ -358,6 +358,7 @@ impl View {
         if self.show_changes || !self.flashes.is_empty() {
             self.flash(now, PixelRect::sized(size.0, size.1));
         }
+        fonts.release();
         // Something changed, but it may be outside of the picture or invisible.
         if self.changed.is_empty() {
             return None;

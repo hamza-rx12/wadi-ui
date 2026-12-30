@@ -18,6 +18,10 @@ Add this to `Cargo.toml`. The path is where you have wadi-ui, which is not on cr
 ```toml
 [dependencies]
 wadi-ui = { path = "../wadi-ui/crates/wadi-ui" }
+
+# Optional: saves about 0.7 MB in memory, with our own copy of the crate that finds fonts.
+[patch.crates-io]
+fontique = { path = "../wadi-ui/vendor/fontique" }
 ```
 
 And this is `src/main.rs`:
