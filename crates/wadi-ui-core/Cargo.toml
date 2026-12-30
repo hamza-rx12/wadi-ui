@@ -3,6 +3,7 @@ name = "wadi-ui-core"
 description = "Element tree, layout and drawing commands of wadi-ui, without a window system"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
