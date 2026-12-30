@@ -234,6 +234,29 @@ fn the_title_bar_moves_the_window() {
     assert_eq!(desk.session.compositor.desk.menus, [(0, (80, 12))]);
 }
 
+/// Not every compositor says "leave" when a window begins to follow the pointer.
+#[test]
+fn nothing_stays_pressed_when_a_compositor_is_quiet_about_a_move() {
+    for hears_the_end in [true, false] {
+        let mut desk = Desk::new(BARE);
+        desk.session.compositor.desk.is_quiet = true;
+        desk.point(100, 15);
+        desk.button(PRIMARY, true);
+        desk.drag_to(120, 15);
+        assert_eq!(desk.session.compositor.desk.dragged, Some((0, None)));
+        if hears_the_end {
+            desk.button(PRIMARY, false);
+        }
+        desk.session.compositor.desk.dragged = None;
+        desk.told();
+        // The content reacts to the pointer again, and so do the edges.
+        desk.drag_to(150, 100);
+        assert_eq!(desk.told(), ["enter", "move"]);
+        desk.drag_to(303, 100);
+        assert_eq!(desk.told(), ["leave"]);
+    }
+}
+
 #[test]
 fn the_title_bar_changes_and_closes_the_window() {
     let mut desk = Desk::new(BARE);

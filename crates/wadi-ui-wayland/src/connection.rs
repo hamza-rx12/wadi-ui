@@ -462,11 +462,16 @@ impl Wayland {
     }
 
     /// Lets the window follow the pointer until the button goes up. The button must have been pressed
-    /// on this window, or nothing happens.
-    pub fn start_move(&self, id: SurfaceId) {
-        if let Some((window, press)) = self.pressed(id) {
-            window.move_(&press.seat, press.serial);
-        }
+    /// on this window. Otherwise nothing happens, and this returns `false`.
+    ///
+    /// From then on the button belongs to the compositor. Not every one says that the pointer left.
+    pub fn start_move(&mut self, id: SurfaceId) -> bool {
+        let Some((window, press)) = self.pressed(id) else {
+            return false;
+        };
+        window.move_(&press.seat, press.serial);
+        self.state.seats.let_go(id);
+        true
     }
 
     /// Shows the menu that the compositor has for windows, at a place from the corner of the window. It

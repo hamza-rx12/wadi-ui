@@ -6,7 +6,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use wadi_ui_core::{Derived, Input, MAX_PIXELS, Signal, Tree, View, Viewport};
-use wadi_ui_wayland::{MonitorId, SurfaceId, WindowOptions, WindowState};
+use wadi_ui_wayland::{MonitorId, SurfaceId, Wayland, WindowOptions, WindowState};
 
 use crate::app::WeakApp;
 use crate::popup::Popup;
@@ -176,8 +176,10 @@ impl Window {
     /// [`Event::Press`](crate::Event::Press) or [`Event::Move`](crate::Event::Move), while a button
     /// is held. The element then gets [`Event::Cancel`](crate::Event::Cancel).
     pub fn start_move(&self) {
-        self.app
-            .with_backend(|wayland| wayland.start_move(self.shown.id));
+        let start = |wayland: &mut Wayland| wayland.start_move(self.shown.id);
+        if self.app.with_backend(start) == Some(true) {
+            self.shown.inputs.borrow_mut().push(Input::PointerLeave);
+        }
     }
 
     /// Shows the menu that the compositor has for windows, at a place from the corner of this one. Call

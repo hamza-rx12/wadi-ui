@@ -173,6 +173,8 @@ pub struct Desk {
     held: u32,
     /// The window that follows the pointer now, and the edge if only its size does.
     pub dragged: Option<(usize, Option<ResizeEdge>)>,
+    /// It does not tell a window that it follows the pointer now.
+    pub is_quiet: bool,
     /// Where the menu of a window opened.
     pub menus: Vec<(usize, (i32, i32))>,
     /// The windows that somebody wanted to bring forward, and with what.
@@ -342,6 +344,7 @@ impl Compositor {
             writing: Writing::default(),
             held: 0,
             dragged: None,
+            is_quiet: false,
             menus: Vec::new(),
             forward: Vec::new(),
             tokens: 0,
@@ -467,8 +470,10 @@ impl Desk {
             self.mistakes.push(why.to_owned());
         }
         self.dragged = Some((index, edge));
-        self.held = 0;
-        self.point_away(index);
+        if !self.is_quiet {
+            self.held = 0;
+            self.point_away(index);
+        }
     }
 
     /// Chooses the scale, in units of 1/120.

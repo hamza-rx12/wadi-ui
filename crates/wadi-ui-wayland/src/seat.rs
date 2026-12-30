@@ -144,6 +144,13 @@ impl Seats {
         }
     }
 
+    /// The buttons that are held on a surface belong to the compositor now.
+    pub(crate) fn let_go(&mut self, on: SurfaceId) {
+        let mice = self.seats.iter_mut().flat_map(|seat| &mut seat.pointer);
+        mice.filter(|mouse| mouse.on == Some(on))
+            .for_each(|mouse| mouse.held = 0);
+    }
+
     /// Changes the shape of every pointer over a surface.
     pub(crate) fn set_cursor(&mut self, connection: &Connection, on: SurfaceId, cursor: Cursor) {
         let mice = self
