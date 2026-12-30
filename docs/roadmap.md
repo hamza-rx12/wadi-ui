@@ -568,6 +568,10 @@ and each painter only passes that on to its library. Every stored picture is com
 differ by at most 3 of 255. In 3,000 random runs nothing differed by more than 8, except for three
 values of up to 11 where a whole interface shrank to a few pixels.
 
+**The GPU is there for smooth motion.** The table above comes from a hidden session at 60 Hz. On the real
+display at 120 Hz the GPU needed 0.2 to 1.0 W more than the CPU. The rule stays, because the CPU has no
+time left there: it draws 36 pictures per second at 2880x800, and the GPU 120.
+
 **Emoji can keep a window on the CPU.** `vello_gpu` draws emoji that are stored as pictures only from an
 atlas, and only upright and up to 128 pixels. Otherwise it panics. Such frames are for the CPU.
 
@@ -617,8 +621,8 @@ the tables of Unicode, and from `resvg`. The feature `gpu` brings 37 more crates
 
 ## Known gaps
 
-- The GPU was tested on one computer, with AMD graphics at 60 Hz. Not on Intel, not on NVIDIA alone, and
-  not at 120 Hz.
+- The GPU was tested on one computer, with AMD graphics. Not on Intel, and not on NVIDIA alone.
+- On a real display at 120 Hz the GPU needs more power than the CPU, not less. The reason is not known.
 - With graphics of AMD and NVIDIA, starting the GPU loads both drivers, unless the app is started with
   `VK_DRIVER_FILES`.
 - After the GPU is gone, about 14 MiB more than before stay in the process, mostly for its driver. It

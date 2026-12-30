@@ -324,7 +324,7 @@ about 60 fps.
 
 **The size of the surface is the wrong question. What matters is whether pictures move.**
 For text and shapes, `vello_gpu` still prepares every shape on the CPU, so the GPU saves
-nothing. For scaled pictures it needs a third to a fifth of the power. This replaces the
+nothing. For scaled pictures it needed a third to a fifth of the power in this test. This replaces the
 earlier idea to use the GPU for anything large.
 
 An open GPU painter also costs memory: 16 MiB PSS more than the CPU painter for a 900x600
@@ -337,10 +337,14 @@ A window starts on the CPU. The automatic choice moves it to the GPU when all of
 hold, and back when they stop:
 
 1. Pictures are scaled, rotated or moved on every frame.
-2. They cover at least 400,000 physical pixels of what changes. At 600x400 the GPU saves almost
-   nothing. At 900x600 it saves 0.1 to 0.4 W, and most of the time of the processor.
+2. They cover at least 400,000 physical pixels of what changes. At 900x600 and 120 Hz the CPU needs
+   7.0 of the 8.3 ms of a frame, and the GPU leaves 7 ms of them free.
 3. The motion lasts for 250 ms. Most transitions are over by then.
 4. A GPU exists, has not failed in this session, and can draw the frame.
+
+**The reason is smooth motion, not power.** In hidden sessions at 60 Hz the GPU saved power. On a real
+display at 120 Hz it needed 0.2 to 1.0 W more, see [performance.md](performance.md). But there the CPU
+only managed 36 pictures per second at 2880x800.
 
 A window that is on the GPU stays there while half of that area moves, and for 500 ms without any
 motion. So it does not go back and forth. Each change of the painter draws the whole window once,
@@ -386,8 +390,8 @@ milestone, because it does not vary between runs, unlike power.
 
 ## Not known
 
-- One laptop with AMD graphics, on battery, at 60 Hz, in a hidden session. No other GPU, no
-  screen power and no 120 Hz.
+- One laptop with AMD graphics, on battery, and mostly at 60 Hz in a hidden session. No other GPU, and only
+  one short measurement on a real display at 120 Hz.
 - Another GPU renderer could be better at text than `vello_gpu`. None was compared.
 - The reactive benchmark covers labels. Real components do more per change.
 - The memory of rebuilding was not measured.

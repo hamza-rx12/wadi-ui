@@ -555,6 +555,24 @@ At 900x600 in a window of that size, the difference of 0.14 W is too small to co
 this one, with a program of its own, saw 0.43 W there, see [roadmap.md](roadmap.md). What both agree on is
 the time of the processor, which falls to less than a third, and that 2880x800 needs the GPU to be smooth.
 
+### On a real display at 120 Hz
+
+The same pictures in a window that fills the display of the computer, 2880x1800 with Hyprland, median of
+3 interleaved rounds. The power is compared with the same picture at rest. Up to 0.4 W are noise here.
+
+| Moving area | Painter | Power | Pictures per second | Processor per second |
+| --- | --- | --- | --- | --- |
+| 900x600 | CPU | +0.17 W (-0.18 to +0.20) | 119 | 832 ms |
+| | GPU | +0.59 W (+0.06 to +0.81) | 119, once 83 | 126 ms |
+| 2880x800 | CPU | +0.23 W (+0.15 to +0.32) | 36 | 947 ms |
+| | GPU | +1.03 W (+1.01 to +1.24) | 120 | 250 ms |
+| A panel with text, 2880x800 | CPU | none | 120 | 580 ms |
+
+**Here the GPU saves no power.** At 900x600 it needed 0.2 to 0.6 W more than the CPU in all three rounds,
+and at 2880x800 0.7 to 1.0 W more, for three times as many pictures. That is the opposite of the hidden
+sessions at 60 Hz. Whether it comes from the 120 Hz or from the real display is not known. What stays true
+is that the CPU cannot do it: 7.0 of the 8.3 ms of a frame are gone at 900x600.
+
 | Starting and ending, 201 times in one process | First | Last |
 | --- | --- | --- |
 | Memory of the GPU while it runs, at 900x600 | 21.9 MiB | 21.9 MiB |

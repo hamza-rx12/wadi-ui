@@ -1,6 +1,6 @@
 //! When the GPU draws, and how long it stays.
 //!
-//! It only saves energy while pictures move, see `docs/ui-model.md`. It starts on a thread of its own,
+//! It is only faster while pictures move, see `docs/ui-model.md`. It starts on a thread of its own,
 //! because that takes longer than a frame. Until then, and after any failure, the CPU draws.
 
 use std::sync::Arc;
@@ -13,8 +13,8 @@ use wadi_ui_render::{GpuError, GpuPainter, PixelOrder};
 
 use crate::messages::Waker;
 
-/// So many physical pixels of moving pictures are worth the GPU. At 600x400 it saves almost nothing, at
-/// 900x600 it saves power and most of the time of the processor.
+/// So many physical pixels of moving pictures are worth the GPU. At 900x600 and 120 Hz the CPU needs
+/// almost all of the time of a frame.
 const LARGE: u64 = 400_000;
 /// So long they have to move. Most transitions are over by then.
 const LASTING: Duration = Duration::from_millis(250);
@@ -29,7 +29,7 @@ const KEPT: Duration = Duration::from_secs(5);
 /// When a window is drawn on the GPU, see [`Window::use_gpu`](crate::Window::use_gpu).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum UseGpu {
-    /// While large pictures are scaled, turned or moved for some time. Only then it saves energy.
+    /// While large pictures are scaled, turned or moved for some time. Only then it is faster.
     #[default]
     WhenNeeded,
     /// Never.

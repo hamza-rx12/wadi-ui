@@ -5,8 +5,8 @@
 //! ```
 //!
 //! While they move, the GPU draws them. Some seconds after their window is closed it is gone, as the
-//! first window shows. Without the feature the processor draws, which looks the same and needs more
-//! power.
+//! first window shows. Without the feature the processor draws. It looks the same, but a large window is
+//! not smooth.
 
 use std::cell::RefCell;
 use std::error::Error;
