@@ -34,11 +34,12 @@ const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
 /// A GPU that needs longer for one picture hangs.
 const PATIENCE: Duration = Duration::from_secs(2);
 
-/// A picture stays in the memory of the GPU for so many frames without being drawn. Several windows
+/// Something stays in the memory of the GPU for so many frames without being drawn. Several windows
 /// can draw in turn.
 const KEPT_FRAMES: u64 = 60;
 
-/// So many windows of different sizes can draw in turn without new memory for each frame.
+/// So many windows of different sizes can draw in turn without new memory for each frame. While a
+/// window grows, it has another size each time.
 const MAX_TARGETS: usize = 3;
 
 /// Only emoji that are pictures are in the atlas. Other glyphs are drawn from their outlines.
@@ -87,6 +88,8 @@ pub struct GpuPainter {
 /// Memory for a picture on the GPU, and to read it from there.
 struct Target {
     size: (u32, u32),
+    /// The last frame that was drawn here.
+    frame: u64,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     pixels: wgpu::Buffer,
@@ -240,10 +243,15 @@ impl GpuPainter {
         self.device.destroy();
     }
 
-    /// Whether it can draw a frame. Very large windows are for the CPU, and so is text with emoji that
-    /// is turned or very large.
+    /// Whether it can draw a frame. Very large windows and pictures are for the CPU, and so is text with
+    /// emoji that is turned or very large.
     pub fn fits(&self, frame: &Frame<'_>) -> bool {
+        let limit = self.device.limits().max_texture_dimension_2d;
         let is_difficult = |command: &Command| {
+            if let Shape::Image { raster, .. } = &command.shape {
+                let pixels = raster.as_ref().and_then(Raster::pixels::<Pixmap>);
+                return pixels.is_some_and(|p| u32::from(p.width().max(p.height())) > limit);
+            }
             let Shape::Text(text) = &command.shape else {
                 return false;
             };
@@ -253,9 +261,7 @@ impl GpuPainter {
             let mut is_large = || sizes.any(|size| size * scale.abs() > MAX_EMOJI);
             text.glyphs.has_colors && (turn != 0.0 || is_large())
         };
-        let side = frame.width.max(frame.height);
-        side <= self.device.limits().max_texture_dimension_2d
-            && !frame.commands.iter().any(is_difficult)
+        frame.width.max(frame.height) <= limit && !frame.commands.iter().any(is_difficult)
     }
 
     /// Replaces the content of some areas of a buffer by the frame, as
@@ -283,6 +289,18 @@ impl GpuPainter {
         }
     }
 
+    /// The memory for a picture of this size. The others stay for a while.
+    fn take_target(&mut self, size: (u32, u32)) -> Target {
+        let now = self.scene.frame;
+        self.targets.retain(|t| now - t.frame <= KEPT_FRAMES);
+        if let Some(at) = self.targets.iter().position(|t| t.size == size) {
+            return self.targets.remove(at);
+        }
+        let too_many = (self.targets.len() + 1).saturating_sub(MAX_TARGETS);
+        self.targets.drain(..too_many);
+        Target::new(&self.device, size)
+    }
+
     fn draw(
         &mut self,
         frame: &Frame<'_>,
@@ -303,21 +321,15 @@ impl GpuPainter {
         let Some(copied) = parts.iter().copied().reduce(PixelRect::union) else {
             return Ok(());
         };
-        let target = match self.targets.iter().position(|t| t.size == (width, height)) {
-            Some(at) => self.targets.remove(at),
-            None => {
-                self.targets.truncate(MAX_TARGETS - 1);
-                Target::new(&self.device, (width, height))
-            }
-        };
-
+        self.scene.frame += 1;
+        let mut target = self.take_target((width, height));
+        target.frame = self.scene.frame;
         let canvas = &mut self.scene.canvas;
         // `check` made sure that it fits.
         canvas.scene.reset_with(ResetOptions {
             size: Some((width as u16, height as u16)),
             shrink: false,
         });
-        self.scene.frame += 1;
         self.scene.canvas.pictures.begin();
         self.scene.draw_all(frame.commands, whole, whole);
 
@@ -393,6 +405,7 @@ impl Target {
         });
         Self {
             size,
+            frame: 0,
             view: texture.create_view(&Default::default()),
             texture,
             pixels,
@@ -635,6 +648,67 @@ mod tests {
             let result = gpu.paint(&frame, &all, PixelOrder::Bgra, &mut buffer);
             assert!(result.is_err());
             assert!(buffer.iter().all(|byte| *byte == 9));
+        }
+    }
+
+    #[test]
+    fn windows_of_several_sizes_keep_their_memory_for_a_while() {
+        let Some(mut gpu) = gpu() else { return };
+        let mut draw = |width: u32| {
+            let size = (width, 20);
+            let commands = [page(size, Color::rgb(9, 8, 7))];
+            let all = Areas::whole(size.0, size.1);
+            let mut buffer = vec![0; width as usize * 20 * 4];
+            let frame = frame(size, &commands, &all);
+            gpu.paint(&frame, &all, PixelOrder::Rgba, &mut buffer)
+                .unwrap();
+            assert!(
+                buffer
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| *p == [9, 8, 7, 255])
+            );
+            let sizes = gpu.targets.iter().map(|target| target.size.0);
+            sizes.collect::<Vec<_>>()
+        };
+        assert_eq!(draw(10), [10]);
+        assert_eq!(draw(20), [10, 20]);
+        assert_eq!(draw(10), [20, 10]);
+        // The oldest go first.
+        assert_eq!(draw(30), [20, 10, 30]);
+        assert_eq!(draw(40), [10, 30, 40]);
+        for _ in 0..KEPT_FRAMES + 1 {
+            draw(40);
+        }
+        assert_eq!(draw(40), [40]);
+    }
+
+    #[test]
+    fn what_is_too_large_or_too_difficult_is_for_the_cpu() {
+        let Some(gpu) = gpu() else { return };
+        let limit = gpu.device.limits().max_texture_dimension_2d;
+        let all = Areas::default();
+        assert!(gpu.fits(&frame((limit, 9), &[], &all)));
+        assert!(!gpu.fits(&frame((9, limit + 1), &[], &all)));
+        let picture = |width: u32| {
+            let rect = PixelRect {
+                left: 0,
+                top: 0,
+                right: 9,
+                bottom: 9,
+            };
+            let raster = crate::raster((width, 1), vec![255; width as usize * 4]);
+            let shape = Shape::Image {
+                rect,
+                raster: Some(raster.unwrap()),
+                tint: None,
+            };
+            [Command::new(shape, rect)]
+        };
+        assert!(gpu.fits(&frame((9, 9), &picture(limit), &all)));
+        if limit < wadi_ui_core::MAX_PIXELS {
+            assert!(!gpu.fits(&frame((9, 9), &picture(limit + 1), &all)));
         }
     }
 
