@@ -15,7 +15,7 @@ kept outside of this repository.
 | U08 | Images and icons | Done |
 | U09 | Animation | Done |
 | U10 | Scrolling and long lists | Done |
-| U11 | A text field | Ready for review |
+| U11 | A text field | Done |
 
 U12 to U15 follow: the GPU, desktop windows, accessibility and the first release.
 
