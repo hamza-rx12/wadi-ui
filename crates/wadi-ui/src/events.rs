@@ -565,6 +565,31 @@ mod tests {
     use super::compositor::{Compositor, EVERYTHING};
     use super::*;
 
+    /// Whoever started the program allowed it to come forward, but only once.
+    #[test]
+    fn the_first_window_uses_the_permission_of_the_start() {
+        let app = App::without_system_fonts();
+        let (mut compositor, socket) = Compositor::new(EVERYTHING);
+        compositor.during(|| app.connect_to(socket)).unwrap();
+        let tell = |wayland: &mut Wayland| wayland.use_token("the start".to_owned());
+        app.events().wayland.borrow_mut().iter_mut().for_each(tell);
+        for index in 0..2 {
+            let _window = app.open(&WindowOptions::default()).unwrap();
+            for _ in 0..5 {
+                app.turn(Some(Duration::ZERO)).unwrap();
+                compositor.turn();
+            }
+            assert_eq!(compositor.desk.forward.len(), index);
+            compositor.desk.configure(index, 0, 0, &[]);
+            for _ in 0..5 {
+                app.turn(Some(Duration::ZERO)).unwrap();
+                compositor.turn();
+            }
+            assert_eq!(compositor.desk.forward, [(0, "the start".to_owned())]);
+        }
+        assert_eq!(compositor.desk.mistakes, [""; 0]);
+    }
+
     #[test]
     fn a_window_at_rest_keeps_one_picture() {
         let app = App::without_system_fonts();

@@ -11,6 +11,8 @@ mod fonts;
 mod random;
 #[path = "../../../tests/support/session.rs"]
 mod session;
+#[path = "../../../tests/support/stored.rs"]
+mod stored;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -21,8 +23,8 @@ use compositor::{
 use random::Random;
 use session::{Session, options};
 use wadi_ui::{
-    BoxStyle, Color, Cursor, ElementId, Event, Field, Headless, Length, Look, PopupOptions,
-    Property, Reply, Theme, Viewport, Window, WindowOptions, WindowState,
+    BoxStyle, Color, Cursor, ElementId, Event, Field, Headless, Length, Look, Picture,
+    PopupOptions, Property, Reply, Theme, Viewport, Window, WindowOptions, WindowState,
 };
 
 /// GNOME draws no title bars.
@@ -495,6 +497,41 @@ fn windows_come_forward() {
     let dialog = desk.window.open_dialog(&options(100, 100)).unwrap();
     desk.session.settle();
     assert!(dialog.is_open());
+}
+
+/// The bar, the round corners and the shadow, for somebody who looks at the stored pictures.
+#[test]
+fn frames_look_right() {
+    let dark = ("frame-dark", Look::dark(), vec![ACTIVATED]);
+    let away = ("frame-light-inactive", Look::light(), vec![]);
+    let full = (
+        "frame-light-maximized",
+        Look::light(),
+        vec![ACTIVATED, MAXIMIZED],
+    );
+    for (name, look, states) in [dark, away, full] {
+        let mut session = Session::new(BARE);
+        let window = session.open(&WindowOptions {
+            title: "Notes".to_owned(),
+            ..options(200, 90)
+        });
+        window.tree(|tree| Theme::new(look).frame(tree, &window).unwrap());
+        session.compositor.desk.rescale(0, 192);
+        session.compositor.desk.configure(0, 200, 90, &states);
+        session.settle();
+        let surface = &session.compositor.desk.surfaces[0];
+        let mut pixels = surface.screen.clone();
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+        }
+        let (width, height) = (surface.size.0 as u32, surface.size.1 as u32);
+        let picture = Picture {
+            width,
+            height,
+            pixels: &pixels,
+        };
+        stored::assert_is_stored(name, picture);
+    }
 }
 
 /// The colours change, and nothing else does.
