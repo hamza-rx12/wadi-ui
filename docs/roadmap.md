@@ -18,7 +18,6 @@ kept outside of this repository.
 | U11 | A text field | Done |
 | U12 | The GPU, only while it is worth it | Done |
 | U13 | Complete windows on every desktop | Done |
-
 | U13b | Writing several lines, and dragging | Done |
 
 Between U13 and U13b came a friendlier API, `Ui`. U14 and U15 follow: accessibility, and the first release.

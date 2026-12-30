@@ -674,6 +674,8 @@ a hidden Sway at scale 1.6, power saver:
 | The stripped program | 6.22 MB | 6.33 MB |
 
 - The limit is 12 MiB, so this is still over it.
+- 17 faults were put into the code for dragging and for many lines on purpose. The tests missed 4 at first. Two
+  of these were in code that did nothing, which is gone, and better tests notice the other two.
 
 ## Building with Ui
 

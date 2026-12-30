@@ -616,14 +616,10 @@ impl DataDeviceHandler for State {
 
     fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
 
-    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice) {
-        let Some(mut over) = self.clipboards.over.take() else {
+    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
+        let Some(over) = self.clipboards.over.take() else {
             return;
         };
-        // This one knows that it was dropped, so it can still be asked when the drag is over.
-        if let Some(offer) = self.seats.dragged_over(device) {
-            over.offer = offer;
-        }
         self.events.push(Event::Input(over.surface, Input::Drop));
         if let Some(old) = self.clipboards.dropped.replace(over) {
             old.offer.destroy();

@@ -174,7 +174,6 @@ impl App {
                 | Input::KeyUp(_)
                 | Input::Modifiers(_)
                 | Input::Active(_)
-                | Input::DragLeave
                 | Input::Drop
                 | Input::Receive(..) => Some(window),
                 Input::ButtonDown(..) => {

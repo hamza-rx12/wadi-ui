@@ -20,6 +20,7 @@ use compositor::{EVERYTHING, keymap};
 use random::Random;
 use session::{Session, options};
 use wadi_ui::{Content, ElementId, Kinds, Signal, States, Theme, Window};
+use wayland_server::Resource;
 
 /// What a file manager offers.
 const FILES: [&str; 3] = ["text/plain;charset=utf-8", "text/uri-list", "image/png"];
@@ -366,8 +367,11 @@ fn a_window_takes_what_it_gave() {
         desk.press(CARD);
         desk.pull((CARD.0 + 20.0, CARD.1));
         desk.drag_in(PAGE, &[]);
+        let source = desk.session.compositor.desk.dragging.source.clone();
         assert!(desk.let_go());
         assert_eq!(desk.got.take(), [given()]);
+        // Nobody needs it any more, so the window gives it back.
+        assert!(!source.unwrap().is_alive());
         assert_eq!(desk.counts(), (turn, 0));
         assert!(desk.session.compositor.desk.dragging.source.is_none());
     }

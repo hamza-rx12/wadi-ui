@@ -457,11 +457,18 @@ fn random_changes_draw_the_same_as_a_new_field() {
     ];
     for seed in 0..seeds(40) {
         let mut random = Random(seed);
-        let width = 60.0 + random.below(200) as f32;
+        let mut width = 60.0 + random.below(200) as f32;
         let scale = [1.0, 1.25, 2.0][random.below(3)];
         let mut desk = Desk::with("", width, scale, lines());
         for step in 0..40 {
-            match random.below(8) {
+            match random.below(9) {
+                8 => {
+                    width = 60.0 + random.below(200) as f32;
+                    let field = desk.field;
+                    let width = Length::Px(width);
+                    desk.tree().set(field, Property::Width, width).unwrap();
+                    desk.draw();
+                }
                 0..=3 => desk.enter(random.pick(&PARTS)),
                 4 => {
                     let at = (random.below(300) as f64, random.below(100) as f64);
