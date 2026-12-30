@@ -14,8 +14,11 @@ use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
 use crate::App;
 
-/// No answer to our questions is as long as this.
+/// No answer to our questions is as long as this. Longer messages are left out.
 const MAX_MESSAGE: usize = 64 * 1024;
+
+/// D-Bus allows no longer ones.
+const LONGEST: usize = 128 * 1024 * 1024;
 
 /// The kinds of messages that arrive.
 pub(crate) const ANSWER: u8 = 2;
@@ -34,7 +37,7 @@ pub(crate) trait Topic {
     /// The first questions, one [`call`] after the other.
     fn questions(&self) -> Vec<u8>;
 
-    /// Hears a message, and returns what to ask then. `None` ends the conversation.
+    /// Hears a message, and returns what to ask then. `None` means that it makes no sense, so it is left out.
     fn hear(&mut self, message: &Message<'_>) -> Option<Vec<u8>>;
 
     /// Whether every question has an answer.
@@ -114,6 +117,8 @@ fn unescape(text: &[u8]) -> Option<Vec<u8>> {
 struct Bus<T> {
     topic: T,
     arrived: Vec<u8>,
+    /// How much of the next bytes belongs to a message that is too long.
+    left_out: usize,
     is_welcome: bool,
 }
 
@@ -122,6 +127,7 @@ impl<T: Topic> Bus<T> {
         Self {
             topic,
             arrived: Vec::new(),
+            left_out: 0,
             is_welcome: false,
         }
     }
@@ -173,14 +179,28 @@ impl<T: Topic> Bus<T> {
                 return None;
             }
         }
-        while let Some(length) = length(&self.arrived)? {
+        // Every program of the session can send us something, so a strange message is no reason to stop.
+        loop {
+            let gone = self.left_out.min(self.arrived.len());
+            self.arrived.drain(..gone);
+            self.left_out -= gone;
+            let Some(length) = length(&self.arrived)? else {
+                return Some(());
+            };
+            if length > MAX_MESSAGE {
+                self.left_out = length;
+                continue;
+            }
+            if self.arrived.len() < length {
+                return Some(());
+            }
             let message: Vec<_> = self.arrived.drain(..length).collect();
-            let more = self.topic.hear(&Message::read(&message)?)?;
-            if !more.is_empty() {
+            let message = Message::read(&message);
+            let more = message.and_then(|message| self.topic.hear(&message));
+            if let Some(more) = more.filter(|more| !more.is_empty()) {
                 socket.write_all(&more).ok()?;
             }
         }
-        Some(())
     }
 }
 
@@ -236,8 +256,7 @@ pub(crate) fn without_start(mut message: Vec<u8>) -> Vec<u8> {
     message
 }
 
-/// The length of the first message, if it has arrived completely. The outer `None` means that this
-/// cannot be one.
+/// The length of the first message, if its start has arrived. The outer `None` means that this cannot be one.
 fn length(bytes: &[u8]) -> Option<Option<usize>> {
     let Some(start) = bytes.first_chunk::<16>() else {
         return Some(None);
@@ -245,11 +264,10 @@ fn length(bytes: &[u8]) -> Option<Option<usize>> {
     let is_little = is_little(start[0])?;
     let number = |at: usize| Reader::number_at(start, at, is_little).map(|n| n as usize);
     let (body, fields) = (number(4)?, number(12)?);
-    if body > MAX_MESSAGE || fields > MAX_MESSAGE {
+    if body > LONGEST || fields > LONGEST {
         return None;
     }
-    let length = (16 + fields).next_multiple_of(8) + body;
-    Some((bytes.len() >= length).then_some(length))
+    Some(Some((16 + fields).next_multiple_of(8) + body))
 }
 
 fn is_little(mark: u8) -> Option<bool> {

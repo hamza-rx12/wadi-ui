@@ -1,6 +1,8 @@
 //! The other side of a conversation, for all tests of topics.
 
+use std::cell::RefCell;
 use std::os::unix::net::UnixStream;
+use std::rc::Rc;
 
 use super::*;
 
@@ -118,6 +120,65 @@ fn reads_addresses() {
     assert_eq!(hidden.as_abstract_name(), Some(&b"/tmp/x"[..]));
 }
 
+/// Remembers the names of the signals.
+struct Log(Rc<RefCell<Vec<String>>>);
+
+impl Topic for Log {
+    fn rules(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn questions(&self) -> Vec<u8> {
+        Vec::new()
+    }
+
+    fn hear(&mut self, message: &Message<'_>) -> Option<Vec<u8>> {
+        let member = message.member.unwrap_or("nothing");
+        self.0.borrow_mut().push(member.to_owned());
+        Some(Vec::new())
+    }
+
+    fn is_answered(&self) -> bool {
+        true
+    }
+}
+
+/// Every program of the session can send us something. That must not end the conversation, and nothing of it is
+/// kept.
+#[test]
+fn strange_messages_are_left_out() {
+    let (ours, theirs) = UnixStream::pair().unwrap();
+    ours.set_nonblocking(true).unwrap();
+    theirs.set_nonblocking(true).unwrap();
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let mut bus = Bus::new(Log(Rc::clone(&log)));
+    bus.is_welcome = true;
+    let mut say = |mut words: &[u8]| {
+        while !words.is_empty() {
+            let count = (&theirs).write(words).unwrap_or_default();
+            words = &words[count..];
+            assert!(bus.read(&ours).is_continue(), "the conversation is over");
+            assert!(bus.arrived.len() < 2 * MAX_MESSAGE, "it keeps too much");
+        }
+    };
+    say(&message(4, None, "First", b"", true));
+    // Longer than anything that we ask for.
+    say(&message(1, None, "Long", &vec![b'x'; 3_000_000], true));
+    say(&message(4, None, "Second", b"", false));
+    // A field that nobody knows, with a value that is a list.
+    let mut odd = message(4, None, "", b"", true);
+    odd[12] = 16;
+    odd.extend([200, 2, b'a', b'y', 0, 0, 0, 0, 1, 0, 0, 0, 9, 0, 0, 0]);
+    say(&odd);
+    say(&message(4, None, "Third", b"", true));
+    assert_eq!(*log.borrow(), ["First", "Second", "Third"]);
+    // But no message can be longer than this, so the other side does not speak D-Bus.
+    let mut wrong = message(4, None, "", b"", true);
+    wrong[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    (&theirs).write_all(&wrong).unwrap();
+    assert!(bus.read(&ours).is_break());
+}
+
 /// Whatever is damaged, nothing panics.
 #[test]
 fn reads_damaged_messages() {
@@ -127,7 +188,7 @@ fn reads_damaged_messages() {
             let mut bytes = good.clone();
             bytes[at] = byte;
             if let Some(Some(length)) = length(&bytes)
-                && let Some(message) = Message::read(&bytes[..length])
+                && let Some(message) = bytes.get(..length).and_then(Message::read)
             {
                 let mut body = message.body;
                 let _ = (body.text(), body.number_inside());

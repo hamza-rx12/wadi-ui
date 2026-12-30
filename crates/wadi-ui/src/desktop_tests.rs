@@ -196,7 +196,7 @@ fn without_an_answer_it_goes_on() {
 }
 
 #[test]
-fn nonsense_ends_the_conversation() {
+fn nonsense_changes_nothing() {
     let good = message(2, Some(ASK), "", &value(1, false, true), true);
     let mut wrong_kind = good.clone();
     let at = wrong_kind.len() - 8;
@@ -207,14 +207,20 @@ fn nonsense_ends_the_conversation() {
     long[12..16].copy_from_slice(&(64 * 1024 + 1_u32).to_le_bytes());
     let mut first = good.clone();
     first[0] = b'x';
-    for bytes in [wrong_kind, huge, long, first] {
+    // After the last two, nobody knows where the next message begins.
+    for (bytes, goes_on) in [
+        (wrong_kind, true),
+        (long, true),
+        (huge, false),
+        (first, false),
+    ] {
         let (app, preferences) = follow(move |socket| {
             let mut server = greet(socket);
             server.say(&bytes);
             std::mem::forget(server.socket);
         });
         assert_eq!(known(&preferences), NOTHING);
-        assert!(!is_listening(&app));
+        assert_eq!(is_listening(&app), goes_on);
     }
     let (app, _) = follow(|mut socket| {
         socket.write_all(b"REJECTED EXTERNAL\r\n").unwrap();
