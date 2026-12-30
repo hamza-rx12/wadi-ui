@@ -3,7 +3,8 @@
 #
 # 1. The core depends on a crate that is not on its list, on a window system or on a painter.
 # 2. Any crate depends on Lua, D-Bus or the shell.
-# 3. A type of another library shows in the public API of a crate.
+# 3. A crate for the GPU is there without the feature `gpu`.
+# 4. A type of another library shows in the public API of a crate.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -44,6 +45,11 @@ for crate in $crates; do
         refuse "$crate" "$list" "$painters" 'depends on a painter'
     fi
 done
+
+# What applications without the feature `gpu` compile.
+list=$(cargo tree --locked --package wadi-ui --edges normal,build --prefix none --format '{p}' |
+    cut -d ' ' -f 1 | sort -u)
+refuse wadi-ui "$list" 'vello_gpu|wgpu|ash|naga' 'needs a crate for the GPU without the feature'
 
 if ((failed)); then
     exit 1

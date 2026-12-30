@@ -41,6 +41,9 @@ printf '\n[dev-dependencies]\n' >>"$work/window-system-in-core-tests/crates/wadi
 depend window-system-in-core-tests wadi-ui-core wayland-client dev-dependencies
 copy lua
 depend lua wadi-ui mlua dependencies
+copy gpu-without-feature
+sed -i 's/^wgpu = { workspace = true, optional = true }/wgpu.workspace = true/; s/, "dep:wgpu"//' \
+    "$work/gpu-without-feature/crates/wadi-ui-render/Cargo.toml"
 copy type-in-api
 depend type-in-api wadi-ui-render hidden dependencies
 echo 'pub fn leak() -> hidden::Leak { hidden::Leak }' \
@@ -50,6 +53,7 @@ pids=()
 expect painter-in-core 'not on its list: tiny-skia' & pids+=($!)
 expect window-system-in-core-tests 'depends on a window system: wayland-client' & pids+=($!)
 expect lua 'belongs to applications: mlua' & pids+=($!)
+expect gpu-without-feature 'for the GPU without the feature: ' & pids+=($!)
 expect type-in-api 'wadi_ui_render shows hidden::Leak in its public API' & pids+=($!)
 failed=0
 for pid in "${pids[@]}"; do
