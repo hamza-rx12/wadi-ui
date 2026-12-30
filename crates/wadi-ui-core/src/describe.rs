@@ -22,8 +22,6 @@ pub enum Setting {
     /// Whether it is the one that was chosen, like a row of a list. While the list has the focus, a reader
     /// reads the chosen row.
     Chosen(bool),
-    /// Whether what belongs to it is shown, like the menu of a button.
-    Open(bool),
     /// A number between two others. If somebody sets it from outside, the element gets
     /// [`Event::Set`](crate::Event::Set).
     Number {

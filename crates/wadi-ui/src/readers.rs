@@ -490,7 +490,6 @@ fn node(one: &Description, outline: &Outline) -> Node {
     match one.setting {
         Some(Setting::On(is_on)) => node.set_toggled(Toggled::from(is_on)),
         Some(Setting::Chosen(is_chosen)) => node.set_selected(is_chosen),
-        Some(Setting::Open(is_open)) => node.set_expanded(is_open),
         Some(Setting::Number {
             now,
             min,

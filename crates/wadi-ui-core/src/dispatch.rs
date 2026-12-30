@@ -485,7 +485,7 @@ impl View {
             // These fail only for elements that cannot do it.
             Action::Show => drop(self.tree.scroll_into_view(element)),
             Action::Select(from, to) if self.tree.is_enabled(element) => {
-                drop(self.tree.select_shown(element, from, to));
+                let _ = self.tree.select_shown(element, from, to);
             }
             Action::Set(_) | Action::Select(..) => {}
         }
