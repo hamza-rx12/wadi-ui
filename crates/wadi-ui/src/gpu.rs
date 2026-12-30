@@ -53,6 +53,8 @@ impl Policy {
     /// pictures. If the application announced them, they do not have to last.
     pub(crate) fn wants_gpu(&mut self, now: Duration, moving: u64, is_announced: bool) -> bool {
         let pause = self.seen.map(|seen| now.saturating_sub(seen));
+        // Nobody asks while a window rests, so what was true before a rest may be long over.
+        self.on_gpu &= pause.is_some_and(|pause| pause <= PATIENCE);
         // One that hardly changes its size must not cross a single limit all the time.
         let enough = if self.on_gpu { LARGE / 2 } else { LARGE };
         if moving >= enough {
@@ -62,8 +64,6 @@ impl Policy {
             self.seen = Some(now);
             let lasts = is_announced || now.saturating_sub(self.since) >= LASTING;
             self.on_gpu |= lasts;
-        } else {
-            self.on_gpu &= pause.is_some_and(|pause| pause <= PATIENCE);
         }
         self.on_gpu
     }
@@ -341,8 +341,13 @@ mod tests {
         assert!(!policy.wants_gpu(at(1090), LARGE, false));
         assert!(!policy.wants_gpu(at(1180), LARGE, false));
         assert!(policy.wants_gpu(at(1270), LARGE, false));
-        // The window rested. A small change after that is for the CPU.
-        assert!(!policy.wants_gpu(at(3000), 10, false));
+        // The window rested. What comes after that has to last again.
+        assert!(!policy.wants_gpu(at(3000), LARGE, false));
+        assert!(!policy.wants_gpu(at(3090), LARGE, false));
+        assert!(!policy.wants_gpu(at(3180), LARGE, false));
+        assert!(policy.wants_gpu(at(3270), LARGE, false));
+        // A small change after a rest is for the CPU.
+        assert!(!policy.wants_gpu(at(5000), 10, false));
     }
 
     #[test]
