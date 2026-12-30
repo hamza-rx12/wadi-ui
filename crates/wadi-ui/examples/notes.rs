@@ -10,9 +10,9 @@
 //! removes the one that is open. Ctrl+N adds one from everywhere, and its title can be written at
 //! once. Ctrl+F looks for a word, and Escape shows all notes again. The menu of the page changes the
 //! text or removes the note, and a right click on a note does too. A dialog asks before a note is
-//! gone. The colours follow the desktop, and where that draws no title bar, the app does. Whoever rests on the button for a
-//! new note sees its shortcut. Notes fade and grow when they come, shrink when they go, and the
-//! others make room. If there are more than fit, the list scrolls.
+//! gone. The colours follow the desktop, and where that draws no title bar, the app does. Whoever
+//! rests on the button for a new note sees its shortcut. Notes fade and grow when they come, shrink
+//! when they go, and the others make room. If there are more than fit, the list scrolls.
 //!
 //! For the picture it also presses the button for a new note, and prints what that updates and
 //! how much of the picture it draws again.
@@ -25,10 +25,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use wadi_ui::{
-    Align, App, BoxStyle, Button, Color, ColorScheme, Cursor, Curve, Derived, Direction, ElementId,
-    Event, Field, FocusRing, Headless, Image, Input, Insets, Justify, Key, KeyCode, Length, Look,
-    Menu, Modifiers, Motion, PopupOptions, Property, Reply, Role, Shortcut, Signal, TextStyle,
-    Theme, Tree, TreeError, Viewport, Window, WindowOptions,
+    Align, App, Button, Color, Cursor, Curve, Derived, Direction, Element, Event, Field, Headless,
+    Image, Input, Insets, Justify, Key, KeyCode, Look, Menu, Modifiers, Motion, PopupOptions,
+    Property, Reply, Role, Shortcut, Signal, States, TextStyle, Theme, Ui, Viewport, Window,
+    WindowOptions, clone,
 };
 
 const SIZE: (u32, u32) = (560, 360);
@@ -61,6 +61,11 @@ fn shade(look: &Look, a: u8) -> Color {
         a,
         ..look.on_surface
     }
+}
+
+/// The lines between things and around them.
+fn line(look: &Look) -> Color {
+    shade(look, 50)
 }
 
 /// How a note comes and goes, and how the others make room.
@@ -119,13 +124,9 @@ struct Notes {
 
 impl Notes {
     fn new(app: &App) -> Self {
-        let look = app.color_scheme().map(|scheme| match scheme {
-            ColorScheme::Light => light(),
-            ColorScheme::Dark => dark(),
-        });
         let notes = Self {
             app: app.clone(),
-            theme: Theme::following(app.derived(look)),
+            theme: Theme::light_or_dark(app, light(), dark()),
             search: app.signal(String::new()),
             is_new: Rc::default(),
             all: app.signal(Vec::new()),
@@ -193,81 +194,61 @@ impl Notes {
 
     /// Asks in a dialog before a note is gone.
     fn ask_to_remove(&self, id: usize, window: Option<&Window>) {
-        let note = self
-            .all
-            .with(|all| all.iter().find(|note| note.id == id).cloned());
-        let (Some(note), Some(window)) = (note, window) else {
+        let find = |all: &Vec<Note>| all.iter().find(|note| note.id == id).cloned();
+        let (Some(note), Some(window)) = (self.all.with(find), window) else {
             return self.remove(id);
         };
-        let size = (300, 140);
-        let opened = window.open_dialog(&WindowOptions {
-            title: "Remove a note".to_owned(),
-            app_id: "wadi-ui.notes".to_owned(),
-            size,
-            min_size: Some(size),
-            max_size: Some(size),
-            ..WindowOptions::default()
-        });
-        let built = opened.map(|dialog| dialog.tree(|tree| self.question(tree, &dialog, &note)));
-        match built {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => eprintln!("no dialog: {error}"),
-            Err(error) => eprintln!("no dialog: {error}"),
+        if let Err(error) = self.question(&note, window) {
+            eprintln!("no dialog: {error}");
         }
     }
 
-    fn question(&self, tree: &mut Tree, dialog: &Window, note: &Note) -> Result<(), TreeError> {
-        let theme = &self.theme;
-        let content = theme.frame(tree, dialog)?;
-        let style = BoxStyle {
-            grow: 1.0,
-            direction: Direction::Column,
-            justify: Justify::SpaceBetween,
-            padding: Insets::all(20.0),
-            ..BoxStyle::default()
-        };
-        tree.set_style(content, style)?;
-        let words = match note.title.get() {
+    fn question(&self, note: &Note, window: &Window) -> Result<(), Box<dyn Error>> {
+        let size = (300, 140);
+        let dialog = window.open_dialog(&WindowOptions {
+            app_id: "wadi-ui.notes".to_owned(),
+            min_size: Some(size),
+            max_size: Some(size),
+            ..WindowOptions::new("Remove a note", size)
+        })?;
+        let question = match note.title.get() {
             title if title.is_empty() => "Remove this note?".to_owned(),
             title => format!("Remove \u{201c}{title}\u{201d}?"),
         };
-        let words = tree.add_label(content, &words, text(14.0))?;
-        theme.bind(tree, words, Property::TextColor, |look| look.on_surface)?;
-        let buttons = BoxStyle {
-            justify: Justify::End,
-            gap: 8.0,
-            ..BoxStyle::default()
-        };
-        let buttons = tree.add(content, buttons)?;
-        let keep = theme.button(tree, buttons, "Keep")?;
-        let remove = theme.button(tree, buttons, "Remove")?;
-        let (this, id, window) = (self.clone(), note.id, dialog.clone());
-        tree.on_click(remove, move || {
-            window.close();
-            this.remove(id);
+        let (notes, id) = (self.clone(), note.id);
+        dialog.build(&self.theme, |ui| {
+            let page = ui.column().grow(1).padding(20);
+            page.justify(Justify::SpaceBetween).children(|ui| {
+                ui.label(question).font_size(14);
+                ui.row().justify(Justify::End).gap(8).children(|ui| {
+                    ui.button("Keep")
+                        .on_click(clone!(dialog => move || dialog.close()))
+                        .focus();
+                    ui.button("Remove").on_click(clone!(dialog => move || {
+                        dialog.close();
+                        notes.remove(id);
+                    }));
+                });
+            });
+            let escape = Shortcut {
+                modifiers: Modifiers::NONE,
+                key: KeyCode::Escape,
+            };
+            ui.shortcut(escape, clone!(dialog => move || dialog.close()));
         })?;
-        let window = dialog.clone();
-        tree.on_click(keep, move || window.close())?;
-        let window = dialog.clone();
-        let escape = Shortcut {
-            modifiers: Modifiers::NONE,
-            key: KeyCode::Escape,
-        };
-        tree.on_shortcut(escape, move || window.close());
-        tree.focus(Some(keep))
+        Ok(())
     }
 
     /// What somebody can do with a note.
     fn menu(&self, id: usize, window: &Window) -> Menu {
         let mut sizes = Menu::new();
         for (name, size) in [("Small", 12.0), ("Normal", 14.0), ("Large", 20.0)] {
-            let signal = self.size.clone();
-            sizes = sizes.item(name, move || signal.set(size));
+            sizes = sizes.item(name, self.size.setter(size));
         }
         let (copy, remove, window) = (self.clone(), self.clone(), window.clone());
         let pages = r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="6" y="5" width="8" height="9" rx="1"/><path d="M4 11H2V2H10V3"/></svg>"#;
         let bin = r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4H14 M6 2H10 M4 6L5 14H11L12 6 M8 6V12"/></svg>"#;
-        let text = self.theme.with(|look| look.on_surface);
+        let text = self.theme.with(Look::on_surface);
         Menu::new()
             .item_with_icon("Make a copy", Image::svg(pages, text), move || {
                 copy.copy(id)
@@ -277,6 +258,13 @@ impl Notes {
             .item_with_icon("Remove", Image::svg(bin, text), move || {
                 remove.ask_to_remove(id, Some(&window));
             })
+    }
+
+    fn show_menu(&self, id: usize, window: Option<&Window>, options: PopupOptions) {
+        let open = |window| self.theme.open_menu(window, options, self.menu(id, window));
+        if let Some(Err(error)) = window.map(open) {
+            eprintln!("no menu: {error}");
+        }
     }
 }
 
@@ -291,47 +279,25 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         None => {
             let window = app.open(&WindowOptions {
-                title: "Notes".to_owned(),
                 app_id: "wadi-ui.notes".to_owned(),
-                size: SIZE,
                 min_size: Some((360, 240)),
-                ..WindowOptions::default()
+                ..WindowOptions::new("Notes", SIZE)
             })?;
-            window.tree(|tree| {
-                let content = notes.theme.frame(tree, &window)?;
-                build(&app, tree, content, &notes, Some(&window))
-            })?;
+            window.build(&notes.theme, |ui| build(ui, &notes, Some(&window)))?;
             Ok(app.run()?)
         }
     }
 }
 
 /// Everything in the window. Without one, there are no menus.
-fn build(
-    app: &App,
-    tree: &mut Tree,
-    root: ElementId,
-    notes: &Notes,
-    window: Option<&Window>,
-) -> Result<(), TreeError> {
-    tree.set_focus_ring(Some(FocusRing {
-        color: light().accent,
-        ..FocusRing::default()
-    }));
-    let add = notes.clone();
+fn build(ui: &mut Ui<'_>, notes: &Notes, window: Option<&Window>) {
     let new_note = Shortcut::new(Modifiers::CTRL, 'n');
-    tree.on_shortcut(new_note, move || add.add_and_open());
-    sidebar(tree, root, notes, window)?;
-    let separator = BoxStyle {
-        width: Length::Px(1.0),
-        ..BoxStyle::default()
-    };
-    let separator = tree.add(root, separator)?;
-    let line = |look: &Look| shade(look, 50);
-    notes
-        .theme
-        .bind(tree, separator, Property::Background, line)?;
-    page(app, tree, root, notes, window)
+    ui.shortcut(new_note, clone!(notes => move || notes.add_and_open()));
+    ui.row().grow(1).children(|ui| {
+        sidebar(ui, notes, window);
+        ui.row().width(1).background(line);
+        page(ui, notes, window);
+    });
 }
 
 /// Writes a picture without a window.
@@ -339,11 +305,7 @@ fn picture(app: &App, notes: &Notes, path: &str, scale: f64) -> Result<(), Box<d
     let mut ui = Headless::new(app, Viewport::new(SIZE.0, SIZE.1, scale)?);
     // It shows what is there in the end.
     app.reduce_motion(true);
-    let tree = ui.tree_mut();
-    let root = tree.root();
-    let window = |look: &Look| look.surface;
-    notes.theme.bind(tree, root, Property::Background, window)?;
-    build(app, tree, root, notes, None)?;
+    ui.build(&notes.theme, |ui| build(ui, notes, None))?;
     ui.draw()?;
 
     app.wait_for_images();
@@ -383,327 +345,208 @@ fn picture(app: &App, notes: &Notes, path: &str, scale: f64) -> Result<(), Box<d
     Ok(())
 }
 
-fn sidebar(
-    tree: &mut Tree,
-    parent: ElementId,
-    notes: &Notes,
-    window: Option<&Window>,
-) -> Result<(), TreeError> {
-    let side = BoxStyle {
-        width: Length::Px(180.0),
-        shrink: 0.0,
-        direction: Direction::Column,
-        // The scrollbar is where the space on the right would be.
-        padding: Insets {
-            right: 0.0,
-            ..Insets::all(12.0)
-        },
-        gap: 8.0,
-        ..BoxStyle::default()
+fn sidebar(ui: &mut Ui<'_>, notes: &Notes, window: Option<&Window>) {
+    // The scrollbar is where the space on the right would be.
+    let inside = Insets {
+        right: 0.0,
+        ..Insets::all(12.0)
     };
-    let side = tree.add(parent, side)?;
-    let theme = &notes.theme;
-    theme.bind(tree, side, Property::Background, |look| shade(look, 22))?;
-    let head = BoxStyle {
-        direction: Direction::Column,
-        padding: Insets {
-            right: 12.0,
-            ..Insets::default()
-        },
-        gap: 8.0,
-        shrink: 0.0,
-        ..BoxStyle::default()
-    };
-    let head = tree.add(side, head)?;
-    let new_note = theme.button(tree, head, "New note")?;
-    let plus = r#"<svg viewBox="0 0 16 16"><path d="M7 2H9V7H14V9H9V14H7V9H2V7H7Z"/></svg>"#;
-    let icon = tree.add_image(
-        new_note,
-        Image::svg(plus, theme.with(|look| look.on_accent)),
-        BoxStyle {
-            width: Length::Px(16.0),
-            height: Length::Px(16.0),
-            ..Default::default()
-        },
-    )?;
-    tree.move_to(icon, new_note, 0)?;
-    tree.set(new_note, Property::Gap, 5.0)?;
-    let add = notes.clone();
-    tree.on_click(new_note, move || add.add_and_open())?;
-    let options = Field {
-        placeholder: "Search".into(),
-        ..Field::default()
-    };
-    let search = theme.field(tree, head, "Search", &notes.search, options)?;
-    let word = notes.search.clone();
-    tree.on_event(search, move |event| match event {
-        Event::KeyDown(press) if press.key.code == KeyCode::Escape => {
-            word.set(String::new());
-            Reply::Stop
-        }
-        _ => Reply::Pass,
-    })?;
-    if let Some(window) = window {
-        theme.tooltip(tree, window, new_note, "Ctrl+N")?;
-        theme.tooltip(tree, window, search, "Ctrl+F")?;
-        let window = window.clone();
-        tree.on_shortcut(Shortcut::new(Modifiers::CTRL, 'f'), move || {
-            // It is there as long as the window is.
-            let _ = window.tree(|tree| tree.focus(Some(search)));
+    let side = ui.column().width(180).shrink(0).padding(inside).gap(8);
+    side.background(|look: &Look| shade(look, 22))
+        .children(|ui| {
+            let beside = Insets {
+                right: 12.0,
+                ..Insets::default()
+            };
+            let head = ui.column().shrink(0).padding(beside).gap(8);
+            head.children(|ui| {
+                new_note(ui, notes, window);
+                search(ui, notes, window);
+            });
+            // It takes the rest of the window, and scrolls if the notes do not fit.
+            ui.row().grow(1).children(|ui| list(ui, notes, window));
         });
-    }
+}
 
-    // It takes the rest of the window, and scrolls if the notes do not fit.
-    let area = BoxStyle {
-        grow: 1.0,
-        ..BoxStyle::default()
+fn new_note(ui: &mut Ui<'_>, notes: &Notes, window: Option<&Window>) {
+    let plus = r#"<svg viewBox="0 0 16 16"><path d="M7 2H9V7H14V9H9V14H7V9H2V7H7Z"/></svg>"#;
+    let button = ui.button("New note").gap(5);
+    let button = button.on_click(clone!(notes => move || notes.add_and_open()));
+    let id = button.id();
+    let button = button.children(|ui| {
+        let icon = ui.image(Image::svg(plus, Color::default()));
+        icon.width(16)
+            .height(16)
+            .set(Property::Image, move |look: &Look| {
+                Image::svg(plus, look.on_accent)
+            })
+            .with(|tree, icon| tree.move_to(icon, id, 0));
+    });
+    if let Some(window) = window {
+        button.tooltip(window, "Ctrl+N");
+    }
+}
+
+fn search(ui: &mut Ui<'_>, notes: &Notes, window: Option<&Window>) {
+    let field = ui.field("Search", &notes.search, "Search");
+    let field = field.on_key(KeyCode::Escape, notes.search.setter(String::new()));
+    let Some(window) = window else {
+        return;
     };
-    let area = tree.add(side, area)?;
-    let list = BoxStyle {
-        grow: 1.0,
-        gap: 6.0,
-        ..BoxStyle::default()
-    };
-    let list = tree.add(area, list)?;
-    tree.set_role(list, Role::List)?;
+    let id = field.tooltip(window, "Ctrl+F").id();
+    let find = Shortcut::new(Modifiers::CTRL, 'f');
+    ui.shortcut(
+        find,
+        clone!(window => move || {
+            // It is there as long as the window is.
+            let _ = window.tree(|tree| tree.focus(Some(id)));
+        }),
+    );
+}
+
+fn list(ui: &mut Ui<'_>, notes: &Notes, window: Option<&Window>) {
+    let window = window.cloned();
     let found = notes.found();
-    let shown = found.clone();
-    let (these, this) = (notes.clone(), window.cloned());
-    tree.bind_long_list(
-        list,
-        move || shown.get(),
-        |note| note.id,
-        move |tree, row, note| entry(tree, row, note, &these, this.as_ref()),
-    )?;
-    tree.choose_with_keys(list, move || found.get(), |note| note.id, &notes.open)?;
-    let (these, window) = (notes.clone(), window.cloned());
-    tree.on_event(list, move |event| match event {
-        Event::KeyDown(press) if press.key.code == KeyCode::Delete => {
-            if let Some(id) = these.open.get() {
-                these.ask_to_remove(id, window.as_ref());
-            }
-            Reply::Stop
-        }
-        _ => Reply::Pass,
-    })?;
-    theme.scrollbar(tree, area, list).map(drop)
+    let row = clone!(notes, window => move |row: Element<'_>, note: &Derived<Note>| {
+        entry(row, note, &notes, window.as_ref());
+    });
+    let list = ui.long_list(&found, |note: &Note| note.id, row).gap(6);
+    let list = list
+        .choose_with_keys(&found, |note: &Note| note.id, &notes.open)
+        .on_key(
+            KeyCode::Delete,
+            clone!(notes => move || {
+                if let Some(id) = notes.open.get() {
+                    notes.ask_to_remove(id, window.as_ref());
+                }
+            }),
+        )
+        .id();
+    ui.scrollbar(list);
+    let is_empty = found.map(Vec::is_empty);
+    ui.when(is_empty, |ui| {
+        ui.label("Nothing found")
+            .color(|look: &Look| shade(look, 150));
+    });
 }
 
 /// One note in the sidebar.
-fn entry(
-    tree: &mut Tree,
-    row: ElementId,
-    note: &Derived<Note>,
-    notes: &Notes,
-    window: Option<&Window>,
-) -> Result<(), TreeError> {
-    let style = BoxStyle {
-        direction: Direction::Column,
-        padding: Insets::symmetric(12.0, 7.0),
-        gap: 2.0,
-        border: 1.0,
-        radius: 8.0,
-        ..BoxStyle::default()
-    };
-    tree.set_style(row, style)?;
-    tree.set_role(row, Role::ListItem)?;
-    tree.set_cursor(row, Some(Cursor::Pointer))?;
+fn entry(row: Element<'_>, note: &Derived<Note>, notes: &Notes, window: Option<&Window>) {
     let (id, title) = note.with(|note| (note.id, note.title.clone()));
-    // Not to the side, because the list cuts off what does not fit.
-    tree.enter_from(row, Property::Opacity, 0.0, COME_AND_GO)?;
-    tree.enter_from(row, Property::Scale, 0.9, COME_AND_GO)?;
-    tree.leave_to(row, Property::Opacity, 0.0, COME_AND_GO)?;
-    tree.leave_to(row, Property::Scale, 0.9, COME_AND_GO)?;
-    tree.animate_place(row, MAKE_ROOM)?;
-    let open = notes.open.clone();
-    let theme = &notes.theme;
-    let border = theme.map(move |look| match open.get() == Some(id) {
-        true => look.accent,
-        false => shade(look, 50),
-    });
-    tree.bind(row, Property::BorderColor, border)?;
-    let states = tree.states(row)?;
-    let background = theme.map(move |look| match states.with(|states| states.hovered) {
-        true => shade(look, 12),
-        false => look.surface,
-    });
-    tree.bind(row, Property::Background, background)?;
-    let open = notes.open.clone();
-    tree.on_click(row, move || open.set(Some(id)))?;
+    let (open, this) = (notes.open.clone(), row.id());
     let (notes, window) = (notes.clone(), window.cloned());
-    tree.on_event(row, move |event| match event {
-        Event::Press(Button::Secondary, at) => {
-            let options = PopupOptions {
-                point: Some((at.x, at.y)),
-                ..PopupOptions::beside(row)
-            };
-            show_menu(&notes, id, window.as_ref(), options);
-            Reply::Stop
-        }
-        _ => Reply::Pass,
-    })?;
-    let one_line = |style| TextStyle {
-        max_lines: Some(1),
-        ..style
-    };
-    let label = tree.add_label(row, "", one_line(text(13.0)))?;
-    tree.bind(label, Property::Text, move || match title.get() {
-        title if title.is_empty() => "New note".to_owned(),
-        title => title,
-    })?;
-    theme.bind(tree, label, Property::TextColor, |look| look.on_surface)?;
-    let content = tree.add_label(row, "", one_line(text(11.0)))?;
-    theme.bind(tree, content, Property::TextColor, |look| shade(look, 150))?;
-    tree.bind(
-        content,
-        Property::Text,
-        note.map(|note| note.content.clone()),
-    )
-}
-
-fn show_menu(notes: &Notes, id: usize, window: Option<&Window>, options: PopupOptions) {
-    let opened = window.map(|window| {
-        notes
-            .theme
-            .open_menu(window, options, notes.menu(id, window))
-    });
-    if let Some(Err(error)) = opened {
-        eprintln!("no menu: {error}");
-    }
+    row.set(Property::Direction, Direction::Column)
+        .role(Role::ListItem)
+        .cursor(Cursor::Pointer)
+        .padding((12, 7))
+        .gap(2)
+        .border(1)
+        .radius(8)
+        // Not to the side, because the list cuts off what does not fit.
+        .come_and_go(Property::Opacity, 0.0, COME_AND_GO)
+        .come_and_go(Property::Scale, 0.9, COME_AND_GO)
+        .animate_place(MAKE_ROOM)
+        .on_click(open.setter(Some(id)))
+        .border_color(move |look: &Look| match open.get() == Some(id) {
+            true => look.accent,
+            false => line(look),
+        })
+        .background(|look: &Look, states: States| match states.hovered {
+            true => shade(look, 12),
+            false => look.surface,
+        })
+        .on_event(move |event| match event {
+            Event::Press(Button::Secondary, at) => {
+                let options = PopupOptions {
+                    point: Some((at.x, at.y)),
+                    ..PopupOptions::beside(this)
+                };
+                notes.show_menu(id, window.as_ref(), options);
+                Reply::Stop
+            }
+            _ => Reply::Pass,
+        })
+        .children(|ui| {
+            let title = title.map(|title| match title.as_str() {
+                "" => "New note".to_owned(),
+                title => title.to_owned(),
+            });
+            ui.label(title).max_lines(1);
+            let content = note.map(|note| note.content.clone());
+            let content = ui.label(content).font_size(11).max_lines(1);
+            content.color(|look: &Look| shade(look, 150));
+        });
 }
 
 /// The note that is open.
-fn page(
-    app: &App,
-    tree: &mut Tree,
-    parent: ElementId,
-    notes: &Notes,
-    window: Option<&Window>,
-) -> Result<(), TreeError> {
-    let page = BoxStyle {
-        grow: 1.0,
-        direction: Direction::Column,
-        padding: Insets::all(28.0),
-        gap: 12.0,
-        ..BoxStyle::default()
-    };
-    let page = tree.add(parent, page)?;
-    tree.set_role(page, Role::Group)?;
-    tree.set_name(page, Some("Note"))?;
+fn page(ui: &mut Ui<'_>, notes: &Notes, window: Option<&Window>) {
     let (all, open) = (notes.all.clone(), notes.open.clone());
-    let note = app.derived(move || {
+    let note = notes.app.derived(move || {
         let id = open.get();
         all.with(|all| all.iter().find(|note| Some(note.id) == id).cloned())
     });
-    let head = BoxStyle {
-        align: Align::Center,
-        gap: 12.0,
-        shrink: 0.0,
-        ..BoxStyle::default()
-    };
-    let head = tree.add(page, head)?;
-    let theme = &notes.theme;
-    // Each note has a field of its own, so nothing of one can be undone in another.
-    let place = BoxStyle {
-        grow: 1.0,
-        ..BoxStyle::default()
-    };
-    let place = tree.add(head, place)?;
-    let shown = note.clone();
-    let (is_new, look) = (Rc::clone(&notes.is_new), notes.theme.clone());
-    tree.bind_list(
-        place,
-        move || shown.get().into_iter().collect(),
-        |note| note.id,
-        move |tree, row, note| {
-            tree.set(row, Property::Grow, 1.0)?;
-            let title = note.with(|note| note.title.clone());
-            heading(tree, row, &look, &title, is_new.replace(false))
-        },
-    )?;
-    let more = theme.button(tree, head, "More")?;
-    let exists = note.clone();
-    tree.bind(more, Property::Disabled, move || {
-        exists.with(Option::is_none)
-    })?;
-    let (these, window) = (notes.clone(), window.cloned());
-    tree.on_click(more, move || {
-        let options = PopupOptions {
-            align: Align::End,
-            gap: 4,
-            ..PopupOptions::beside(more)
-        };
-        if let Some(id) = these.open.get() {
-            show_menu(&these, id, window.as_ref(), options);
-        }
-    })?;
-    let content = tree.add_label(page, "", text(14.0))?;
-    theme.bind(tree, content, Property::TextColor, |look| look.on_surface)?;
-    let shown = |note: &Option<Note>| note.as_ref().map(|note| note.content.clone());
-    let shown = note.map(move |note| shown(note).unwrap_or_default());
-    tree.bind(content, Property::Text, shown)?;
-    let size = notes.size.map(|size| *size as f32);
-    tree.bind(content, Property::FontSize, size)?;
-    let weight = notes.bold.map(|bold| if *bold { 700 } else { 400 });
-    tree.bind(content, Property::FontWeight, weight)?;
-
-    // The rest of the page, so that the settings are at the bottom.
-    let space = BoxStyle {
-        grow: 1.0,
-        ..BoxStyle::default()
-    };
-    tree.add(page, space)?;
-    let settings = BoxStyle {
-        align: Align::Center,
-        gap: 10.0,
-        ..BoxStyle::default()
-    };
-    let settings = tree.add(page, settings)?;
-    let word = |tree: &mut Tree, word: &str| {
-        let label = tree.add_label(settings, word, text(12.0))?;
-        theme.bind(tree, label, Property::TextColor, |look| look.on_surface)
-    };
-    word(tree, "Size")?;
-    theme.slider(tree, settings, "Size", &notes.size, 10.0..=24.0)?;
-    word(tree, "Bold")?;
-    theme.switch(tree, settings, "Bold", &notes.bold)?;
-    Ok(())
+    let page = ui.column().grow(1).padding(28).gap(12);
+    page.role(Role::Group).name("Note").children(|ui| {
+        let head = ui.row().align(Align::Center).gap(12).shrink(0);
+        head.children(|ui| {
+            // Each note has a field of its own, so nothing of one can be undone in another.
+            let shown = note.map(|note| note.iter().cloned().collect());
+            let is_new = Rc::clone(&notes.is_new);
+            let title = move |row: Element<'_>, note: &Derived<Note>| {
+                let title = note.with(|note| note.title.clone());
+                row.children(|ui| heading(ui, &title, is_new.replace(false)));
+            };
+            ui.list(shown, |note: &Note| note.id, title).grow(1);
+            let more = ui.button("More").disabled(note.map(Option::is_none));
+            let id = more.id();
+            let (notes, window) = (notes.clone(), window.cloned());
+            more.on_click(move || {
+                let options = PopupOptions {
+                    align: Align::End,
+                    gap: 4,
+                    ..PopupOptions::beside(id)
+                };
+                if let Some(open) = notes.open.get() {
+                    notes.show_menu(open, window.as_ref(), options);
+                }
+            });
+        });
+        let content = |note: &Option<Note>| note.as_ref().map(|note| note.content.clone());
+        ui.label(note.map(move |note| content(note).unwrap_or_default()))
+            .font_size(notes.size.map(|size| *size as f32))
+            .font_weight(notes.bold.map(|bold| if *bold { 700 } else { 400 }));
+        // So that the settings are at the bottom.
+        ui.space();
+        ui.row().align(Align::Center).gap(10).children(|ui| {
+            ui.label("Size").font_size(12);
+            ui.slider("Size", &notes.size, 10.0..=24.0);
+            ui.label("Bold").font_size(12);
+            ui.switch("Bold", &notes.bold);
+        });
+    });
 }
 
 /// The title of a note. It looks like a heading until somebody writes.
-fn heading(
-    tree: &mut Tree,
-    parent: ElementId,
-    theme: &Theme,
-    title: &Signal<String>,
-    is_new: bool,
-) -> Result<(), TreeError> {
+fn heading(ui: &mut Ui<'_>, title: &Signal<String>, is_new: bool) {
     let style = TextStyle {
+        size: 22.0,
         weight: 700,
-        ..text(22.0)
-    };
-    let field = tree.add_field(parent, title, style, Field::default())?;
-    theme.bind(tree, field, Property::TextColor, |look| look.accent)?;
-    theme.bind(tree, field, Property::Field, |look| Field {
-        placeholder: "Title".into(),
-        placeholder_color: shade(look, 110),
-        selection_color: Color {
-            a: 70,
-            ..look.accent
-        },
-        ..Field::default()
-    })?;
-    tree.set_name(field, Some("Title"))?;
-    tree.set(field, Property::Grow, 1.0)?;
-    if is_new {
-        tree.focus(Some(field))?;
-    }
-    Ok(())
-}
-
-fn text(size: f32) -> TextStyle {
-    TextStyle {
-        size,
         ..TextStyle::default()
+    };
+    let field = ui.add(|tree, _, parent| tree.add_field(parent, title, style, Field::default()));
+    let field = field
+        .name("Title")
+        .color(Look::accent)
+        .set(Property::Field, |look: &Look| Field {
+            placeholder: "Title".into(),
+            placeholder_color: shade(look, 110),
+            selection_color: Color {
+                a: 70,
+                ..look.accent
+            },
+            ..Field::default()
+        });
+    if is_new {
+        field.focus();
     }
 }

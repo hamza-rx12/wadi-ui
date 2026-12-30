@@ -43,7 +43,29 @@ cheaper that way, and because they say exactly what changed, which partial drawi
 ran and why. The runtime therefore needs a trace from the start. Lists need keys. Large
 structural changes are clearer as "remove and build again", and that stays possible.
 
-App code looks like this since milestone U03:
+Applications build an interface with `Ui`. Every line of it runs once:
+
+```rust
+window.build(&theme, |ui| {
+    ui.column().padding(20).gap(8).children(|ui| {
+        ui.label(clicks.map(|n| format!("{n} clicks"))).font_size(20);
+        ui.button("More").on_click(clicks.updater(|n| *n += 1));
+    });
+})?;
+```
+
+- Every property takes a value, or something that it follows: `&signal`, `signal.map(..)`,
+  `move || ..`, `Look::accent`, or `|look: &Look, states: States| ..`. The last one that somebody gives
+  is the one that counts.
+- `ui.list` and `ui.long_list` have a row for each item, and `ui.when` something that is only there
+  while a condition is true.
+- Nothing returns a `Result` on the way. The first error ends the building, and `build` returns it with the
+  line of the application.
+- `clone!(a, b => move || ..)` gives a closure its own clone of each value.
+- `ui.add` and `element.with` lead to the tree, for everything that is not that common.
+
+`Ui` is only a short way to call the tree, and it is gone after the last line. The tree itself looks like
+this since milestone U03:
 
 ```rust
 let clicks = app.signal(0);

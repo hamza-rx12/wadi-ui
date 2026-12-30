@@ -9,44 +9,31 @@
 use std::error::Error;
 use std::time::Duration;
 
-use wadi_ui::{
-    Align, App, BoxStyle, Color, Direction, Justify, Property, TextStyle, WindowOptions,
-};
+use wadi_ui::{Align, App, Color, Justify, Look, Theme, WindowOptions};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let app = App::new();
     let window = app.open(&WindowOptions {
-        title: "Counter".to_owned(),
         app_id: "wadi-ui.counter".to_owned(),
-        size: (320, 200),
         min_size: Some((160, 100)),
-        ..WindowOptions::default()
+        ..WindowOptions::new("Counter", (320, 200))
     })?;
     let seconds = app.signal(0_u64);
-    window.tree(|tree| {
-        let root = tree.root();
-        let page = BoxStyle {
-            direction: Direction::Column,
-            align: Align::Center,
-            justify: Justify::Center,
-            gap: 4.0,
-            background: Color::rgb(250, 249, 246),
-            ..BoxStyle::default()
-        };
-        tree.set_style(root, page)?;
-        let large = TextStyle {
-            size: 48.0,
-            weight: 700,
-            color: Color::rgb(196, 98, 45),
-            ..TextStyle::default()
-        };
-        let number = tree.add_label(root, "", large)?;
-        tree.bind(number, Property::Text, seconds.map(u64::to_string))?;
-        let small = TextStyle {
-            color: Color::rgb(92, 90, 84),
-            ..TextStyle::default()
-        };
-        tree.add_label(root, "seconds", small)
+    let theme = Theme::new(Look {
+        accent: Color::rgb(196, 98, 45),
+        on_surface: Color::rgb(92, 90, 84),
+        surface: Color::rgb(250, 249, 246),
+        ..Look::default()
+    });
+    window.build(&theme, |ui| {
+        let page = ui.column().grow(1).gap(4);
+        page.align(Align::Center)
+            .justify(Justify::Center)
+            .children(|ui| {
+                let number = ui.label(seconds.map(u64::to_string));
+                number.font_size(48).font_weight(700).color(Look::accent);
+                ui.label("seconds").font_size(16);
+            });
     })?;
     if std::env::args().nth(1).as_deref() != Some("--still") {
         app.every(Duration::from_secs(1), move || seconds.update(|n| *n += 1));
