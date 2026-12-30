@@ -18,7 +18,7 @@ use compositor::keymap::{CTRL_MASK, DOWN, END, ENTER, ESCAPE, HOME, LEFT, RIGHT,
 use session::{Session, options};
 use wadi_ui::{
     Align, BoxStyle, Color, ElementId, Insets, Look, Menu, PopupOptions, Role, Theme, Tree,
-    TreeError, Window,
+    TreeError, Window, WindowOptions,
 };
 
 /// Where the entries of the menus start.
@@ -536,6 +536,20 @@ fn a_tooltip_waits_and_goes_away() {
     assert_eq!(desk.open(), [menu]);
     desk.press(ESCAPE);
     desk.is_at_rest();
+}
+
+/// The dialog belongs to the same window as the tooltip. It is not one of the tooltip.
+#[test]
+fn a_dialog_stays_when_a_tooltip_goes() {
+    let mut desk = with_tooltip();
+    desk.point_at(0, 20.0, 20.0);
+    desk.wait(600);
+    assert_eq!(desk.open().len(), 1);
+    let options = WindowOptions::new("A question", (100, 50));
+    let dialog = desk.window.open_dialog(&options).unwrap();
+    desk.session.settle();
+    assert_eq!(desk.open(), [0; 0]);
+    assert!(dialog.is_open());
 }
 
 #[test]

@@ -250,8 +250,13 @@ impl App {
         while let Some(popup) = self.popups_of(window.id) {
             self.close(&popup);
         }
-        while let Some(dialog) = self.dialog_of(window) {
-            self.close(&dialog);
+        // Not those of the window that a popup belongs to. A tooltip goes when its window gets a dialog.
+        let is_own = |dialog: &&Rc<Shown>| {
+            let owner = dialog.owner.as_ref();
+            owner.is_some_and(|owner| owner.id == window.id)
+        };
+        while let Some(dialog) = self.windows().iter().find(is_own) {
+            self.close(dialog);
         }
         let on_close = window.on_close.borrow_mut().take();
         let mut windows = self.events.windows.borrow_mut();
