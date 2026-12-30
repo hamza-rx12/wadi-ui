@@ -2,8 +2,8 @@
 # Fails when a crate crosses a boundary of docs/architecture.md:
 #
 # 1. The core depends on a crate that is not on its list, on a window system or on a painter.
-# 2. Any crate depends on Lua, D-Bus or the shell.
-# 3. A crate for the GPU is there without the feature `gpu`.
+# 2. Any crate depends on Lua or the shell, or on D-Bus for anything but screen readers.
+# 3. A crate for the GPU is there without the feature `gpu`, or one for screen readers without `accessibility`.
 # 4. A type of another library shows in the public API of a crate.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -13,7 +13,9 @@ core_may_use='wadi-ui-core|taffy|parley|fontique|skrifa|icu_segmenter'
 # These must not come in through others either.
 window_systems='wayland-|smithay|calloop|xkbcommon|winit|x11|xcb|raw-window-handle'
 painters='vello|wgpu|glow|ash'
-application='mlua|luajit|lua-src|rlua|zbus|dbus|wadi-shell|wadi-layer-shell'
+application='mlua|luajit|lua-src|rlua|dbus|wadi-shell|wadi-layer-shell'
+# `accesskit_unix` brings them along.
+readers='accesskit|atspi|zbus|zvariant'
 failed=0
 
 # Every dependency of a crate: normal, build and dev, for all features and platforms.
@@ -34,6 +36,14 @@ crates=$(find crates -mindepth 2 -maxdepth 2 -name Cargo.toml -printf '%h\n' | x
 for crate in $crates; do
     list=$(dependencies "$crate")
     refuse "$crate" "$list" "$application" 'depends on something that belongs to applications'
+    if [[ $crate != wadi-ui ]]; then
+        refuse "$crate" "$list" "$readers" 'depends on something for screen readers'
+    elif others=$(cargo tree --locked --package wadi-ui --edges normal,build --all-features --target all \
+        --invert zbus --depth 1 --prefix none --format '{p}' | cut -d ' ' -f 1 | sort -u |
+        grep -vE '^(accesskit_unix|atspi.*|zbus.*)$'); then
+        echo "$crate uses D-Bus for something else:" $others
+        failed=1
+    fi
     if [[ $crate == wadi-ui-core ]]; then
         direct=$(cargo tree --locked --package "$crate" --edges normal,build --target all \
             --all-features --depth 1 --prefix none --format '{p}' | cut -d ' ' -f 1 | sort -u)
@@ -46,10 +56,11 @@ for crate in $crates; do
     fi
 done
 
-# What applications without the feature `gpu` compile.
+# What applications without the features `gpu` and `accessibility` compile.
 list=$(cargo tree --locked --package wadi-ui --edges normal,build --prefix none --format '{p}' |
     cut -d ' ' -f 1 | sort -u)
 refuse wadi-ui "$list" 'vello_gpu|wgpu|ash|naga' 'needs a crate for the GPU without the feature'
+refuse wadi-ui "$list" "$readers" 'needs a crate for screen readers without the feature'
 
 if ((failed)); then
     exit 1

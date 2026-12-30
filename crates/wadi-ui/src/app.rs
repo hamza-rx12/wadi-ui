@@ -164,6 +164,8 @@ impl App {
         let mut wayland = self.events.wayland.borrow_mut();
         if wayland.is_none() {
             *wayland = Some(Wayland::connect()?);
+            #[cfg(feature = "accessibility")]
+            self.expect_readers();
         }
         Ok(RefMut::map(wayland, |wayland| {
             wayland.as_mut().expect("it was connected above")

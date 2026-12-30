@@ -13,6 +13,8 @@ rustix.workspace = true
 png.workspace = true
 jpeg-decoder.workspace = true
 resvg.workspace = true
+accesskit = { workspace = true, optional = true }
+accesskit_unix = { workspace = true, optional = true }
 
 [features]
 default = ["desktop"]
@@ -21,11 +23,15 @@ gpu = ["wadi-ui-render/gpu"]
 # Lets an application ask whether the desktop prefers light or dark. It needs no other crate, and
 # costs nothing until somebody asks.
 desktop = []
+# Lets screen readers read and use the windows. Without one, it costs a connection to D-Bus. With one, there is
+# a thread for it.
+accessibility = ["desktop", "dep:accesskit", "dep:accesskit_unix"]
 
 [dev-dependencies]
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["server", "unstable"] }
 wayland-server.workspace = true
+accesskit_consumer.workspace = true
 
 # It has a test, which shows how an application looks for elements without a name.
 [[example]]

@@ -82,6 +82,8 @@ pub(crate) struct Events {
     /// The same for what the desktop prefers.
     #[cfg(feature = "desktop")]
     pub(crate) preferences: OnceCell<crate::desktop::Preferences>,
+    #[cfg(feature = "accessibility")]
+    pub(crate) readers: crate::readers::Readers,
     /// Whether the application decided itself what moves.
     pub(crate) is_motion_chosen: Rc<Cell<bool>>,
     /// What waited for windows that are closed now.
@@ -121,6 +123,8 @@ impl Events {
             monitors: OnceCell::new(),
             #[cfg(feature = "desktop")]
             preferences: OnceCell::new(),
+            #[cfg(feature = "accessibility")]
+            readers: Default::default(),
             is_motion_chosen: Rc::default(),
             closed: RefCell::new(VecDeque::new()),
             on_error: RefCell::new(None),
@@ -293,7 +297,7 @@ impl Events {
     }
 
     /// Keeps an input for the window that it is meant for.
-    fn sort(&self, app: &App, window: Rc<Shown>, input: Input) {
+    pub(crate) fn sort(&self, app: &App, window: Rc<Shown>, input: Input) {
         if let Input::Active(is_active) = input {
             window.is_active.set(is_active);
             if !is_active {
@@ -350,10 +354,14 @@ impl Events {
 
     /// Draws, and runs what the application wants to do after a window closed.
     fn settle(&self, app: &App) -> Result<(), WindowError> {
+        #[cfg(feature = "accessibility")]
+        app.obey_readers();
         self.draw(app)?;
         if self.run_closed() {
             self.draw(app)?;
         }
+        #[cfg(feature = "accessibility")]
+        app.tell_readers();
         #[cfg(feature = "gpu")]
         if self.gpu_left(app).is_some_and(|left| left.is_zero()) {
             app.shared().painters.gpu.release();

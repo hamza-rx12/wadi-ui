@@ -58,6 +58,8 @@ mod menu;
 mod messages;
 mod painters;
 mod popup;
+#[cfg(feature = "accessibility")]
+mod readers;
 mod timers;
 mod tooltip;
 mod ui;

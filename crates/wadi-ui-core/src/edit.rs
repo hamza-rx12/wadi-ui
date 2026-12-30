@@ -24,6 +24,14 @@ fn stops(text: &str) -> impl Iterator<Item = usize> {
     CHARACTERS.segment_str(text)
 }
 
+/// Every character by itself.
+pub(crate) fn pieces(text: &str) -> impl Iterator<Item = &str> {
+    let ends = stops(text).skip(1);
+    ends.scan(0, |start, end| {
+        Some(&text[std::mem::replace(start, end)..end])
+    })
+}
+
 /// The number of characters.
 pub(crate) fn count(text: &str) -> usize {
     stops(text).skip(1).count()

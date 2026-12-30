@@ -6,6 +6,7 @@
 use std::fmt;
 use std::ops::Range;
 
+use crate::edit;
 use crate::focus::Handler;
 use crate::input::Bounds;
 use crate::tree::Element;
@@ -109,6 +110,25 @@ pub struct FieldText {
     pub placeholder: String,
     /// Whether there can be more than one line.
     pub many_lines: bool,
+}
+
+impl FieldText {
+    /// How many bytes each character in a part of the text has. One that is longer than a number can say counts
+    /// as more than one.
+    pub fn characters(&self, part: Range<usize>) -> impl Iterator<Item = u8> {
+        let text = self.text.get(part).unwrap_or_default();
+        edit::pieces(text).flat_map(|character| {
+            let mut rest = character;
+            std::iter::from_fn(move || {
+                let mut end = rest.len().min(u8::MAX.into());
+                while !rest.is_char_boundary(end) {
+                    end -= 1;
+                }
+                rest = &rest[end..];
+                (end > 0).then_some(end as u8)
+            })
+        })
+    }
 }
 
 impl Description {

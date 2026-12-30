@@ -229,6 +229,13 @@ pub(crate) fn call(
     message
 }
 
+/// The same call, but it fails if the service does not run yet.
+#[cfg(feature = "accessibility")]
+pub(crate) fn without_start(mut message: Vec<u8>) -> Vec<u8> {
+    message[2] |= 2;
+    message
+}
+
 /// The length of the first message, if it has arrived completely. The outer `None` means that this
 /// cannot be one.
 fn length(bytes: &[u8]) -> Option<Option<usize>> {

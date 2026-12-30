@@ -74,7 +74,7 @@ pub(crate) struct Popup {
 }
 
 impl Shown {
-    fn takes_input(&self) -> bool {
+    pub(crate) fn takes_input(&self) -> bool {
         let popup = self.popup.as_ref();
         popup.is_some_and(|popup| popup.options.takes_input)
     }
@@ -152,6 +152,15 @@ impl App {
         let windows = self.windows();
         let mut last = windows.iter().rev();
         last.find(|window| window.takes_input()).cloned()
+    }
+
+    /// The window that somebody uses with the keyboard now. If it has a menu, that one.
+    #[cfg(feature = "accessibility")]
+    pub(crate) fn heard_window(&self) -> Option<Rc<Shown>> {
+        let windows = self.windows();
+        let active = windows.iter().find(|window| window.is_active.get())?;
+        let top = self.top_popup().filter(|top| top.belongs_to(active));
+        Some(top.unwrap_or_else(|| Rc::clone(active)))
     }
 
     /// Closes every menu that `window` is not a part of, before it opens another one.

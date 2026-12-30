@@ -38,10 +38,12 @@ pub(crate) struct Shown {
     pub(crate) has_blur: Cell<bool>,
     #[cfg(feature = "gpu")]
     pub(crate) gpu: RefCell<crate::gpu::Choice>,
+    #[cfg(feature = "accessibility")]
+    pub(crate) listener: RefCell<Option<crate::readers::Listener>>,
     pub(crate) popup: Option<Popup>,
     /// The window that a dialog belongs to.
     pub(crate) owner: Option<Rc<Shown>>,
-    title: Signal<String>,
+    pub(crate) title: Signal<String>,
     pub(crate) state: Signal<WindowState>,
     pub(crate) on_close: RefCell<Option<Call>>,
     pub(crate) on_closed: RefCell<Vec<Box<dyn FnOnce()>>>,
@@ -84,6 +86,8 @@ impl Window {
                 has_blur: Cell::new(false),
                 #[cfg(feature = "gpu")]
                 gpu: RefCell::default(),
+                #[cfg(feature = "accessibility")]
+                listener: RefCell::new(None),
                 popup,
                 owner,
                 title: app.signal(title.to_owned()),
