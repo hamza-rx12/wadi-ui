@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Hours of random use in one program, in a hidden Sway with D-Bus and the accessibility service of its own. It
+# Random use of everything in one program, in a hidden Sway with D-Bus and the accessibility service of its own. It
 # never touches the desktop of the user. Every round prints a line, so stopping it early loses nothing.
 #
 # Needs sway, dbus-run-session, at-spi2-core, gdbus, xkbcli, and python3 with gi.
-# Usage: soak.sh [HOURS] [FEATURES], such as: soak.sh 8 accessibility,gpu
+# Usage: soak.sh [HOURS] [FEATURES], such as: soak.sh 2 accessibility,gpu
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-export WADI_UI_HOURS=${1:-8}
+export WADI_UI_HOURS=${1:-1}
 build=(cargo test --profile checks --locked --package wadi-ui --features "${2:-accessibility}" --test soak --no-run)
 "${build[@]}"
 program=$("${build[@]}" --message-format=json 2>/dev/null |

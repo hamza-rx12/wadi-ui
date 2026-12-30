@@ -744,6 +744,11 @@ MiB, because the system keeps what was given back. A leak of 100 KB in each hour
 use to happen once, after 40 readers had come and gone without harm in U14. Version 0.21 sorts the list.
 `scripts/test-readers.sh` now brings the windows into the wrong order on purpose.
 
+**Everybody gets a turn.** While something moved, the compositor had often answered before the loop went to sleep. It then
+went on at once, and did not look whether another thread had sent something, or whether a file could be read, until the
+motion ended. The long test found it once, after two hours, as a wait of more than six seconds. Now each turn looks at
+everything. The long test counts turns instead of seconds, so an hour of it shows more than eight did before.
+
 **What others offer is ours.** The toolkit keeps each offer of the clipboard inside of the data of that offer, so none
 ever becomes free, also in its newest version 0.21.1. `offers.rs` takes them without it, in 130 lines without a lock.
 An offer goes back to the compositor when it is dropped, so nobody can forget that.

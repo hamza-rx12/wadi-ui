@@ -171,15 +171,18 @@ impl Events {
     /// Sleeps until something happens, or until `longest` is over.
     fn wait(&self, longest: Option<Duration>) -> Result<Ready, WindowError> {
         let left = self.deadline().map(|due| due.saturating_sub(self.now()));
-        let timeout = [left, longest].into_iter().flatten().min();
+        let mut wayland = self.wayland.borrow_mut();
+        let prepared = wayland.as_mut().map(Wayland::prepare).transpose()?;
+        // Then this does not sleep, but it still looks at everything else. While something moves, the
+        // compositor can be faster than each turn, and the others would wait until the motion ends.
+        let has_arrived = matches!(prepared, Some(None));
+        let reading = prepared.flatten();
+        let timeout = match has_arrived {
+            true => Some(Duration::ZERO),
+            false => [left, longest].into_iter().flatten().min(),
+        };
         // A time that is too long for the system is as good as for ever.
         let timeout = timeout.and_then(|time| Timespec::try_from(time).ok());
-        let mut wayland = self.wayland.borrow_mut();
-        let reading = match wayland.as_mut().map(Wayland::prepare).transpose()? {
-            // Something arrived already.
-            Some(None) => return Ok(Ready::default()),
-            other => other.flatten(),
-        };
         let watches = self.watches.borrow().clone();
         let mut files = Vec::with_capacity(watches.len() + 2);
         for watch in &watches {
@@ -207,7 +210,9 @@ impl Events {
             Ok(_) | Err(Errno::INTR) => {}
             Err(error) => return Err(WindowError::System(error.to_string())),
         }
-        self.wakeups.set(self.wakeups.get() + 1);
+        if !has_arrived {
+            self.wakeups.set(self.wakeups.get() + 1);
+        }
         let is_ready = |file: &PollFd<'_>| !file.revents().is_empty();
         let mut others = files[watches.len()..].iter();
         let messages = self.waker.get().is_some() && others.next().is_some_and(is_ready);

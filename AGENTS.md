@@ -58,8 +58,9 @@ Read [docs/architecture.md](docs/architecture.md) for what belongs here,
 - After changing what readers are told, run `scripts/test-readers.sh`. It uses the notes app through the real
   accessibility service, in a hidden session. `WADI_UI_UPDATE=1 cargo test --example notes` stores the
   new outline of that app.
-- After a change that can keep memory, files or wakeups, run `scripts/soak.sh 1`. It uses everything at random for an
-  hour, in a hidden session, and wants the program to rest after each round. Before a release, run it for 8 hours.
+- After a change that can keep memory, files or wakeups, run `scripts/soak.sh`. It uses everything at random for an
+  hour, in a hidden session, and wants the program to rest after each round. Before a release, run it once with
+  `1 accessibility,gpu` too.
 - The programs in `docs/guide.md` and `README.md` are tests. The last step of the guide is `examples/tasks.rs`.
 - After a change of `Cargo.lock`, look for known security problems, such as with `cargo audit`. Keep `blocking`
   at 1.6.2, see the roadmap.

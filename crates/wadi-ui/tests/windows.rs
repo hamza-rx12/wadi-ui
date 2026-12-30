@@ -590,6 +590,42 @@ fn messages_files_and_timers_reach_a_sleeping_application() {
     assert_eq!(Rc::strong_count(&log), 1);
 }
 
+/// While something moves, the compositor has answered before each turn of the loop. Everybody else has to get
+/// their turn too, and not only when the motion ends.
+#[test]
+fn a_busy_compositor_does_not_hold_up_anybody_else() {
+    let mut session = Session::new(EVERYTHING);
+    let app = session.app.clone();
+    session.open(&options(20, 20));
+    session.settle();
+    session.compositor.desk.point_at(0, 5.0, 5.0);
+    let heard = Rc::new(Cell::new((0, 0)));
+    let messages = Rc::clone(&heard);
+    let count = move |by: u32| messages.set((messages.get().0 + by, messages.get().1));
+    let sender = app.receive(count).unwrap();
+    let (mut ours, theirs) = UnixStream::pair().unwrap();
+    let files = Rc::clone(&heard);
+    app.watch(theirs, move |mut file: &UnixStream| {
+        let read = file.read(&mut [0; 1]).unwrap() as u32;
+        files.set((files.get().0, files.get().1 + read));
+        ControlFlow::Continue(())
+    });
+    for turn in 1..=20 {
+        sender.send(1).unwrap();
+        ours.write_all(b"x").unwrap();
+        session
+            .compositor
+            .desk
+            .move_to(5.0 + f64::from(turn % 2), 5.0);
+        session.compositor.turn();
+        let wakeups = app.wakeups();
+        app.turn(Some(Duration::from_secs(5))).unwrap();
+        assert_eq!(heard.get(), (turn, turn));
+        // It did not sleep.
+        assert_eq!(app.wakeups(), wakeups);
+    }
+}
+
 #[test]
 fn functions_can_use_the_application() {
     let mut session = Session::new(EVERYTHING);

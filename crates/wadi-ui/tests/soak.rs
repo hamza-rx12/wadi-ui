@@ -272,16 +272,6 @@ impl Soak {
         }
     }
 
-    /// Waits for something that wakes the loop by itself. If it does not, this sleeps for too long.
-    fn until(&self, is_so: impl Fn() -> bool) {
-        let start = Instant::now();
-        while !is_so() {
-            self.app.turn(Some(Duration::from_secs(10))).unwrap();
-            // The program can be frozen for two seconds meanwhile, and the compositor for one.
-            assert!(start.elapsed() < Duration::from_secs(6), "nothing woke it");
-        }
-    }
-
     fn open(&mut self, random: &mut Random) {
         let size = (
             200 + random.below(700) as u32,
@@ -432,7 +422,12 @@ impl Soak {
                     let count = Rc::clone(&count);
                     move || count.set(count.get() + 1)
                 });
-                self.until(|| count.get() > 3);
+                let start = Instant::now();
+                while count.get() < 4 {
+                    self.app.turn(Some(Duration::from_secs(10))).unwrap();
+                }
+                // The program can be frozen for two seconds meanwhile, and the compositor for one.
+                assert!(start.elapsed() < Duration::from_secs(6), "no timer");
                 timer.stop();
             }
             1 => {
@@ -449,7 +444,9 @@ impl Soak {
                     })
                     .collect();
                 all.into_iter().for_each(|thread| thread.join().unwrap());
-                self.until(|| heard.get() == 200);
+                // All of them are there, so this neither sleeps nor needs a second turn, whatever else happens.
+                self.app.turn(Some(Duration::from_secs(10))).unwrap();
+                assert_eq!(heard.get(), 200, "messages wait");
             }
             2 => {
                 let other = App::without_system_fonts();
@@ -503,7 +500,7 @@ impl Soak {
                 self.use_pointer(random);
                 5
             }
-            (70..=89, _) => {
+            (70..=82, _) => {
                 self.use_keys(random);
                 6
             }
@@ -529,7 +526,7 @@ impl Soak {
                 }
                 10
             }
-            (94..=96, _) => {
+            (83..=89 | 94..=96, _) => {
                 self.use_app(random);
                 11
             }

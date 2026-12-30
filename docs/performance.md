@@ -781,6 +781,9 @@ memory that stayed over 15 rounds showed these caches, a very small [leak](roadm
 that is fixed: 358 bytes for each thing that somebody copied or dragged, because the toolkit keeps an offer inside of
 its own data. Our windows now take offers without it, and `--test dragging` counts that nothing stays.
 
+**Over eight hours it stays level.** 260 rounds without the GPU, each with 90 s of use: after 30 rounds 14.2 MiB were in
+use, after 180 rounds 14.9 MiB, and as much in the end. In every rest there were 4 threads, 14 files and no wakeup.
+
 **The system's allocator keeps much more than that.** The same program with the same seeds, ten rounds of 30 s, power
 saver:
 
