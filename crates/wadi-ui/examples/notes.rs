@@ -30,8 +30,8 @@ use std::time::Duration;
 use wadi_ui::{
     Align, App, Button, Color, Content, Cursor, Curve, Derived, Direction, Element, Event, Field,
     Headless, Image, Input, Insets, Justify, Key, KeyCode, Kinds, Look, Menu, Modifiers, Motion,
-    PopupOptions, Property, Reply, Role, Shortcut, Signal, States, TextStyle, Theme, Ui, Viewport,
-    Window, WindowOptions, clone,
+    PopupOptions, Property, Reply, Role, Setting, Shortcut, Signal, States, TextStyle, Theme, Ui,
+    Viewport, Window, WindowOptions, clone,
 };
 
 const SIZE: (u32, u32) = (560, 360);
@@ -424,7 +424,8 @@ fn list(ui: &mut Ui<'_>, notes: &Notes, window: Option<&Window>) {
     let row = clone!(notes, window => move |row: Element<'_>, note: &Derived<Note>| {
         entry(row, note, &notes, window.as_ref());
     });
-    let list = ui.long_list(&found, |note: &Note| note.id, row).gap(6);
+    let list = ui.long_list(&found, |note: &Note| note.id, row);
+    let list = list.name("Notes").gap(6);
     let list = list
         .choose_with_keys(&found, |note: &Note| note.id, &notes.open)
         .on_key(
@@ -450,9 +451,11 @@ fn entry(row: Element<'_>, note: &Derived<Note>, notes: &Notes, window: Option<&
         id, title, content, ..
     } = note.get();
     let (open, this) = (notes.open.clone(), row.id());
+    let is_open = open.map(move |open| Setting::Chosen(*open == Some(id)));
     let (notes, window) = (notes.clone(), window.cloned());
     row.set(Property::Direction, Direction::Column)
         .role(Role::ListItem)
+        .setting(is_open)
         .cursor(Cursor::Pointer)
         .padding((12, 7))
         .gap(2)
@@ -509,7 +512,9 @@ fn page(ui: &mut Ui<'_>, notes: &Notes, window: Option<&Window>) {
         let sheet = clone!(notes => move |row: Element<'_>, note: &Derived<Note>| {
             sheet(row.grow(1), &note.get(), &notes, window.as_ref());
         });
-        ui.list(&shown, |note: &Note| note.id, sheet).grow(1);
+        // One note at most, so this is no list for anybody who hears it.
+        let open = ui.list(&shown, |note: &Note| note.id, sheet);
+        open.role(Role::Generic).grow(1);
         let settings = ui.row().align(Align::Center).gap(10).shrink(0);
         settings.padding((28, 14)).children(|ui| {
             ui.label("Size").font_size(12);
@@ -595,11 +600,14 @@ fn files(ui: &mut Ui<'_>, files: &Signal<Vec<PathBuf>>) {
             .on_key(KeyCode::Delete, remove.clone())
             .children(|ui| {
                 preview(ui, &path);
-                ui.label(name).font_size(12).max_lines(1).grow(1);
-                ui.button("Remove").on_click(remove);
+                ui.label(&name).font_size(12).max_lines(1).grow(1);
+                let button = ui.button("Remove").on_click(remove);
+                // There can be many of them.
+                button.name(format!("Remove {name}"));
             });
     };
-    ui.list(files, PathBuf::clone, card).gap(6).shrink(0);
+    let list = ui.list(files, PathBuf::clone, card).name("Files");
+    list.gap(6).shrink(0);
 }
 
 /// A picture shows itself, and every other file a sheet of paper.
@@ -617,6 +625,8 @@ fn preview(ui: &mut Ui<'_>, path: &Path) {
                 Image::svg(paper, shade(look, 150))
             }),
     };
+    // Its name is beside it, so there is nothing to say about the picture.
+    let image = image.role(Role::Generic);
     image.width(64).height(48).shrink(0).radius(4);
 }
 
@@ -673,4 +683,32 @@ fn writing<'a>(
             },
             ..options.clone()
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What somebody hears who does not see the app. With `WADI_UI_UPDATE=1` it stores that instead.
+    #[test]
+    fn everything_has_a_name() -> Result<(), Box<dyn Error>> {
+        let app = App::without_system_fonts();
+        let notes = Notes::new(&app);
+        let mut page = Headless::new(&app, Viewport::new(SIZE.0, SIZE.1, 1.0)?);
+        page.build(&notes.theme, |ui| build(ui, &notes, None))?;
+        let files = ["/home/a/beach.png", "/home/a/tickets.pdf"].map(PathBuf::from);
+        notes.all.with(|all| all[1].add_files(&files));
+        page.draw()?;
+        let outline = page.describe();
+        assert!(
+            !outline.elements.iter().any(|one| one.lacks_name()),
+            "{outline}"
+        );
+        let stored = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/references/notes.txt");
+        if std::env::var_os("WADI_UI_UPDATE").is_some() {
+            std::fs::write(stored, outline.to_string())?;
+        }
+        assert_eq!(outline.to_string(), std::fs::read_to_string(stored)?);
+        Ok(())
+    }
 }

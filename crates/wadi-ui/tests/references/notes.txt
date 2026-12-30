@@ -1,0 +1,28 @@
+Generic, has the focus
+  Button "New note"
+  TextField "Search", says "", hint "Search"
+  List "Notes", 3 rows
+    ListItem "قائمة التسوق خبز، حليب، تفاح وقهوة", number 0, Chosen(false)
+      Label "قائمة التسوق"
+      Label "خبز، حليب، تفاح وقهوة"
+    ListItem "Weekend trip Leave on Friday evening, before the traffic starts. Bring the tent, two sleeping bags and the good coffee ☕.", number 1, Chosen(true)
+      Label "Weekend trip"
+      Label "Leave on Friday evening, before the traffic starts. Bring the tent, two sleeping bags and the good coffee ☕."
+    ListItem "今天的笔记 学习十个新的汉字，然后去公园散步。", number 2, Chosen(false)
+      Label "今天的笔记"
+      Label "学习十个新的汉字，然后去公园散步。"
+  Group "Note"
+    TextField "Title", says "Weekend trip", hint "Title"
+    Button "More"
+    TextField "Text", says "Leave on Friday evening, before the traffic starts. Bring the tent, two sleeping bags and the good coffee ☕.\n\nThe hut has no electricity, so charge everything first 🔋.", hint "Write something, or drop files here"
+    List "Files"
+      ListItem "beach.png", number 0
+        Label "beach.png"
+        Button "Remove beach.png"
+      ListItem "tickets.pdf", number 1
+        Label "tickets.pdf"
+        Button "Remove tickets.pdf"
+  Label "Size"
+  Slider "Size", Number { now: 14.0, min: 10.0, max: 24.0, step: 0.7000000000000001 }
+  Label "Bold"
+  Switch "Bold", On(false)

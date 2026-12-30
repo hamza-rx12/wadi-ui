@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use wadi_ui::{
     Align, App, BoxStyle, Color, Derived, Direction, ElementId, FocusRing, Insets, Look, Property,
-    Role, Signal, TextStyle, Theme, Tree, TreeError, WindowOptions,
+    Role, Setting, Signal, TextStyle, Theme, Tree, TreeError, WindowOptions,
 };
 
 const COUNT: usize = 100_000;
@@ -113,6 +113,7 @@ fn build(app: &App, tree: &mut Tree, state: &State) -> Result<(), TreeError> {
     };
     let list = tree.add(area, list)?;
     tree.set_role(list, Role::List)?;
+    tree.set_name(list, Some("Places"))?;
     let built = app.signal(0);
     let (items, chosen) = (state.items.clone(), state.chosen.clone());
     let count = built.clone();
@@ -162,6 +163,8 @@ fn entry(
             _ => Color::TRANSPARENT,
         }
     })?;
+    let is_chosen = chosen.map(move |chosen| Setting::Chosen(*chosen == Some(number)));
+    tree.bind(row, Property::Setting, is_chosen)?;
     let chosen = chosen.clone();
     tree.on_click(row, move || chosen.set(Some(number)))?;
     let title = format!("{} {number}", PLACES[number % PLACES.len()]);

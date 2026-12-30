@@ -27,6 +27,11 @@ wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["server", "unstable"] }
 wayland-server.workspace = true
 
+# It has a test, which shows how an application looks for elements without a name.
+[[example]]
+name = "notes"
+test = true
+
 [[bench]]
 name = "boxes"
 harness = false
