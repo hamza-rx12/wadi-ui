@@ -13,7 +13,8 @@ use std::ops::Range;
 
 use random::Random;
 use wadi_ui::{
-    App, BoxStyle, Color, Direction, Headless, MAX_FONT_SIZE, Property, TextStyle, Viewport,
+    App, BoxStyle, Color, Direction, Headless, Length, MAX_FONT_SIZE, Property, TextAlign,
+    TextStyle, Viewport,
 };
 
 fn app_with_fonts() -> App {
@@ -286,4 +287,82 @@ fn a_color_font_with_any_wrong_byte_does_no_harm() {
         }
     }
     assert!(used > sound.len(), "only {used} files were used");
+}
+
+/// Characters that text engines have stumbled over: marks without a letter, joiners, other directions, flags
+/// that are cut in half, spaces of every kind, control characters, and the ends of Unicode.
+const DIFFICULT: [&str; 34] = [
+    "a",
+    "fi",
+    " ",
+    "\n",
+    "\r\n",
+    "\t",
+    "\0",
+    "\u{7}",
+    "\u{85}",
+    "\u{ad}",
+    "\u{301}",
+    "\u{489}",
+    "\u{200b}",
+    "\u{200d}",
+    "\u{200e}",
+    "\u{202e}",
+    "\u{202c}",
+    "\u{2067}",
+    "\u{2069}",
+    "\u{2028}",
+    "\u{2029}",
+    "\u{3000}",
+    "\u{fe0f}",
+    "\u{20e3}",
+    "\u{feff}",
+    "\u{fffd}",
+    "\u{1f1f2}",
+    "\u{1f44d}\u{1f3fd}",
+    "\u{e0067}",
+    "\u{10ffff}",
+    "العربية",
+    "中文",
+    "ﷺ",
+    "\u{1f600}",
+];
+
+#[test]
+fn difficult_text_does_no_harm() {
+    let seeds = std::env::var("WADI_UI_SEEDS").map_or(150, |seeds| seeds.parse().unwrap());
+    let app = app_with_fonts();
+    for seed in 0..seeds {
+        println!("seed {seed}");
+        let mut random = Random(seed);
+        let scale = random.pick(&[0.5, 1.0, 1.25, 1.6, 3.0]);
+        let mut page = Headless::new(&app, Viewport::new(200, 120, scale).unwrap());
+        let root = page.tree().root();
+        let label = page.tree_mut().add_label(root, "", TextStyle::default());
+        let label = label.unwrap();
+        for _ in 0..12 {
+            let length = random.pick(&[0, 1, 2, 9, 60, 400]);
+            let text: String = (0..length).map(|_| random.pick(&DIFFICULT)).collect();
+            let style = TextStyle {
+                size: random.pick(&[0.01, 1.0, 13.0, 47.5, MAX_FONT_SIZE]),
+                weight: random.pick(&[1, 400, 1000]),
+                max_lines: random.pick(&[None, Some(1), Some(3)]),
+                align: random.pick(&[TextAlign::Start, TextAlign::Center, TextAlign::End]),
+                ..TextStyle::default()
+            };
+            let width = random.pick(&[
+                Length::Auto,
+                Length::Px(0.0),
+                Length::Px(1.0),
+                Length::Px(90.0),
+            ]);
+            let tree = page.tree_mut();
+            tree.set_text(label, &text).unwrap();
+            // A look that is not possible is an error, and changes nothing.
+            let _ = tree.set_text_style(label, style);
+            tree.set(root, Property::Width, width).unwrap();
+            page.draw().unwrap();
+            assert_eq!(page.tree().text(label).unwrap(), text);
+        }
+    }
 }
