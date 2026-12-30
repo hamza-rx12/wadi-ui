@@ -4,6 +4,41 @@ Measured on one machine: AMD Ryzen AI 9 HX 370, Rust 1.97.1 (1.101 since U12), o
 profile "quiet" unless it says something else. Release build, one thread. Compare only numbers from
 the same machine and setup.
 
+## Every milestone
+
+All of them on one day in U15, in turns, medians of three rounds. U01 to U04 had no window. The window is that of the
+notes example, 2880x1800 at scale 1.6 in a hidden Sway without D-Bus. The times are for a page of 1440x900 with 100
+elements, on one core at 2 GHz. Everything in power saver.
+
+| | One text changes | Paint everything | PSS of the window | Private | Program, stripped |
+| --- | --- | --- | --- | --- | --- |
+| Limit | 200 us | | 12 MiB | | |
+| U04 | 68.5 us | 2.42 ms | | | |
+| U05 | 69.2 us | 2.40 ms | 9.4 MiB | 7.7 MiB | 4.97 MB |
+| U06 | 68.6 us | 2.41 ms | 9.7 MiB | 8.0 MiB | 5.25 MB |
+| U07 | 69.8 us | 2.37 ms | 9.8 MiB | 8.2 MiB | 5.43 MB |
+| U08 | 72.1 us | 2.45 ms | **11.0 MiB** | 9.4 MiB | 6.76 MB |
+| U09 | 73.0 us | 2.39 ms | 11.0 MiB | 9.4 MiB | 6.81 MB |
+| U10 | 73.6 us | 2.37 ms | 11.1 MiB | 9.5 MiB | 6.90 MB |
+| U11 | 74.8 us | 2.40 ms | **11.5 MiB** | 9.9 MiB | 7.25 MB |
+| U12 | 75.5 us | 2.33 ms | 11.5 MiB | 9.9 MiB | 7.22 MB |
+| U13 | 73.3 us | 2.22 ms | **10.5 MiB** | 9.0 MiB | 6.16 MB |
+| `Ui` | 73.0 us | 2.21 ms | 10.5 MiB | 9.0 MiB | 6.22 MB |
+| U13b | 72.5 us | 2.25 ms | 10.7 MiB | 9.1 MiB | 6.33 MB |
+| U14 | 72.8 us | 2.25 ms | 10.7 MiB | 9.1 MiB | 6.36 MB |
+
+At rest, none of them woke up in 3 s, and each had one thread.
+
+- **One text is 4 us slower than in U04.** All of that is in the update of the tree, 38 to 44 us, while painting got
+  faster. It grows with the number of elements: 5 us with 100 of them, 1.4 us with 12. Each element can
+  have more than before, such as a picture, a motion or a place that scrolls, and the walk over the page asks for that.
+- **U08 needs 1.2 MiB more.** The program grew by as much, mostly because of `resvg`.
+- **U11 needs 0.4 MiB more,** and the program grew by as much: fields, the clipboard and input methods.
+- **U13 needs 1.0 MiB less,** because most of the code is [built for size](#small-code) since then.
+- **The limit of 12 MiB holds here, but not everywhere.** With a D-Bus session, the same window took 12.5 to 12.9 MiB in U13b
+  and U14. Which font files other programs have open also counts, and that changes from hour to hour. Only
+  numbers from the same table can be compared.
+
 ## Boxes
 
 `taskset -c 0 cargo bench --bench boxes`, median of 7 rounds with 300 runs each. The picture
@@ -732,3 +767,26 @@ rounds each):
 | A colour, by a signal | 0.25 us | 0.23 us |
 | A colour, through 2 derived values | 0.42 us | 0.38 us |
 | A text | the same | the same |
+
+## Hours of random use
+
+`scripts/soak.sh` uses everything at random in one program, in rounds, see [the roadmap](roadmap.md#decisions-in-u15).
+After each round everything closes, and the program rests.
+
+**What stays in use are caches.** After four rounds of 90 s, the program has 13 to 14 MiB in use while
+everything is closed. 8 MiB of that are the limit for pictures that the test sets. With a limit of 1 MiB, 4 to 7 MiB
+are in use. The rest are tables of fonts, shapes of letters, and lists that keep their largest size.
+2,200 windows that open and close leave nothing behind, and neither do pages without a window.
+
+**The system's allocator keeps much more than that.** The same program with the same seeds, ten rounds of 30 s, power
+saver:
+
+| Environment | In use | Private memory of the process |
+| --- | --- | --- |
+| As it is | 7.7 MiB | 31 MiB |
+| `MALLOC_MMAP_THRESHOLD_=131072 MALLOC_TRIM_THRESHOLD_=131072` | 7.6 MiB | 18 MiB |
+| `MALLOC_MMAP_THRESHOLD_=65536 MALLOC_TRIM_THRESHOLD_=65536 MALLOC_ARENA_MAX=1` | 7.6 MiB | 13.5 MiB |
+
+Without these, the allocator of glibc raises its limits when a large picture is given back, and takes the next ones
+from memory that it cannot return. The library cannot set this, because that needs `unsafe`. A program that runs for days,
+such as a shell, should be started with them. What they cost in time was not measured.

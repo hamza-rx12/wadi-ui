@@ -20,8 +20,10 @@ kept outside of this repository.
 | U13 | Complete windows on every desktop | Done |
 | U13b | Writing several lines, and dragging | Done |
 | U14 | Screen readers | Done, but nobody has listened yet |
+| U15 | Reliability, and what a release needs | Done, but nobody else has followed the guide yet |
 
-Between U13 and U13b came a friendlier API, `Ui`. U15 follows: reliability, and the first release.
+Between U13 and U13b came a friendlier API, `Ui`. Version 0.1 is not released. See
+[what blocks a release](#what-blocks-a-release).
 
 ## What works now
 
@@ -726,6 +728,57 @@ which something else needs 1.7 could not be built. Nobody has reported it to its
 buttons as well. A reader could not scroll to something disabled. After a reader had gone, the program never
 slept again. All of these have a test now, the last one in `scripts/test-readers.sh`.
 
+## Decisions in U15
+
+**Hours of random use, in rounds.** `scripts/soak.sh` runs one program for hours in a hidden session. In each round,
+windows, dialogs, menus and what is in them come, change and go, while a pointer and a keyboard are used, monitors
+are plugged in and out, the program or the compositor stands still for a moment, and readers come and go. Then
+everything closes, and the program has to sleep: not one wakeup in any thread, and no more files or threads than
+before. One rest at the end would not show when something began to go wrong.
+
+**It counts the memory in use, and not what the system shows.** The memory of the process goes up and down by many
+MiB, because the system keeps what was given back. A leak of 100 KB in each hour would not be seen in it.
+
+**What it found.** With several windows open, a screen reader that came at a bad moment ended the program.
+`accesskit_atspi_common` 0.19 searched a list as if it was sorted, and it was not always. It took 20 minutes of random
+use to happen once, after 40 readers had come and gone without harm in U14. Version 0.21 sorts the list.
+`scripts/test-readers.sh` now brings the windows into the wrong order on purpose.
+
+**A strange message is left out.** Every program of the session can send us something over D-Bus. Before, one message
+that was too long or had an unknown field ended the conversation, and the program never again heard about light
+and dark, or about readers.
+
+**Fonts stay mapped.** Overwriting a font file in place can end the program. A copy in memory would be safe, but
+costs 19 MB for the Chinese font alone, in every program and all the time. Package managers and font managers write
+a new file and rename it, which does no harm.
+
+**What the public API lost.** `App::prefers_less_motion` and `Wayland::window_state` had no user. Of 856 public
+names, 12 more were used only by tests. The examples use three of them now. Nine stay as they are, because an
+application would miss them, such as the font of a label or its alignment.
+
+**The guide is a test.** [guide.md](guide.md) builds a list of tasks in five steps. The tests compile the steps, and
+compare the last one with `examples/tasks.rs`, so it cannot become wrong unnoticed.
+
+**No licence and no release.** Both are decisions of the owner.
+
+## What blocks a release
+
+| What | Who can do it |
+| --- | --- |
+| **A licence.** There is no `LICENSE` file, and no `license` in the crates. Without one, nobody may use the code. All dependencies allow MIT, Apache-2.0 or both | The owner |
+| **The names on crates.io**, and `publish = false` in `Cargo.toml` | The owner |
+| **Somebody has to follow the guide** who does not know the project | A person whom the owner chooses |
+| **GNOME and KDE**, with the [list](desktop-checklist.md) | Somebody with these desktops |
+| **Orca**, with the [other list](desktop-checklist.md#the-notes-app-with-a-screen-reader) | Somebody who listens |
+
+These do not block it, but have to be said in the release:
+
+- An application with `accessibility` has to hold `blocking` at 1.6.2 in its own lock file, or it wakes up twice a
+  second after a reader has gone. Its newest version, 1.7.0, still does that.
+- `accesskit_unix` uses `zbus` 5. Three of its parts, `zbus_names`, `zvariant` and `zvariant_derive`, count as
+  unmaintained, because `zbus` 6 contains them. No known problem in them is open.
+- The notes window needs more memory than its limit of 12 MiB.
+
 ## Dependencies
 
 All are maintained and under permissive licences, like everything they bring along. The
@@ -749,8 +802,8 @@ from `parley`, with the tables of Unicode, and from `resvg`. The feature `gpu` b
 | `wayland-client` 0.31, `wayland-protocols` 0.32 | MIT | What the toolkit is made of. Named for fractional scale and for `SurfaceRole` | |
 | `rustix` 1.1 | Apache-2.0 or MIT | `poll` and `eventfd` without `unsafe`. The toolkit uses it too | `calloop`, see above |
 | `xkbcommon` 0.9 | MIT | What keys mean in every layout. Needs `libxkbcommon`, which every Wayland desktop has, and its development files to build | The keyboard of the toolkit. It repeats keys only with `calloop`, and uses an older version of the same crate |
-| `accesskit` 0.24, `accesskit_unix` 0.22 | MIT or Apache-2.0 | Screen readers. Only with the feature `accessibility`. `egui` and Slint use them too. Brings `zbus` and `atspi` | Speaking AT-SPI ourselves, which is a large protocol with many details that only show up with real readers |
-| `accesskit_consumer` 0.38 | MIT or Apache-2.0 | Only tests: what a reader knows after each change | |
+| `accesskit` 0.25, `accesskit_unix` 0.24 | MIT or Apache-2.0 | Screen readers. Only with the feature `accessibility`. `egui` and Slint use them too. Brings `zbus` and `atspi` | Speaking AT-SPI ourselves, which is a large protocol with many details that only show up with real readers |
+| `accesskit_consumer` 0.39 | MIT or Apache-2.0 | Only tests: what a reader knows after each change | |
 | `wayland-server` 0.31 | MIT | Only tests: a compositor in the same process | A real one, which is slower and does nothing wrong |
 | `png` 0.18 | MIT or Apache-2.0 | Emoji and PNG pictures | Already used by the painter |
 | `resvg` 0.49 | Apache-2.0 or MIT | SVG, without its features for text and pictures. From Linebender, like `vello_cpu`. Brings `usvg`, `roxmltree` and `tiny-skia` (BSD-3-Clause) | Our own parser, see above |
@@ -758,6 +811,10 @@ from `parley`, with the tables of Unicode, and from `resvg`. The feature `gpu` b
 
 ## Known gaps
 
+- A program that ran for a long time holds two or three times as much memory as it uses. Three environment variables
+  [prevent most of it](performance.md#hours-of-random-use).
+- A popup or window that closes while it waits for its picture to be shown leaves less than 200 bytes behind, because
+  `wayland-backend` forgets an object only after an answer. In a test, that was one of 20 popups.
 - Nobody has listened to an app with Orca yet, only a script. There is a
   [list](desktop-checklist.md#the-notes-app-with-a-screen-reader) for it.
 - Readers do not learn where single letters are, so a magnifier cannot follow the cursor in a text.
@@ -855,9 +912,8 @@ from `parley`, with the tables of Unicode, and from `resvg`. The feature `gpu` b
 - In debug builds, `icu_provider` prints a warning when Chinese or Japanese text is shaped.
   This repository turns it off in `Cargo.toml`. Applications have to do the same.
 - A font made on purpose to use much memory or time is not stopped.
-- Overwriting a font file in place can end the program, because the file is mapped. It happened
-  in a test in which the new file was smaller. A copy would be safe, but the Chinese font alone
-  has 19 MB. Decide before the first program that runs for days.
+- Overwriting a font file in place can end the program, because the file is mapped. See
+  [why](#decisions-in-u15).
 - Fonts that are installed while the program runs are not noticed.
 - No minimum and maximum size, percentages, wrapping of boxes, or corners that differ.
   They come with their first user.
