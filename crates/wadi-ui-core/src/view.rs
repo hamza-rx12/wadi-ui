@@ -717,31 +717,13 @@ impl Collector<'_> {
             covered = self.push_boxes(id, hint, &behind, visible);
             over = Some(front);
         }
-        let element = self.elements.at(id.index());
-        // An empty field shows something else.
-        let placeholder = element
-            .writing()
-            .and_then(|writing| writing.placed_placeholder());
-        let label = element.label.as_deref();
-        let label = label.map(|label| {
-            placeholder
-                .filter(|_| label.text.is_empty())
-                .unwrap_or(label)
-        });
-        if let Some(label) = label
-            && let Some((glyphs, shift)) = label.glyphs()
-            && !glyphs.runs.is_empty()
-            && label.style.color.a > 0
-        {
-            let padding = |side| pixels::scaled(side, self.scale);
-            let text = TextShape {
-                left: inner_x.text(padding(element.style.padding.left) + shift.0),
-                top: inner_y.text(padding(element.style.padding.top) + shift.1),
-                color: label.style.color,
-                glyphs: Arc::clone(glyphs),
-            };
-            let bounds = self.cover(text.bounds()).intersect(visible);
-            covered = covered.union(self.push(id, hint, Shape::Text(text), bounds));
+        let mut number = 0;
+        while let Some(text) = self.text_of(id, number, (inner_x, inner_y)) {
+            number += 1;
+            if !text.glyphs.runs.is_empty() && text.color.a > 0 {
+                let bounds = self.cover(text.bounds()).intersect(visible);
+                covered = covered.union(self.push(id, hint, Shape::Text(text), bounds));
+            }
         }
         if let Some(over) = over {
             covered = covered.union(self.push_boxes(id, hint, &over, visible));
@@ -826,6 +808,34 @@ impl Collector<'_> {
             self.transform = outer;
         }
         covered
+    }
+
+    /// The text of an element. In a field with many lines, each line is a text of its own.
+    fn text_of(&self, id: ElementId, number: usize, (x, y): (Span, Span)) -> Option<TextShape> {
+        let element = self.elements.at(id.index());
+        let label = element.label.as_deref()?;
+        let writing = element.writing();
+        // An empty field shows something else.
+        let placeholder = writing.and_then(|writing| writing.placed_placeholder());
+        let shown = placeholder.filter(|_| label.text.is_empty());
+        let label = shown.unwrap_or(label);
+        let (glyphs, shift) = label.glyphs()?;
+        let lines = writing.filter(|writing| shown.is_none() && writing.has_lines());
+        let (glyphs, top) = match lines {
+            Some(writing) => {
+                let line = writing.ready_line(number)?;
+                (&line.glyphs, line.top)
+            }
+            None if number == 0 => (glyphs, 0.0),
+            None => return None,
+        };
+        let padding = |side| pixels::scaled(side, self.scale);
+        Some(TextShape {
+            left: x.text(padding(element.style.padding.left) + shift.0),
+            top: y.text(padding(element.style.padding.top) + shift.1 + top),
+            color: label.style.color,
+            glyphs: Arc::clone(glyphs),
+        })
     }
 
     /// What is behind the text of a field, and what is over it.

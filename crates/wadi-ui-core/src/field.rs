@@ -17,7 +17,7 @@ use crate::binding::{Binding, Failure, Run};
 use crate::edit::{self, Editor};
 use crate::fonts::Fonts;
 use crate::input::{Composition, Cursor};
-use crate::paragraphs::{Paragraphs, Spot};
+use crate::paragraphs::{Paragraphs, ReadyLine, Spot};
 use crate::property::Affects;
 use crate::state::Watch;
 use crate::text::Label;
@@ -159,6 +159,8 @@ pub(crate) struct Writing {
     /// Whether an input method made the last change.
     pub(crate) by_method: bool,
     paragraphs: Paragraphs,
+    /// What there is to draw, if there can be many lines.
+    lines: Vec<ReadyLine>,
     /// How long lines can be, if there are many.
     room: f32,
     /// The room for which the glyphs were made.
@@ -201,6 +203,7 @@ impl Writing {
             session: 0,
             by_method: false,
             paragraphs: Paragraphs::default(),
+            lines: Vec::new(),
             room: f32::MAX,
             placed_for: f32::MAX,
             column: None,
@@ -671,7 +674,11 @@ impl Writing {
             self.shape(label, fonts, scale);
         }
         if !is_placed {
-            label.place_paragraphs(&self.paragraphs, fonts);
+            label.place_paragraphs(&self.paragraphs, has_lines, fonts);
+            self.lines = match has_lines {
+                true => self.paragraphs.ready_lines(&mut fonts.ink),
+                false => Vec::new(),
+            };
             self.placed_for = room;
         }
         if is_used {
@@ -770,6 +777,11 @@ impl Writing {
 
     pub(crate) fn placed_placeholder(&self) -> Option<&Label> {
         self.placeholder.as_ref()
+    }
+
+    /// A line that is ready to be drawn, counted from the top.
+    pub(crate) fn ready_line(&self, number: usize) -> Option<&ReadyLine> {
+        self.lines.get(number)
     }
 
     pub(crate) fn has_lines(&self) -> bool {

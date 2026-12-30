@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
-use parley::layout::Cluster;
+use parley::layout::{Cluster, Line};
 use parley::{Alignment, AlignmentOptions, BaseDirection, Layout, PositionedLayoutItem};
 use taffy::AvailableSpace;
 
@@ -374,15 +374,22 @@ impl Label {
         self.placed.is_some()
     }
 
-    /// Makes the glyphs.
-    pub(crate) fn place_paragraphs(&mut self, text: &Paragraphs, fonts: &mut Fonts) {
+    /// Makes the glyphs. If there are many lines, the field has them.
+    pub(crate) fn place_paragraphs(
+        &mut self,
+        text: &Paragraphs,
+        has_lines: bool,
+        fonts: &mut Fonts,
+    ) {
         let first = text.layouts().next();
-        let baseline = first.and_then(|(layout, _)| layout.first_baseline());
+        let baseline = first.and_then(Layout::first_baseline);
+        let lines = first.filter(|_| !has_lines).into_iter();
+        let glyphs = collect(lines.flat_map(Layout::lines), &mut fonts.ink);
         self.placed = Some(Placed {
             width: text.width(),
             is_rtl: text.is_rtl(),
             baseline: baseline.unwrap_or_default(),
-            glyphs: Arc::new(collect(text.layouts(), usize::MAX, &mut fonts.ink)),
+            glyphs: Arc::new(glyphs),
         });
     }
 
@@ -407,7 +414,7 @@ impl Placed {
             width,
             is_rtl: layout.is_rtl(),
             baseline: layout.first_baseline().unwrap_or_default(),
-            glyphs: Arc::new(collect([(layout, 0.0)].into_iter(), limit, ink)),
+            glyphs: Arc::new(collect(layout.lines().take(limit), ink)),
         }
     }
 }
@@ -468,18 +475,12 @@ fn shown(text: &str, limit: usize) -> Cow<'_, str> {
     result
 }
 
-/// Copies what a painter needs, for at most `limit` lines. The parts are below each other, and each one has
-/// its own top.
-fn collect<'a>(
-    parts: impl Iterator<Item = (&'a Layout<()>, f32)>,
-    limit: usize,
-    ink: &mut Ink,
-) -> Glyphs {
+/// Copies what a painter needs.
+pub(crate) fn collect<'a>(lines: impl Iterator<Item = Line<'a, ()>>, ink: &mut Ink) -> Glyphs {
     let mut runs = Vec::new();
     let mut has_colors = false;
     let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
-    let lines = parts.flat_map(|(part, top)| part.lines().map(move |line| (line, top)));
-    for (line, top) in lines.take(limit) {
+    for line in lines {
         for item in line.items() {
             let PositionedLayoutItem::GlyphRun(part) = item else {
                 continue;
@@ -489,7 +490,7 @@ fn collect<'a>(
             let glyphs = part.positioned_glyphs().map(|glyph| Glyph {
                 id: glyph.id,
                 x: glyph.x,
-                y: top + glyph.y,
+                y: glyph.y,
             });
             let run = GlyphRun {
                 font: Font {

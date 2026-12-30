@@ -34,7 +34,21 @@ fn main() {
         ("16 KiB", "some milk ".repeat(1630)),
     ];
     for (what, text) in words {
-        measure(what, &text);
+        measure(what, &text, false);
+    }
+    println!("the same with many lines, in an area that scrolls");
+    let paragraph = "some milk ".repeat(16);
+    let pages = [
+        ("empty", String::new()),
+        ("1,000 letters", vec![paragraph.as_str(); 6].join("\n")),
+        (
+            "16 KiB in 100 parts",
+            vec![paragraph.as_str(); 101].join("\n"),
+        ),
+        ("16 KiB in one part", "some milk ".repeat(1630)),
+    ];
+    for (what, text) in pages {
+        measure(what, &text, true);
     }
 }
 
@@ -73,7 +87,7 @@ impl Desktop {
     }
 }
 
-fn measure(what: &str, text: &str) {
+fn measure(what: &str, text: &str, many_lines: bool) {
     let app = App::new();
     app.reduce_motion(true);
     let (mut compositor, socket) = Compositor::new(EVERYTHING);
@@ -95,7 +109,19 @@ fn measure(what: &str, text: &str) {
             ..BoxStyle::default()
         };
         tree.set_style(root, page).unwrap();
-        let field = Theme::default().field(tree, root, "Text", &text, Field::default());
+        let options = Field {
+            many_lines,
+            ..Field::default()
+        };
+        let area = BoxStyle {
+            direction: Direction::Column,
+            height: Length::Px(if many_lines { 600.0 } else { 40.0 }),
+            shrink: 0.0,
+            ..BoxStyle::default()
+        };
+        let area = tree.add(root, area).unwrap();
+        tree.set_scrollable(area, many_lines).unwrap();
+        let field = Theme::default().field(tree, area, "Text", &text, options);
         let field = field.unwrap();
         let mut style = *tree.style(field).unwrap();
         style.width = Length::Px(400.0);

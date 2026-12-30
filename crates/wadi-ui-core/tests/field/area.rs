@@ -56,6 +56,27 @@ fn enter_begins_a_line_and_the_field_grows() {
 }
 
 #[test]
+fn a_letter_only_draws_its_own_line_again() {
+    let text = vec!["some words"; 6].join("\n");
+    let mut desk = area(&text);
+    let line = desk.bounds().height / 6.0;
+    let mut heights = |act: &str| {
+        desk.press(act);
+        desk.view.arrange(desk.now, &mut desk.fonts);
+        let frame = desk.view.frame(desk.now, &mut desk.fonts).unwrap();
+        let areas = frame.changed.as_slice().iter();
+        let height = areas.map(|area| area.bottom - area.top).max().unwrap();
+        // Letters can reach over the edges of their line.
+        height as f32 / line
+    };
+    assert!(heights("ctrl+home") < 1.5);
+    assert!(heights("a") < 1.5);
+    assert!(heights("back") < 1.5);
+    // This moves every line.
+    assert!(heights("enter") > 5.0);
+}
+
+#[test]
 fn a_long_line_wraps_and_never_leaves_the_field() {
     let mut desk = area("");
     desk.view

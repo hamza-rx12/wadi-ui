@@ -4,11 +4,14 @@
 //! one has the direction of its own letters, and the text library never sees a line break: in text from
 //! right to left it would put the cursor on the wrong side of it.
 
+use std::sync::Arc;
+
 use parley::{Affinity, BaseDirection, Cursor, Layout, Selection};
 
 use crate::field::{Goal, Part};
 use crate::fonts::Fonts;
-use crate::text::{self, Label};
+use crate::ink::Ink;
+use crate::text::{self, Glyphs, Label};
 
 /// How wide the mark for a selected line break is, as a part of the height of its line.
 const BREAK: f32 = 0.25;
@@ -50,6 +53,15 @@ struct Paragraph {
     layout: Option<Box<Layout<()>>>,
     /// Where the cursor is if there is no text.
     edge: f32,
+    /// What there is to draw, for each line. Nothing if nobody asked yet.
+    glyphs: Vec<Arc<Glyphs>>,
+}
+
+/// A line that is ready to be drawn, and the place from which its glyphs count.
+#[derive(Clone)]
+pub(crate) struct ReadyLine {
+    pub(crate) top: f32,
+    pub(crate) glyphs: Arc<Glyphs>,
 }
 
 impl Paragraph {
@@ -73,6 +85,7 @@ impl Paragraph {
             room: Some(f32::NAN),
             layout,
             edge: 0.0,
+            glyphs: Vec::new(),
         }
     }
 
@@ -82,6 +95,7 @@ impl Paragraph {
             return;
         }
         self.room = room;
+        self.glyphs.clear();
         let share = text::share(label.style.align, self.is_rtl);
         self.edge = room.unwrap_or_default() * share;
         self.height = line;
@@ -230,10 +244,28 @@ impl Paragraphs {
         }
     }
 
-    /// The shaped parts, and how far they are from the top.
-    pub(crate) fn layouts(&self) -> impl Iterator<Item = (&Layout<()>, f32)> {
+    /// The shaped parts.
+    pub(crate) fn layouts(&self) -> impl Iterator<Item = &Layout<()>> {
         let all = self.all.iter();
-        all.filter_map(|paragraph| Some((paragraph.layout.as_deref()?, paragraph.top)))
+        all.filter_map(|paragraph| paragraph.layout.as_deref())
+    }
+
+    /// Every line by itself, so that a painter only has to draw those that changed. Paragraphs that stayed
+    /// the same share theirs with the last time.
+    pub(crate) fn ready_lines(&mut self, ink: &mut Ink) -> Vec<ReadyLine> {
+        let mut lines = Vec::new();
+        for paragraph in &mut self.all {
+            if paragraph.glyphs.is_empty() {
+                let layout = paragraph.layout.iter();
+                let each = layout.flat_map(|layout| layout.lines());
+                let each = each.map(|line| Arc::new(text::collect(std::iter::once(line), ink)));
+                paragraph.glyphs = each.collect();
+            }
+            let top = paragraph.top;
+            let ready = paragraph.glyphs.iter().cloned();
+            lines.extend(ready.map(|glyphs| ReadyLine { top, glyphs }));
+        }
+        lines
     }
 
     pub(crate) fn is_rtl(&self) -> bool {
@@ -247,7 +279,7 @@ impl Paragraphs {
 
     /// The width with the spaces at the end.
     pub(crate) fn width(&self) -> f32 {
-        let widths = self.layouts().map(|(layout, _)| layout.full_width());
+        let widths = self.layouts().map(Layout::full_width);
         widths.fold(0.0, f32::max)
     }
 
