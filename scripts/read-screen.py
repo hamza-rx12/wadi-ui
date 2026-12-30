@@ -196,6 +196,14 @@ try:
     # Readers come and go.
     someone_listens(False)
     wait_for("silence", lambda: not windows())
+    # The cursor blinks for five seconds, and five seconds later the second picture of the window goes.
+    time.sleep(11)
+    tasks = os.listdir(f"/proc/{app.pid}/task")
+    before = {task: switches([task]) for task in tasks}
+    time.sleep(10)
+    woke = [switches([task]) - count for task, count in before.items()]
+    print(f"private memory: {private_memory():.1f} MiB after the reader")
+    assert not any(woke), f"its threads wake up after the reader has gone: {woke}"
     someone_listens(True)
     the("entry", "Search")
     assert app.poll() is None

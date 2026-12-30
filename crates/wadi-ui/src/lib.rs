@@ -39,6 +39,11 @@
 //!
 //! With the feature `gpu`, large pictures that keep moving are drawn by the GPU, see `UseGpu`. The
 //! drivers need Vulkan. If there is no GPU that works, everything looks the same.
+//!
+//! With the feature `accessibility`, screen readers can read and use every window. Until somebody listens, it
+//! costs a connection to D-Bus on which nothing happens. An application that turns it on should also run
+//! `cargo update -p blocking --precise 1.6.2`. With 1.7.0 of that crate, a thread wakes up twice a second from
+//! the first reader until the program ends.
 
 #![forbid(unsafe_code)]
 

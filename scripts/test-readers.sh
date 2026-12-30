@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-build=(cargo build --profile checks --locked --package wadi-ui --all-features --example notes)
+build=(cargo build --profile checks --locked --package wadi-ui --features accessibility --example notes)
 "${build[@]}"
 program=$("${build[@]}" --message-format=json 2>/dev/null |
     python3 -c 'import json, sys
@@ -32,7 +32,7 @@ for _ in $(seq 100); do
 done
 export WAYLAND_DISPLAY
 code=0
-timeout 90 dbus-run-session -- python3 "$reader" "$program" 2>"$work/errors" || code=$?
+timeout 120 dbus-run-session -- python3 "$reader" "$program" 2>"$work/errors" || code=$?
 # The library in Python does not know every message of `accesskit`, and says so.
 grep -vE '^$|^dbus-daemon|atspi-WARNING|xdg-desktop-portal|^SpiRegistry|^A connection to the bus' "$work/errors" >&2 || true
 exit "$code"
