@@ -8,8 +8,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-cargo test --release --locked --package wadi-ui --all-features --test session --no-run
-binary=$(cargo test --release --locked --package wadi-ui --all-features --test session --no-run \
+cargo test --profile checks --locked --package wadi-ui --all-features --test session --no-run
+binary=$(cargo test --profile checks --locked --package wadi-ui --all-features --test session --no-run \
     --message-format=json 2>/dev/null |
     jq -r 'select(.executable != null and .target.name == "session") | .executable')
 work=$(mktemp -d)

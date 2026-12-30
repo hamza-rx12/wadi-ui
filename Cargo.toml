@@ -101,3 +101,10 @@ opt-level = 3
 
 [profile.release.package.vello_cpu]
 opt-level = 3
+
+# For long tests, which need the speed but not the small file. Linking them all as one piece would take
+# more than a minute for each.
+[profile.checks]
+inherits = "release"
+lto = false
+codegen-units = 16

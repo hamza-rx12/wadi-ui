@@ -36,14 +36,14 @@ Read [docs/architecture.md](docs/architecture.md) for what belongs here,
 - Work without a display, or in a private session. Never use the owner's desktop.
 - Counters decide pass or fail, because they do not vary. Times belong in
   [docs/performance.md](docs/performance.md), measured before and after on one machine.
-- Random tests print their seed. `WADI_UI_SEEDS=40000 cargo test --release --test tiling` runs more
+- Random tests print their seed. `WADI_UI_SEEDS=40000 cargo test --profile checks --test tiling` runs more
   layouts than usual, and `--test random_state`, `--test partial`, `--test popups`, `--test scroll`,
   `--test images` and `--test field` take it too.
 - A partial drawing has exactly the pixels of a complete one. After changing the painter or a
-  shape, run `WADI_UI_SEEDS=3000 cargo test --release --all-features --test partial`. It takes about a
+  shape, run `WADI_UI_SEEDS=3000 cargo test --profile checks --all-features --test partial`. It takes about a
   minute, and finds what the few seeds of a normal run miss.
 - Tests of the GPU need `--all-features`, and say "not tested" on a computer without one, such as CI.
-  After raising `wgpu` or `vello_gpu`, run `WADI_UI_OPENINGS=200 cargo test --release --all-features
+  After raising `wgpu` or `vello_gpu`, run `WADI_UI_OPENINGS=200 cargo test --profile checks --all-features
   --test openings`.
 - `scripts/test-boundaries.sh` shows that the boundary check fails when it should. Run it
   after changing that check.
