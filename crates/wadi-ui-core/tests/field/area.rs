@@ -437,7 +437,7 @@ fn random_changes_draw_the_same_as_a_new_field() {
     for seed in 0..seeds(40) {
         let mut random = Random(seed);
         let width = 60.0 + random.below(200) as f32;
-        let scale = [1.0, 1.25, 2.0][random.below(3) as usize];
+        let scale = [1.0, 1.25, 2.0][random.below(3)];
         let mut desk = Desk::with("", width, scale, lines());
         for step in 0..40 {
             match random.below(8) {

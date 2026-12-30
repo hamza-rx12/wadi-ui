@@ -409,9 +409,9 @@ impl Paragraphs {
         let middle = f32::midpoint(y.0, y.1);
         let number = self.number_of(from.at);
         let near = number.saturating_sub(1)..(number + 2).min(self.all.len());
-        let lines = self.all.get(near)?.iter().flat_map(Paragraph::lines);
+        let mut lines = self.all.get(near)?.iter().flat_map(Paragraph::lines);
         let line = match is_down {
-            true => lines.filter(|(top, _)| *top > middle).next(),
+            true => lines.find(|(top, _)| *top > middle),
             false => lines.take_while(|(_, bottom)| *bottom < middle).last(),
         };
         line.map(|(top, bottom)| self.spot_at(x, f32::midpoint(top, bottom)))
