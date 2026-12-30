@@ -838,4 +838,7 @@ it is the same:
   and each family.
 - In random use with three seeds, nine rounds of 15 s, 16.6 to 21.0 MiB were left instead of 17.3 to 30.5. In most
   rounds the difference was 0.1 to 1 MiB.
+- One hour of random use passed: 33 rounds, 12.9 MiB in use at first and 13.7 MiB in the end, 4 threads, 14 files and no
+  wakeup. The eight hours without this change went from 12.7 to 14.2 MiB in as many rounds, and stayed level then.
+- One changed text takes 27.7 to 27.9 us instead of 27.5 to 27.7.
 - `--test system_fonts` counts how often files are read: 174 times for a new script, and 4 times for a known one.
