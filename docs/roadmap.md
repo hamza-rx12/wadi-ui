@@ -780,6 +780,10 @@ publish it. The work waits on the branch `perf/font-memory`, for example until `
 **No `unsafe` for `malloc_trim`.** It would save more after hours of use. The owner prefers safe code, and variables of
 the environment do the same. What else was tried is in the [measurements](performance.md#hours-of-random-use).
 
+**CI looks for known problems.** `cargo audit` runs after each change of `Cargo.lock` and once a week, because problems
+become known without a change of ours. It also fails for a crate that is no longer maintained. The exceptions are in
+`.cargo/audit.toml`, each with its reason.
+
 ## What blocks a release
 
 | What | Who can do it |

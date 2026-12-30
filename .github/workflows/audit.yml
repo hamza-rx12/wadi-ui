@@ -1,0 +1,33 @@
+name: Known problems
+on:
+  push:
+    paths: [Cargo.lock, .cargo/audit.toml, .github/workflows/audit.yml]
+  pull_request:
+    paths: [Cargo.lock, .cargo/audit.toml, .github/workflows/audit.yml]
+  # Problems become known without a change of ours. GitHub stops this after 60 days without a commit.
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      VERSION: 0.23.0
+      SHA256: b77993532b253fcbf550996d7716465ec3d734d4e74e7f87bfb65a19add0fb59
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Get cargo-audit
+        run: |
+          name="cargo-audit-x86_64-unknown-linux-gnu-v$VERSION"
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 --output audit.tgz \
+            "https://github.com/rustsec/rustsec/releases/download/cargo-audit/v$VERSION/$name.tgz"
+          echo "$SHA256  audit.tgz" | sha256sum --check
+          tar --extract --file audit.tgz --strip-components=1 "$name/cargo-audit"
+      # Not as `cargo audit`, which would install our version of Rust first.
+      - run: '"$RUNNER_TEMP/cargo-audit" audit'

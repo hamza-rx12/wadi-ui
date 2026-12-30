@@ -1,0 +1,12 @@
+# What `cargo audit` accepts, here and in CI. Everything else is an error, also a crate that is no longer maintained.
+[advisories]
+ignore = [
+    # `accesskit_unix` still uses `zbus` 5, and `zbus` 6 contains these three. Only with the feature `accessibility`.
+    "RUSTSEC-2026-0370", # zvariant
+    "RUSTSEC-2026-0371", # zbus_names
+    "RUSTSEC-2026-0372", # zvariant_derive
+]
+
+[output]
+deny = ["warnings"]
+quiet = false # It has to be named.

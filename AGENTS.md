@@ -62,7 +62,7 @@ Read [docs/architecture.md](docs/architecture.md) for what belongs here,
   hour, in a hidden session, and wants the program to rest after each round. Before a release, run it once with
   `1 accessibility,gpu` too.
 - The programs in `docs/guide.md` and `README.md` are tests. The last step of the guide is `examples/tasks.rs`.
-- After a change of `Cargo.lock`, look for known security problems, such as with `cargo audit`. Keep `blocking`
+- After a change of `Cargo.lock`, run `cargo audit`, as CI does. `.cargo/audit.toml` has the exceptions. Keep `blocking`
   at 1.6.2, see the roadmap.
 - After an intended change of pixels, run `WADI_UI_UPDATE=1 cargo test --test pictures`,
   look at every new picture, and commit them with the change.
