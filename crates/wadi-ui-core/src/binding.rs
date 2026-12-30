@@ -196,7 +196,8 @@ impl Tree {
     ///
     /// Other ways to change the property still work, and the last one wins. So a later
     /// [`Tree::set_style`] also replaces what is bound, until the closure runs again. Use
-    /// [`Tree::set`] for the other properties of such an element.
+    /// [`Tree::set`] for the other properties of such an element, and [`Tree::unbind`] before a value
+    /// that should stay.
     #[track_caller]
     pub fn bind<T: 'static>(
         &mut self,
@@ -226,6 +227,19 @@ impl Tree {
             value,
         };
         self.connect(element, Rc::new(binding))
+    }
+
+    /// Ends the binding of a property, if there is one. The element keeps the value that it has.
+    pub fn unbind<T>(
+        &mut self,
+        element: ElementId,
+        property: Property<T>,
+    ) -> Result<(), TreeError> {
+        self.parent(element)?;
+        if let Some(old) = self.drop_binding(element, property.definition().name) {
+            old.end(self, element);
+        }
+        Ok(())
     }
 
     /// Runs the bindings that wait because state has changed. Every frame does this first.

@@ -471,6 +471,37 @@ fn an_element_owns_its_bindings() {
 }
 
 #[test]
+fn a_binding_can_end_before_its_element() {
+    let state = Runtime::new();
+    let mut view = view(&state);
+    let tree = view.tree_mut();
+    let signal = state.signal(1.0);
+    let element = tree.add(tree.root(), BoxStyle::default()).unwrap();
+    let alive = Rc::new(());
+    let of_binding = Rc::clone(&alive);
+    let gap = signal.map(move |gap| {
+        let _ = &of_binding;
+        *gap
+    });
+    tree.bind(element, Property::Gap, gap).unwrap();
+    tree.bind(element, Property::Grow, signal.map(|n| *n))
+        .unwrap();
+    // It already waits, and does not run any more. The other one does.
+    signal.set(2.0);
+    tree.unbind(element, Property::Gap).unwrap();
+    assert_eq!(Rc::strong_count(&alive), 1);
+    tree.update();
+    let style = tree.style(element).unwrap();
+    assert_eq!((style.gap, style.grow), (1.0, 2.0));
+    // Nothing is left to end, also on an element that never had a binding.
+    tree.unbind(element, Property::Gap).unwrap();
+    tree.unbind(tree.root(), Property::Gap).unwrap();
+    tree.remove(element).unwrap();
+    let removed = tree.unbind(element, Property::Grow);
+    assert_eq!(removed, Err(TreeError::Removed));
+}
+
+#[test]
 fn the_trace_says_what_ran_and_why() {
     let state = Runtime::new();
     let mut view = view(&state);

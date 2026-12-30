@@ -167,6 +167,20 @@ impl Property<crate::Field> {
     });
 }
 
+#[allow(non_upper_case_globals)]
+impl Property<Option<crate::FocusRing>> {
+    /// How the ring around the focus looks in the whole window, see [`Tree::set_focus_ring`].
+    pub const FocusRing: Self = Self(&Definition {
+        name: "FocusRing",
+        affects: Affects::Paint,
+        field: Field::Set(|tree, element, ring| {
+            tree.element(element)?;
+            tree.set_focus_ring(ring);
+            Ok(())
+        }),
+    });
+}
+
 impl<T> Property<T> {
     pub(crate) fn definition(self) -> &'static Definition<T> {
         self.0

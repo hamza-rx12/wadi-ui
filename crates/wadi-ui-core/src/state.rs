@@ -638,10 +638,17 @@ impl<T> Signal<T> {
     where
         T: Clone + PartialEq,
     {
+        self.change(change, Location::caller());
+    }
+
+    fn change(&self, change: impl FnOnce(&mut T), at: &'static Location<'static>)
+    where
+        T: Clone + PartialEq,
+    {
         let current = self.0.value.borrow().clone();
         if let Some(mut value) = current.as_deref().cloned() {
             change(&mut value);
-            self.0.replace(value, Some(Location::caller()));
+            self.0.replace(value, Some(at));
         }
     }
 
@@ -652,6 +659,27 @@ impl<T> Signal<T> {
     {
         let signal = self.clone();
         move || signal.with(&look)
+    }
+
+    /// A closure that changes the value each time it runs, for example after a click. See
+    /// [`Signal::update`].
+    #[track_caller]
+    pub fn updater(&self, change: impl Fn(&mut T) + 'static) -> impl Fn() + 'static
+    where
+        T: Clone + PartialEq + 'static,
+    {
+        let (signal, at) = (self.clone(), Location::caller());
+        move || signal.change(&change, at)
+    }
+
+    /// A closure that replaces the value by this one each time it runs. See [`Signal::set`].
+    #[track_caller]
+    pub fn setter(&self, value: T) -> impl Fn() + 'static
+    where
+        T: Clone + PartialEq + 'static,
+    {
+        let (signal, at) = (self.clone(), Location::caller());
+        move || signal.0.replace(value.clone(), Some(at))
     }
 }
 

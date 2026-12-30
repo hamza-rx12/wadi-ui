@@ -679,6 +679,13 @@ impl Tree {
         Ok(None)
     }
 
+    /// Takes the binding with this name away from an element.
+    pub(crate) fn drop_binding(&mut self, id: ElementId, name: &str) -> Option<Rc<dyn Binding>> {
+        let bindings = &mut self.elements.get_mut(id)?.extras.as_mut()?.bindings;
+        let at = bindings.iter().position(|b| b.property() == name)?;
+        Some(bindings.remove(at))
+    }
+
     fn unlink(&mut self, element: ElementId, parent: ElementId) {
         if let Some(parent) = self.elements.get_mut(parent) {
             parent.children.retain(|child| *child != element);
