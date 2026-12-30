@@ -158,13 +158,14 @@ fn a_lasting_motion_goes_to_the_gpu_and_leaves_it_at_the_end() {
         return;
     }
     let mut pair = Pair::new();
-    pair.session.app.keep_gpu(Duration::from_millis(900));
+    pair.session.app.keep_gpu(Duration::from_secs(60));
     let start = Instant::now();
     pair.turn_until("on the GPU", |pair| pair.gpu_frames() > 0);
     assert!(start.elapsed() >= Duration::from_millis(250));
     assert!(pair.session.app.has_gpu());
     pair.compare();
     pair.turn_until("far", |pair| pair.gpu_frames() > 5);
+    let last_motion = Instant::now();
     pair.compare();
 
     // Another change comes some time after the motion. All is drawn again once, and then only what
@@ -188,6 +189,9 @@ fn a_lasting_motion_goes_to_the_gpu_and_leaves_it_at_the_end() {
 
     // It goes away with one wakeup, and does not come back by itself.
     assert!(pair.session.app.has_gpu());
+    // However long all of this took.
+    let kept = last_motion.elapsed() + Duration::from_millis(500);
+    pair.session.app.keep_gpu(kept);
     let (start, wakeups) = (Instant::now(), pair.session.app.wakeups());
     let long = Duration::from_secs(4);
     pair.session.app.turn(Some(long)).unwrap();
