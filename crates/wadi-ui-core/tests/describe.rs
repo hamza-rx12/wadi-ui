@@ -10,8 +10,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use wadi_ui_core::{
-    Action, BoxStyle, Description, Direction, ElementId, Event, Field, Fonts, Input, Length,
-    Outline, Property, Reply, Role, Runtime, Setting, Signal, TextStyle, Tree, View, Viewport,
+    Action, BoxStyle, Composition, Description, Direction, ElementId, Event, Field, Fonts, Input,
+    Length, Outline, Property, Reply, Role, Runtime, Setting, Signal, TextStyle, Tree, View,
+    Viewport,
 };
 
 struct Page {
@@ -245,6 +246,19 @@ fn a_field_says_what_it_shows() {
     page.act(field, Action::Select(14, 2));
     assert_eq!(written(&mut page).selection, (14, 2));
     assert_eq!(page.tree().selection(field).unwrap(), 2..14);
+    // Somebody writes over the end of a line, and the next picture is not there yet.
+    page.act(field, Action::Select(13, 14));
+    page.view.input(Input::Compose(Composition {
+        enter: "x".to_owned(),
+        ..Composition::default()
+    }));
+    while let Some(call) = page.view.next_call(true, &mut page.fonts) {
+        let answer = call.run();
+        page.view.answer(answer);
+    }
+    let known = find(&page.view.describe(), field).written.clone().unwrap();
+    assert_eq!(known.text, "one two threex\nfour");
+    assert_eq!(known.lines, [0..14, 15..19]);
     // It can come late, when the text is another one.
     text.set("é".to_owned());
     page.draw();
@@ -318,6 +332,9 @@ fn a_reader_uses_elements_like_a_keyboard() {
     assert!(find(&page.describe(), button).is_disabled);
     page.act(button, Action::Click);
     page.act(button, Action::Set(0.5));
+    page.tree().focus(None).unwrap();
+    page.act(button, Action::Focus);
+    assert_eq!(page.tree().focused(), None);
     page.tree().set_disabled(around, false).unwrap();
     page.tree().remove(button).unwrap();
     let all = [

@@ -105,7 +105,7 @@ fn asks_once_and_follows() {
         read(&app);
         assert_eq!(known(&preferences), (wanted, true, true));
     }
-    server.say(&changed("contrast", 0));
+    server.say(&changed("contrast", 2));
     server.say(&changed("accent-color", 7));
     server.say(&changed("reduced-motion", 0));
     read(&app);

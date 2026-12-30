@@ -232,7 +232,6 @@ impl Told {
         let mut old = std::mem::take(&mut self.nodes);
         if is_new {
             old.clear();
-            self.ids.clear();
         }
         let root = outline.elements.first().map(|root| root.element);
         // A root that only holds the others is the window. A menu is something in it.
@@ -351,8 +350,8 @@ impl Told {
                     node: id,
                     character_index: all.len(),
                 };
-                // Behind the last character is a place too, but not behind the end of a line.
-                if is_last && !written.text[start..stop].ends_with('\n') {
+                // Behind the last character is a place too. If it ends the line, the next one takes it.
+                if is_last {
                     for (wanted, found) in [(from, &mut places.0), (to, &mut places.1)] {
                         if wanted >= stop {
                             *found = end;
