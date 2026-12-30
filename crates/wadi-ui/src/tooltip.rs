@@ -9,7 +9,7 @@ use wadi_ui_core::{
 };
 
 use crate::window::WeakWindow;
-use crate::{Look, PopupOptions, Timer, Window};
+use crate::{Look, PopupOptions, Theme, Timer, Window};
 
 /// How long the pointer rests on an element until its tooltip shows up.
 const REST: Duration = Duration::from_millis(500);
@@ -17,7 +17,7 @@ const REST: Duration = Duration::from_millis(500);
 /// Longer lines are hard to read at a glance.
 const MAX_WIDTH: u32 = 300;
 
-impl Look {
+impl Theme {
     /// Shows a few words below an element while the pointer rests on it. They go away when it
     /// leaves, and when the element is pressed or gets a key.
     ///
@@ -30,7 +30,7 @@ impl Look {
         text: &str,
     ) -> Result<(), TreeError> {
         let tip = Rc::new(Tip {
-            look: self.clone(),
+            theme: self.clone(),
             window: window.downgrade(),
             element,
             text: text.to_owned(),
@@ -50,7 +50,7 @@ impl Look {
 
 /// The function of its element owns it.
 struct Tip {
-    look: Look,
+    theme: Theme,
     window: WeakWindow,
     element: ElementId,
     text: String,
@@ -89,7 +89,7 @@ impl Tip {
             takes_input: false,
             ..PopupOptions::beside(self.element)
         });
-        match popup.tree(|tree| self.build(tree)) {
+        match popup.tree(|tree| self.theme.with(|look| self.build(tree, look))) {
             Ok(()) => *self.popup.borrow_mut() = Some(popup.downgrade()),
             Err(error) => {
                 eprintln!("wadi-ui: cannot show a tooltip: {error}");
@@ -98,12 +98,12 @@ impl Tip {
         }
     }
 
-    fn build(&self, tree: &mut Tree) -> Result<(), TreeError> {
+    fn build(&self, tree: &mut Tree, look: &Look) -> Result<(), TreeError> {
         let root = tree.root();
         let sheet = BoxStyle {
             padding: Insets::symmetric(8.0, 4.0),
-            radius: self.look.radius.min(6.0),
-            background: self.look.on_surface,
+            radius: look.radius.min(6.0),
+            background: look.on_surface,
             ..BoxStyle::default()
         };
         tree.set_style(root, sheet)?;
@@ -111,8 +111,8 @@ impl Tip {
         let text = TextStyle {
             weight: 400,
             max_lines: None,
-            color: self.look.surface,
-            ..self.look.text.clone()
+            color: look.surface,
+            ..look.text.clone()
         };
         tree.add_label(root, &self.text, text).map(drop)
     }

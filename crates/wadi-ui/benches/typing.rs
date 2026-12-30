@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use compositor::{Compositor, EVERYTHING, keymap};
 use wadi_ui::{
-    App, BoxStyle, Color, Direction, Field, Insets, Length, Look, TextStyle, Window, WindowOptions,
+    App, BoxStyle, Color, Direction, Field, Insets, Length, TextStyle, Theme, Window, WindowOptions,
 };
 
 const RUNS: usize = 300;
@@ -95,7 +95,7 @@ fn measure(what: &str, text: &str) {
             ..BoxStyle::default()
         };
         tree.set_style(root, page).unwrap();
-        let field = Look::default().field(tree, root, "Text", &text, Field::default());
+        let field = Theme::default().field(tree, root, "Text", &text, Field::default());
         let field = field.unwrap();
         let mut style = *tree.style(field).unwrap();
         style.width = Length::Px(400.0);

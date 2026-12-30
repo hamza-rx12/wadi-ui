@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 
 use wadi_ui::{
     Align, App, BoxStyle, Color, Composition, Curve, Derived, Direction, ElementId, Event,
-    Headless, Input, Insets, Justify, KeyCode, Length, Look, MAX_ENTERED, Menu, Modifiers, Motion,
-    Offset, PopupOptions, Property, Reply, Scroll, Shadow, Shortcut, Side, Signal, TextStyle, Tree,
-    Viewport, WaylandError, Window, WindowError, WindowOptions,
+    Headless, Input, Insets, Justify, KeyCode, Length, MAX_ENTERED, Menu, Modifiers, Motion,
+    Offset, PopupOptions, Property, Reply, Scroll, Shadow, Shortcut, Side, Signal, TextStyle,
+    Theme, Tree, Viewport, WaylandError, Window, WindowError, WindowOptions,
 };
 
 /// The compositor under test can show its screen in a window of another one. This one then has the
@@ -206,13 +206,13 @@ impl Controls {
             ..BoxStyle::default()
         };
         tree.set_style(root, style).unwrap();
-        let look = Look::default();
-        let button = look.button(tree, root, "Press").unwrap();
+        let theme = Theme::default();
+        let button = theme.button(tree, root, "Press").unwrap();
         let presses = self.presses.clone();
         tree.on_click(button, move || presses.update(|n| *n += 1))
             .unwrap();
-        let switch = look.switch(tree, root, "Switch", &self.is_on).unwrap();
-        let slider = look
+        let switch = theme.switch(tree, root, "Switch", &self.is_on).unwrap();
+        let slider = theme
             .slider(tree, root, "Volume", &self.volume, 0.0..=1.0)
             .unwrap();
         let shortcuts = self.shortcuts.clone();
@@ -392,8 +392,9 @@ fn write(
             ..BoxStyle::default()
         };
         tree.set_style(root, style).unwrap();
-        let look = Look::default();
-        look.field(tree, root, "Text", text, wadi_ui::Field::default())
+        let theme = Theme::default();
+        theme
+            .field(tree, root, "Text", text, wadi_ui::Field::default())
             .unwrap()
     };
     let text = app.signal(String::new());
@@ -769,7 +770,7 @@ fn choose_with_the_keyboard(app: &App, devices: &mut Devices, window: &Window) {
         point: Some((40.0, 25.0)),
         ..PopupOptions::beside(root)
     };
-    let menu = Look::default().open_menu(window, options, menu).unwrap();
+    let menu = Theme::default().open_menu(window, options, menu).unwrap();
     until(app, "a menu", || menu.counters().frames > 0);
     work(app, Duration::from_millis(100));
     // Down, down, right, down and Enter.
@@ -997,6 +998,80 @@ fn compare(app: &App, window: &Window, number: &Signal<u32>, color: Color) {
         );
         size = window.viewport();
     }
+}
+
+/// Holds a window by its own title bar and by its corner, and asks a question in a dialog.
+fn use_a_frame(app: &App) {
+    let pink = Color::rgb(250, 10, 120);
+    let size = (300, 200);
+    let options = WindowOptions {
+        title: "frame".to_owned(),
+        app_id: "wadi-ui.test".to_owned(),
+        size,
+        min_size: Some((100, 80)),
+        own_frame: true,
+        ..WindowOptions::default()
+    };
+    let window = app.open(&options).unwrap();
+    window.tree(|tree| {
+        let content = Theme::default().frame(tree, &window).unwrap();
+        tree.set(content, Property::Background, pink).unwrap();
+    });
+    let place = || {
+        let mut place = None;
+        until(app, "the window on the screen", || {
+            place = Screen::new().first([250, 10, 120]);
+            place.is_some()
+        });
+        let (x, y) = place.unwrap();
+        (x as i32, y as i32)
+    };
+    place();
+    // It may still be on its way to its place.
+    work(app, Duration::from_millis(500));
+    let mut devices = Devices::new();
+    let drag = |devices: &mut Devices, (x, y): (i32, i32), (right, down): (i32, i32)| {
+        devices.send(&format!("move {x} {y} 1280 720"));
+        work(app, Duration::from_millis(100));
+        devices.send("button 1");
+        work(app, Duration::from_millis(100));
+        // Far enough to begin, and then the rest, which the compositor handles by itself.
+        devices.send(&format!("move {} {} 1280 720", x + 6, y + 6));
+        work(app, Duration::from_millis(100));
+        devices.send(&format!("move {} {} 1280 720", x + right, y + down));
+        work(app, Duration::from_millis(100));
+        devices.send("button 0");
+        work(app, Duration::from_millis(300));
+    };
+
+    // The bar is 36 pixels high, above the content.
+    let before = place();
+    drag(&mut devices, (before.0 + 60, before.1 - 18), (90, 50));
+    let after = place();
+    println!("  moved from {before:?} to {after:?}");
+    let moved = (after.0 - before.0, after.1 - before.1);
+    assert!((80..=90).contains(&moved.0) && (40..=50).contains(&moved.1));
+
+    // Outside of what one sees, in the shadow.
+    let corner = (
+        after.0 + size.0 as i32 + 3,
+        after.1 - 36 + size.1 as i32 + 3,
+    );
+    drag(&mut devices, corner, (60, 40));
+    let larger = window.viewport().logical_size();
+    println!("  from {size:?} to {larger:?}");
+    assert!((350..=360).contains(&larger.0) && (230..=240).contains(&larger.1));
+
+    let dialog = window
+        .open_dialog(&WindowOptions {
+            size: (200, 100),
+            ..options.clone()
+        })
+        .unwrap();
+    until(app, "the dialog", || dialog.counters().frames > 0);
+    drop(devices);
+    window.close();
+    assert!(!dialog.is_open());
 }
 
 fn sway(command: &str) {
@@ -1332,6 +1407,8 @@ fn windows_on_a_real_compositor() {
     // Inside of another compositor, the keyboard has only one layout.
     let layouts = if has_monitors { 2 } else { 1 };
     use_controls(&app, layouts, |build| show("controls", build));
+    println!("a title bar of its own");
+    use_a_frame(&app);
     println!("a list with 100,000 rows");
     // Inside of another compositor, Wadi hides that the device is a touchpad.
     scroll_a_list(&app, compositor != "wadi", |build| show("list", build));

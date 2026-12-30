@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use wadi_ui::{
     Align, App, BoxStyle, Color, Curve, Direction, Image, ImageError, Insets, Justify, Length,
-    Look, Motion, Offset, Property, Shadow, TextStyle, TreeError, Window, WindowOptions,
+    Motion, Offset, Property, Shadow, TextStyle, Theme, TreeError, Window, WindowOptions,
 };
 
 const NIGHT: Color = Color::rgb(24, 26, 34);
@@ -46,7 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         tree.set_style(root, style)?;
         let label = tree.add_label(root, "", TextStyle::default())?;
         tree.bind(label, Property::Text, painter.map(String::clone))?;
-        Look::default().button(tree, root, "Show the pictures")
+        Theme::default().button(tree, root, "Show the pictures")
     })?;
 
     let cards: Rc<RefCell<Option<Window>>> = Rc::default();

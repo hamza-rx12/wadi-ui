@@ -9,7 +9,8 @@
 //! Enter and the space bar use it. In the list, the arrow keys open another note, and Delete
 //! removes the one that is open. Ctrl+N adds one from everywhere, and its title can be written at
 //! once. Ctrl+F looks for a word, and Escape shows all notes again. The menu of the page changes the
-//! text or removes the note, and a right click on a note does too. Whoever rests on the button for a
+//! text or removes the note, and a right click on a note does too. A dialog asks before a note is
+//! gone. The colours follow the desktop, and where that draws no title bar, the app does. Whoever rests on the button for a
 //! new note sees its shortcut. Notes fade and grow when they come, shrink when they go, and the
 //! others make room. If there are more than fit, the list scrolls.
 //!
@@ -24,21 +25,43 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use wadi_ui::{
-    Align, App, BoxStyle, Button, Color, Cursor, Curve, Derived, Direction, ElementId, Event,
-    Field, FocusRing, Headless, Image, Input, Insets, Key, KeyCode, Length, Look, Menu, Modifiers,
-    Motion, PopupOptions, Property, Reply, Role, Shortcut, Signal, TextStyle, Tree, TreeError,
-    Viewport, Window, WindowOptions,
+    Align, App, BoxStyle, Button, Color, ColorScheme, Cursor, Curve, Derived, Direction, ElementId,
+    Event, Field, FocusRing, Headless, Image, Input, Insets, Justify, Key, KeyCode, Length, Look,
+    Menu, Modifiers, Motion, PopupOptions, Property, Reply, Role, Shortcut, Signal, TextStyle,
+    Theme, Tree, TreeError, Viewport, Window, WindowOptions,
 };
 
 const SIZE: (u32, u32) = (560, 360);
 
-const WINDOW: Color = Color::rgb(250, 249, 246);
-const SIDE: Color = Color::rgb(238, 235, 228);
-const LINE: Color = Color::rgb(214, 209, 198);
-const TEXT: Color = Color::rgb(92, 90, 84);
-const FAINT: Color = Color::rgb(186, 182, 172);
-const ACCENT: Color = Color::rgb(196, 98, 45);
-const HOVER: Color = Color::rgb(245, 243, 238);
+fn light() -> Look {
+    Look {
+        accent: Color::rgb(196, 98, 45),
+        on_accent: Color::rgb(250, 249, 246),
+        track: Color::rgb(186, 182, 172),
+        surface: Color::rgb(250, 249, 246),
+        on_surface: Color::rgb(92, 90, 84),
+        ..Look::light()
+    }
+}
+
+fn dark() -> Look {
+    Look {
+        accent: Color::rgb(204, 106, 52),
+        on_accent: Color::rgb(255, 252, 247),
+        track: Color::rgb(112, 107, 98),
+        surface: Color::rgb(43, 41, 38),
+        on_surface: Color::rgb(222, 217, 207),
+        ..Look::dark()
+    }
+}
+
+/// The text over a surface, but so weak that it is only a shade of it.
+fn shade(look: &Look, a: u8) -> Color {
+    Color {
+        a,
+        ..look.on_surface
+    }
+}
 
 /// How a note comes and goes, and how the others make room.
 const COME_AND_GO: Motion = Motion::over(Duration::from_millis(180), Curve::EaseOut);
@@ -80,6 +103,7 @@ impl Note {
 #[derive(Clone)]
 struct Notes {
     app: App,
+    theme: Theme,
     all: Signal<Vec<Note>>,
     /// What somebody looks for.
     search: Signal<String>,
@@ -95,8 +119,13 @@ struct Notes {
 
 impl Notes {
     fn new(app: &App) -> Self {
+        let look = app.color_scheme().map(|scheme| match scheme {
+            ColorScheme::Light => light(),
+            ColorScheme::Dark => dark(),
+        });
         let notes = Self {
             app: app.clone(),
+            theme: Theme::following(app.derived(look)),
             search: app.signal(String::new()),
             is_new: Rc::default(),
             all: app.signal(Vec::new()),
@@ -162,23 +191,92 @@ impl Notes {
         }
     }
 
+    /// Asks in a dialog before a note is gone.
+    fn ask_to_remove(&self, id: usize, window: Option<&Window>) {
+        let note = self
+            .all
+            .with(|all| all.iter().find(|note| note.id == id).cloned());
+        let (Some(note), Some(window)) = (note, window) else {
+            return self.remove(id);
+        };
+        let size = (300, 140);
+        let opened = window.open_dialog(&WindowOptions {
+            title: "Remove a note".to_owned(),
+            app_id: "wadi-ui.notes".to_owned(),
+            size,
+            min_size: Some(size),
+            max_size: Some(size),
+            ..WindowOptions::default()
+        });
+        let built = opened.map(|dialog| dialog.tree(|tree| self.question(tree, &dialog, &note)));
+        match built {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("no dialog: {error}"),
+            Err(error) => eprintln!("no dialog: {error}"),
+        }
+    }
+
+    fn question(&self, tree: &mut Tree, dialog: &Window, note: &Note) -> Result<(), TreeError> {
+        let theme = &self.theme;
+        let content = theme.frame(tree, dialog)?;
+        let style = BoxStyle {
+            grow: 1.0,
+            direction: Direction::Column,
+            justify: Justify::SpaceBetween,
+            padding: Insets::all(20.0),
+            ..BoxStyle::default()
+        };
+        tree.set_style(content, style)?;
+        let words = match note.title.get() {
+            title if title.is_empty() => "Remove this note?".to_owned(),
+            title => format!("Remove \u{201c}{title}\u{201d}?"),
+        };
+        let words = tree.add_label(content, &words, text(14.0))?;
+        theme.bind(tree, words, Property::TextColor, |look| look.on_surface)?;
+        let buttons = BoxStyle {
+            justify: Justify::End,
+            gap: 8.0,
+            ..BoxStyle::default()
+        };
+        let buttons = tree.add(content, buttons)?;
+        let keep = theme.button(tree, buttons, "Keep")?;
+        let remove = theme.button(tree, buttons, "Remove")?;
+        let (this, id, window) = (self.clone(), note.id, dialog.clone());
+        tree.on_click(remove, move || {
+            window.close();
+            this.remove(id);
+        })?;
+        let window = dialog.clone();
+        tree.on_click(keep, move || window.close())?;
+        let window = dialog.clone();
+        let escape = Shortcut {
+            modifiers: Modifiers::NONE,
+            key: KeyCode::Escape,
+        };
+        tree.on_shortcut(escape, move || window.close());
+        tree.focus(Some(keep))
+    }
+
     /// What somebody can do with a note.
-    fn menu(&self, id: usize) -> Menu {
+    fn menu(&self, id: usize, window: &Window) -> Menu {
         let mut sizes = Menu::new();
         for (name, size) in [("Small", 12.0), ("Normal", 14.0), ("Large", 20.0)] {
             let signal = self.size.clone();
             sizes = sizes.item(name, move || signal.set(size));
         }
-        let (copy, remove) = (self.clone(), self.clone());
+        let (copy, remove, window) = (self.clone(), self.clone(), window.clone());
         let pages = r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="6" y="5" width="8" height="9" rx="1"/><path d="M4 11H2V2H10V3"/></svg>"#;
         let bin = r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 4H14 M6 2H10 M4 6L5 14H11L12 6 M8 6V12"/></svg>"#;
+        let text = self.theme.with(|look| look.on_surface);
         Menu::new()
-            .item_with_icon("Make a copy", Image::svg(pages, TEXT), move || {
+            .item_with_icon("Make a copy", Image::svg(pages, text), move || {
                 copy.copy(id)
             })
             .submenu("Text size", sizes)
             .separator()
-            .item_with_icon("Remove", Image::svg(bin, TEXT), move || remove.remove(id))
+            .item_with_icon("Remove", Image::svg(bin, text), move || {
+                remove.ask_to_remove(id, Some(&window));
+            })
     }
 }
 
@@ -199,7 +297,10 @@ fn main() -> Result<(), Box<dyn Error>> {
                 min_size: Some((360, 240)),
                 ..WindowOptions::default()
             })?;
-            window.tree(|tree| build(&app, tree, &notes, Some(&window)))?;
+            window.tree(|tree| {
+                let content = notes.theme.frame(tree, &window)?;
+                build(&app, tree, content, &notes, Some(&window))
+            })?;
             Ok(app.run()?)
         }
     }
@@ -209,13 +310,12 @@ fn main() -> Result<(), Box<dyn Error>> {
 fn build(
     app: &App,
     tree: &mut Tree,
+    root: ElementId,
     notes: &Notes,
     window: Option<&Window>,
 ) -> Result<(), TreeError> {
-    let root = tree.root();
-    tree.set(root, Property::Background, WINDOW)?;
     tree.set_focus_ring(Some(FocusRing {
-        color: ACCENT,
+        color: light().accent,
         ..FocusRing::default()
     }));
     let add = notes.clone();
@@ -224,10 +324,13 @@ fn build(
     sidebar(tree, root, notes, window)?;
     let separator = BoxStyle {
         width: Length::Px(1.0),
-        background: LINE,
         ..BoxStyle::default()
     };
-    tree.add(root, separator)?;
+    let separator = tree.add(root, separator)?;
+    let line = |look: &Look| shade(look, 50);
+    notes
+        .theme
+        .bind(tree, separator, Property::Background, line)?;
     page(app, tree, root, notes, window)
 }
 
@@ -236,7 +339,11 @@ fn picture(app: &App, notes: &Notes, path: &str, scale: f64) -> Result<(), Box<d
     let mut ui = Headless::new(app, Viewport::new(SIZE.0, SIZE.1, scale)?);
     // It shows what is there in the end.
     app.reduce_motion(true);
-    build(app, ui.tree_mut(), notes, None)?;
+    let tree = ui.tree_mut();
+    let root = tree.root();
+    let window = |look: &Look| look.surface;
+    notes.theme.bind(tree, root, Property::Background, window)?;
+    build(app, tree, root, notes, None)?;
     ui.draw()?;
 
     app.wait_for_images();
@@ -292,10 +399,11 @@ fn sidebar(
             ..Insets::all(12.0)
         },
         gap: 8.0,
-        background: SIDE,
         ..BoxStyle::default()
     };
     let side = tree.add(parent, side)?;
+    let theme = &notes.theme;
+    theme.bind(tree, side, Property::Background, |look| shade(look, 22))?;
     let head = BoxStyle {
         direction: Direction::Column,
         padding: Insets {
@@ -307,11 +415,11 @@ fn sidebar(
         ..BoxStyle::default()
     };
     let head = tree.add(side, head)?;
-    let new_note = look().button(tree, head, "New note")?;
+    let new_note = theme.button(tree, head, "New note")?;
     let plus = r#"<svg viewBox="0 0 16 16"><path d="M7 2H9V7H14V9H9V14H7V9H2V7H7Z"/></svg>"#;
     let icon = tree.add_image(
         new_note,
-        Image::svg(plus, look().on_accent),
+        Image::svg(plus, theme.with(|look| look.on_accent)),
         BoxStyle {
             width: Length::Px(16.0),
             height: Length::Px(16.0),
@@ -326,7 +434,7 @@ fn sidebar(
         placeholder: "Search".into(),
         ..Field::default()
     };
-    let search = look().field(tree, head, "Search", &notes.search, options)?;
+    let search = theme.field(tree, head, "Search", &notes.search, options)?;
     let word = notes.search.clone();
     tree.on_event(search, move |event| match event {
         Event::KeyDown(press) if press.key.code == KeyCode::Escape => {
@@ -336,8 +444,8 @@ fn sidebar(
         _ => Reply::Pass,
     })?;
     if let Some(window) = window {
-        look().tooltip(tree, window, new_note, "Ctrl+N")?;
-        look().tooltip(tree, window, search, "Ctrl+F")?;
+        theme.tooltip(tree, window, new_note, "Ctrl+N")?;
+        theme.tooltip(tree, window, search, "Ctrl+F")?;
         let window = window.clone();
         tree.on_shortcut(Shortcut::new(Modifiers::CTRL, 'f'), move || {
             // It is there as long as the window is.
@@ -360,34 +468,25 @@ fn sidebar(
     tree.set_role(list, Role::List)?;
     let found = notes.found();
     let shown = found.clone();
-    let (these, window) = (notes.clone(), window.cloned());
+    let (these, this) = (notes.clone(), window.cloned());
     tree.bind_long_list(
         list,
         move || shown.get(),
         |note| note.id,
-        move |tree, row, note| entry(tree, row, note, &these, window.as_ref()),
+        move |tree, row, note| entry(tree, row, note, &these, this.as_ref()),
     )?;
     tree.choose_with_keys(list, move || found.get(), |note| note.id, &notes.open)?;
-    let these = notes.clone();
+    let (these, window) = (notes.clone(), window.cloned());
     tree.on_event(list, move |event| match event {
         Event::KeyDown(press) if press.key.code == KeyCode::Delete => {
-            these.open.get().iter().for_each(|id| these.remove(*id));
+            if let Some(id) = these.open.get() {
+                these.ask_to_remove(id, window.as_ref());
+            }
             Reply::Stop
         }
         _ => Reply::Pass,
     })?;
-    look().scrollbar(tree, area, list).map(drop)
-}
-
-fn look() -> Look {
-    Look {
-        accent: ACCENT,
-        on_accent: WINDOW,
-        track: FAINT,
-        surface: WINDOW,
-        on_surface: TEXT,
-        ..Look::default()
-    }
+    theme.scrollbar(tree, area, list).map(drop)
 }
 
 /// One note in the sidebar.
@@ -404,7 +503,6 @@ fn entry(
         gap: 2.0,
         border: 1.0,
         radius: 8.0,
-        background: WINDOW,
         ..BoxStyle::default()
     };
     tree.set_style(row, style)?;
@@ -418,11 +516,17 @@ fn entry(
     tree.leave_to(row, Property::Scale, 0.9, COME_AND_GO)?;
     tree.animate_place(row, MAKE_ROOM)?;
     let open = notes.open.clone();
-    tree.bind(row, Property::BorderColor, move || {
-        if open.get() == Some(id) { ACCENT } else { LINE }
-    })?;
+    let theme = &notes.theme;
+    let border = theme.map(move |look| match open.get() == Some(id) {
+        true => look.accent,
+        false => shade(look, 50),
+    });
+    tree.bind(row, Property::BorderColor, border)?;
     let states = tree.states(row)?;
-    let background = states.map(|states| if states.hovered { HOVER } else { WINDOW });
+    let background = theme.map(move |look| match states.with(|states| states.hovered) {
+        true => shade(look, 12),
+        false => look.surface,
+    });
     tree.bind(row, Property::Background, background)?;
     let open = notes.open.clone();
     tree.on_click(row, move || open.set(Some(id)))?;
@@ -442,12 +546,14 @@ fn entry(
         max_lines: Some(1),
         ..style
     };
-    let label = tree.add_label(row, "", one_line(text(13.0, TEXT)))?;
+    let label = tree.add_label(row, "", one_line(text(13.0)))?;
     tree.bind(label, Property::Text, move || match title.get() {
         title if title.is_empty() => "New note".to_owned(),
         title => title,
     })?;
-    let content = tree.add_label(row, "", one_line(text(11.0, FAINT)))?;
+    theme.bind(tree, label, Property::TextColor, |look| look.on_surface)?;
+    let content = tree.add_label(row, "", one_line(text(11.0)))?;
+    theme.bind(tree, content, Property::TextColor, |look| shade(look, 150))?;
     tree.bind(
         content,
         Property::Text,
@@ -456,7 +562,11 @@ fn entry(
 }
 
 fn show_menu(notes: &Notes, id: usize, window: Option<&Window>, options: PopupOptions) {
-    let opened = window.map(|window| look().open_menu(window, options, notes.menu(id)));
+    let opened = window.map(|window| {
+        notes
+            .theme
+            .open_menu(window, options, notes.menu(id, window))
+    });
     if let Some(Err(error)) = opened {
         eprintln!("no menu: {error}");
     }
@@ -492,6 +602,7 @@ fn page(
         ..BoxStyle::default()
     };
     let head = tree.add(page, head)?;
+    let theme = &notes.theme;
     // Each note has a field of its own, so nothing of one can be undone in another.
     let place = BoxStyle {
         grow: 1.0,
@@ -499,7 +610,7 @@ fn page(
     };
     let place = tree.add(head, place)?;
     let shown = note.clone();
-    let is_new = Rc::clone(&notes.is_new);
+    let (is_new, look) = (Rc::clone(&notes.is_new), notes.theme.clone());
     tree.bind_list(
         place,
         move || shown.get().into_iter().collect(),
@@ -507,10 +618,10 @@ fn page(
         move |tree, row, note| {
             tree.set(row, Property::Grow, 1.0)?;
             let title = note.with(|note| note.title.clone());
-            heading(tree, row, &title, is_new.replace(false))
+            heading(tree, row, &look, &title, is_new.replace(false))
         },
     )?;
-    let more = look().button(tree, head, "More")?;
+    let more = theme.button(tree, head, "More")?;
     let exists = note.clone();
     tree.bind(more, Property::Disabled, move || {
         exists.with(Option::is_none)
@@ -526,7 +637,8 @@ fn page(
             show_menu(&these, id, window.as_ref(), options);
         }
     })?;
-    let content = tree.add_label(page, "", text(14.0, TEXT))?;
+    let content = tree.add_label(page, "", text(14.0))?;
+    theme.bind(tree, content, Property::TextColor, |look| look.on_surface)?;
     let shown = |note: &Option<Note>| note.as_ref().map(|note| note.content.clone());
     let shown = note.map(move |note| shown(note).unwrap_or_default());
     tree.bind(content, Property::Text, shown)?;
@@ -547,10 +659,14 @@ fn page(
         ..BoxStyle::default()
     };
     let settings = tree.add(page, settings)?;
-    tree.add_label(settings, "Size", text(12.0, TEXT))?;
-    look().slider(tree, settings, "Size", &notes.size, 10.0..=24.0)?;
-    tree.add_label(settings, "Bold", text(12.0, TEXT))?;
-    look().switch(tree, settings, "Bold", &notes.bold)?;
+    let word = |tree: &mut Tree, word: &str| {
+        let label = tree.add_label(settings, word, text(12.0))?;
+        theme.bind(tree, label, Property::TextColor, |look| look.on_surface)
+    };
+    word(tree, "Size")?;
+    theme.slider(tree, settings, "Size", &notes.size, 10.0..=24.0)?;
+    word(tree, "Bold")?;
+    theme.switch(tree, settings, "Bold", &notes.bold)?;
     Ok(())
 }
 
@@ -558,20 +674,25 @@ fn page(
 fn heading(
     tree: &mut Tree,
     parent: ElementId,
+    theme: &Theme,
     title: &Signal<String>,
     is_new: bool,
 ) -> Result<(), TreeError> {
     let style = TextStyle {
         weight: 700,
-        ..text(22.0, ACCENT)
+        ..text(22.0)
     };
-    let options = Field {
+    let field = tree.add_field(parent, title, style, Field::default())?;
+    theme.bind(tree, field, Property::TextColor, |look| look.accent)?;
+    theme.bind(tree, field, Property::Field, |look| Field {
         placeholder: "Title".into(),
-        placeholder_color: FAINT,
-        selection_color: Color { a: 70, ..ACCENT },
+        placeholder_color: shade(look, 110),
+        selection_color: Color {
+            a: 70,
+            ..look.accent
+        },
         ..Field::default()
-    };
-    let field = tree.add_field(parent, title, style, options)?;
+    })?;
     tree.set_name(field, Some("Title"))?;
     tree.set(field, Property::Grow, 1.0)?;
     if is_new {
@@ -580,10 +701,9 @@ fn heading(
     Ok(())
 }
 
-fn text(size: f32, color: Color) -> TextStyle {
+fn text(size: f32) -> TextStyle {
     TextStyle {
         size,
-        color,
         ..TextStyle::default()
     }
 }

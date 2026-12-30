@@ -17,8 +17,8 @@ use compositor::EVERYTHING;
 use compositor::keymap::{CTRL_MASK, DOWN, END, ENTER, ESCAPE, HOME, LEFT, RIGHT, SPACE, TAB, UP};
 use session::{Session, options};
 use wadi_ui::{
-    Align, BoxStyle, Color, ElementId, Insets, Look, Menu, PopupOptions, Role, Tree, TreeError,
-    Window,
+    Align, BoxStyle, Color, ElementId, Insets, Look, Menu, PopupOptions, Role, Theme, Tree,
+    TreeError, Window,
 };
 
 /// Where the entries of the menus start.
@@ -77,11 +77,11 @@ impl Desk {
                 ..BoxStyle::default()
             };
             tree.set_style(tree.root(), page).unwrap();
-            let button = Look::default().button(tree, tree.root(), "More").unwrap();
+            let button = Theme::default().button(tree, tree.root(), "More").unwrap();
             let (window, chosen) = (window.clone(), Rc::clone(&chosen));
             let open = move || {
                 let options = PopupOptions::beside(button);
-                Look::default()
+                Theme::default()
                     .open_menu(&window, options, menu(&chosen))
                     .unwrap();
             };
@@ -253,8 +253,8 @@ fn a_key_that_is_held_opens_only_one_menu() {
     let mut desk = Desk::new();
     let options = PopupOptions::beside(desk.button);
     let entries = menu(&desk.chosen);
-    let look = Look::default();
-    look.open_menu(&desk.window, options, entries).unwrap();
+    let theme = Theme::default();
+    theme.open_menu(&desk.window, options, entries).unwrap();
     desk.session.settle();
     let menu = desk.open()[0];
     assert!(!desk.session.compositor.desk.surfaces[menu].has_grab);
@@ -419,7 +419,7 @@ fn what_was_chosen_can_do_everything() {
         let next = window.clone();
         let menu = Menu::new().item("Close", move || next.close());
         let options = PopupOptions::beside(button);
-        Look::default().open_menu(&window, options, menu).unwrap();
+        Theme::default().open_menu(&window, options, menu).unwrap();
         chosen.borrow_mut().push("again");
     };
     let options = PopupOptions {
@@ -428,8 +428,8 @@ fn what_was_chosen_can_do_everything() {
         ..PopupOptions::beside(desk.button)
     };
     let menu = Menu::new().item("Again", again);
-    let look = Look::default();
-    look.open_menu(&desk.window, options, menu).unwrap();
+    let theme = Theme::default();
+    theme.open_menu(&desk.window, options, menu).unwrap();
     desk.session.settle();
     for _ in 0..2 {
         let menu = desk.open()[0];
@@ -448,13 +448,13 @@ fn what_was_chosen_can_do_everything() {
 #[test]
 fn a_look_that_is_not_possible_leaves_nothing() {
     let mut desk = Desk::new();
-    let look = Look {
+    let theme = Theme::new(Look {
         radius: f32::NAN,
         ..Look::default()
-    };
+    });
     let options = PopupOptions::beside(desk.button);
     let menu = menu(&desk.chosen);
-    let result = look.open_menu(&desk.window, options, menu);
+    let result = theme.open_menu(&desk.window, options, menu);
     assert!(result.is_err(), "{result:?}");
     desk.session.settle();
     assert_eq!(Rc::strong_count(&desk.chosen), 2);
@@ -491,10 +491,10 @@ fn many_menus_leave_nothing_behind() {
 /// Puts a tooltip on the button.
 fn with_tooltip() -> Desk {
     let mut desk = Desk::new();
-    let look = Look::default();
+    let theme = Theme::default();
     let (window, button) = (&desk.window, desk.button);
     window
-        .tree(|tree| look.tooltip(tree, window, button, "More to do with this"))
+        .tree(|tree| theme.tooltip(tree, window, button, "More to do with this"))
         .unwrap();
     desk.session.settle();
     desk
@@ -559,8 +559,8 @@ fn a_menu_under_the_pointer_starts_without_a_highlight() {
         ..PopupOptions::beside(desk.button)
     };
     let entries = menu(&desk.chosen);
-    let look = Look::default();
-    look.open_menu(&desk.window, options, entries).unwrap();
+    let theme = Theme::default();
+    theme.open_menu(&desk.window, options, entries).unwrap();
     desk.session.settle();
     let menu = desk.open()[0];
     assert_eq!(desk.highlighted(menu), None);
@@ -585,8 +585,8 @@ fn a_tooltip_goes_with_its_element() {
     let mut desk = with_tooltip();
     for wait in [600, 100] {
         desk.window.tree(|tree| {
-            let new = Look::default().button(tree, tree.root(), "New").unwrap();
-            let tooltip = Look::default().tooltip(tree, &desk.window, new, "A new note");
+            let new = Theme::default().button(tree, tree.root(), "New").unwrap();
+            let tooltip = Theme::default().tooltip(tree, &desk.window, new, "A new note");
             tooltip.unwrap();
             tree.remove(desk.button).unwrap();
             desk.button = new;
@@ -607,7 +607,7 @@ fn menus_have_roles_and_names() {
     let desk = Desk::new();
     let options = PopupOptions::beside(desk.button);
     let menu = menu(&desk.chosen);
-    let menu = Look::default()
+    let menu = Theme::default()
         .open_menu(&desk.window, options, menu)
         .unwrap();
     menu.tree(|tree: &mut Tree| -> Result<(), TreeError> {
@@ -633,7 +633,7 @@ fn menu_icons_and_submenu_arrows_follow_the_text_without_another_decode() {
     let menu = Menu::new()
         .item_with_icon("Copy", icon, || {})
         .submenu("Other", Menu::new());
-    let popup = Look::default()
+    let popup = Theme::default()
         .open_menu(&desk.window, PopupOptions::beside(desk.button), menu)
         .unwrap();
     desk.session.settle();
@@ -679,8 +679,8 @@ fn a_menu_that_is_too_high_scrolls() {
         menu.item(&format!("Number {number}"), pick(&chosen, name))
     });
     let options = PopupOptions::beside(desk.button);
-    let look = Look::default();
-    look.open_menu(&desk.window, options, menu).unwrap();
+    let theme = Theme::default();
+    theme.open_menu(&desk.window, options, menu).unwrap();
     desk.session.settle();
     let menu = desk.open()[0];
     let [_, _, _, height] = desk.session.compositor.desk.surfaces[menu]

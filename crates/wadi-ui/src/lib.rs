@@ -34,6 +34,7 @@ mod app;
 mod desktop;
 mod elements;
 mod events;
+mod frame;
 #[cfg(feature = "gpu")]
 mod gpu;
 mod headless;
@@ -49,7 +50,7 @@ mod window;
 pub use app::App;
 #[cfg(feature = "desktop")]
 pub use desktop::ColorScheme;
-pub use elements::Look;
+pub use elements::{Look, Theme};
 pub use events::WindowError;
 #[cfg(feature = "gpu")]
 pub use gpu::UseGpu;

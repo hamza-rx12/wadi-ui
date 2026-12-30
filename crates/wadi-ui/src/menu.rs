@@ -13,7 +13,7 @@ use wadi_ui_wayland::Side;
 
 use crate::timers::{Call, run};
 use crate::window::WeakWindow;
-use crate::{Image, Look, PopupOptions, Timer, Window};
+use crate::{Image, Look, PopupOptions, Theme, Timer, Window};
 
 /// How long the pointer rests on an entry until its submenu opens. Within this time it can also
 /// cross other entries on its way to a submenu that is open.
@@ -22,10 +22,10 @@ const REST: Duration = Duration::from_millis(200);
 /// The space between the side of a menu and its entries.
 const EDGE: f32 = 4.0;
 
-/// What a menu offers. [`Look::open_menu`] shows it.
+/// What a menu offers. [`Theme::open_menu`] shows it.
 ///
 /// ```no_run
-/// # use wadi_ui::{App, Look, Menu, PopupOptions, WindowOptions};
+/// # use wadi_ui::{App, Menu, Theme, PopupOptions, WindowOptions};
 /// # let app = App::new();
 /// # let window = app.open(&WindowOptions::default())?;
 /// # let size = app.signal(14.0);
@@ -39,7 +39,7 @@ const EDGE: f32 = 4.0;
 ///     .separator()
 ///     .disabled("Undo")
 ///     .item("Print", || println!("Hello"));
-/// Look::default().open_menu(&window, PopupOptions::beside(button), menu)?;
+/// Theme::default().open_menu(&window, PopupOptions::beside(button), menu)?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Clone, Default)]
@@ -117,7 +117,7 @@ impl fmt::Debug for Entry {
     }
 }
 
-impl Look {
+impl Theme {
     /// Opens a menu that belongs to a window. It always takes the pointer and the keyboard,
     /// whatever the options say.
     ///
@@ -134,7 +134,7 @@ impl Look {
     ) -> Result<Window, TreeError> {
         let by_keyboard = options.point.is_none() && window.is_used_by_keyboard();
         open(
-            Rc::new(self.clone()),
+            Rc::new(self.with(Look::clone)),
             window,
             options,
             menu,

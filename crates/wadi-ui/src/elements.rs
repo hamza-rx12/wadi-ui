@@ -5,12 +5,13 @@
 
 use std::cell::Cell;
 use std::ops::RangeInclusive;
+use std::rc::Rc;
 use std::time::Duration;
 
 use wadi_ui_core::{
-    Align, BoxStyle, Button, Color, Cursor, Direction, ElementId, Event, Field, Insets, Justify,
-    KeyCode, Length, Modifiers, Motion, Offset, Property, Reply, Role, Scrolled, Shadow, Signal,
-    States, TextStyle, Tree, TreeError,
+    Align, BoxStyle, Button, Color, Cursor, Derived, Direction, ElementId, Event, Field, Insets,
+    Justify, KeyCode, Length, Modifiers, Motion, Offset, Property, Reply, Role, Scrolled, Shadow,
+    Signal, States, TextStyle, Tree, TreeError,
 };
 
 /// The diameter of the round part of a slider.
@@ -22,22 +23,8 @@ const THUMB: (f32, f32) = (6.0, 24.0);
 /// The space beside it. The line around an element with the focus fits into the first one.
 const BESIDE_THUMB: (f32, f32) = (4.0, 2.0);
 
-/// How the ready-made elements look. Everything else follows from these few values.
-///
-/// ```
-/// # use wadi_ui::{App, Headless, Viewport};
-/// # let app = App::without_system_fonts();
-/// # let mut ui = Headless::new(&app, Viewport::new(300, 200, 1.0)?);
-/// # let tree = ui.tree_mut();
-/// use wadi_ui::Look;
-///
-/// let volume = app.signal(0.5);
-/// let look = Look::default();
-/// let mute = look.button(tree, tree.root(), "Mute")?;
-/// let slider = look.slider(tree, tree.root(), "Volume", &volume, 0.0..=1.0)?;
-/// tree.on_click(mute, move || volume.set(0.0))?;
-/// # Ok::<(), Box<dyn std::error::Error>>(())
-/// ```
+/// How the ready-made elements look. Everything else follows from these few values. A [`Theme`]
+/// makes the elements.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
     /// Buttons, and whatever is turned on.
@@ -63,6 +50,13 @@ pub struct Look {
 
 impl Default for Look {
     fn default() -> Self {
+        Self::light()
+    }
+}
+
+impl Look {
+    /// Dark text on a light window.
+    pub fn light() -> Self {
         Self {
             accent: Color::rgb(38, 110, 230),
             on_accent: Color::rgb(255, 255, 255),
@@ -85,9 +79,109 @@ impl Default for Look {
             motion: Motion::spring(Duration::from_millis(250), 0.0),
         }
     }
+
+    /// Light text on a dark window.
+    pub fn dark() -> Self {
+        Self {
+            accent: Color::rgb(52, 114, 228),
+            track: Color::rgb(98, 101, 110),
+            surface: Color::rgb(38, 40, 46),
+            on_surface: Color::rgb(228, 230, 235),
+            shadow: Shadow {
+                color: Color::rgba(0, 0, 0, 150),
+                ..Self::light().shadow
+            },
+            ..Self::light()
+        }
+    }
 }
 
-impl Look {
+/// Makes the ready-made elements, all in one [`Look`]. A clone makes the same.
+///
+/// The look can be a signal, or follow from one. The colours of every element then follow it, for example from light to
+/// dark. The rest of the look is as it was when the element was made.
+///
+/// ```
+/// # use wadi_ui::{App, Headless, Viewport};
+/// # let app = App::without_system_fonts();
+/// # let mut ui = Headless::new(&app, Viewport::new(300, 200, 1.0)?);
+/// # let tree = ui.tree_mut();
+/// use wadi_ui::{Look, Theme};
+///
+/// let look = app.signal(Look::light());
+/// let theme = Theme::following(&look);
+/// let volume = app.signal(0.5);
+/// let mute = theme.button(tree, tree.root(), "Mute")?;
+/// let slider = theme.slider(tree, tree.root(), "Volume", &volume, 0.0..=1.0)?;
+/// tree.on_click(mute, move || volume.set(0.0))?;
+/// look.set(Look::dark());
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Clone, Debug)]
+pub struct Theme(Source);
+
+#[derive(Clone, Debug)]
+enum Source {
+    Fixed(Rc<Look>),
+    Live(Derived<Look>),
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self::new(Look::default())
+    }
+}
+
+impl Theme {
+    /// A look that stays as it is.
+    pub fn new(look: Look) -> Self {
+        Self(Source::Fixed(Rc::new(look)))
+    }
+
+    /// A look that can change.
+    pub fn following(look: impl Into<Derived<Look>>) -> Self {
+        Self(Source::Live(look.into()))
+    }
+
+    /// Reads the look. A binding that does this follows it.
+    pub fn with<R>(&self, read: impl FnOnce(&Look) -> R) -> R {
+        match &self.0 {
+            Source::Fixed(look) => read(look),
+            Source::Live(look) => look.with(read),
+        }
+    }
+
+    /// Makes a value from the look. This is for [`Tree::bind`].
+    pub fn map<R>(&self, read: impl Fn(&Look) -> R + 'static) -> impl Fn() -> R + 'static {
+        let theme = self.clone();
+        move || theme.with(&read)
+    }
+
+    /// Gives an element a value from the look, and keeps it up to date if the look can change.
+    pub fn bind<T: 'static>(
+        &self,
+        tree: &mut Tree,
+        element: ElementId,
+        property: Property<T>,
+        read: impl Fn(&Look) -> T + 'static,
+    ) -> Result<(), TreeError> {
+        match &self.0 {
+            Source::Fixed(look) => tree.set(element, property, read(look)),
+            Source::Live(_) => tree.bind(element, property, self.map(read)),
+        }
+    }
+
+    /// A colour from the look that also shows how somebody uses an element.
+    fn reaction(
+        &self,
+        states: &Derived<States>,
+        rest: impl Fn(&Look) -> Color + 'static,
+        over: impl Fn(&Look) -> Color + 'static,
+    ) -> impl Fn() -> Color + 'static {
+        let states = states.clone();
+        self.map(move |look| react(rest(look), over(look), &states.get()))
+    }
+
     /// Adds something to press. Say what it does with [`Tree::on_click`].
     pub fn button(
         &self,
@@ -99,7 +193,7 @@ impl Look {
             align: Align::Center,
             justify: Justify::Center,
             padding: Insets::symmetric(12.0, 6.0),
-            radius: self.radius,
+            radius: self.with(|look| look.radius),
             ..BoxStyle::default()
         };
         control(
@@ -109,18 +203,12 @@ impl Look {
             (Role::Button, label),
             |tree, button| {
                 tree.set_cursor(button, Some(Cursor::Pointer))?;
-                let (rest, over) = (self.accent, self.on_accent);
                 let states = tree.states(button)?;
-                tree.bind(
-                    button,
-                    Property::Background,
-                    states.map(move |states| react(rest, over, states)),
-                )?;
-                let text = TextStyle {
-                    color: self.on_accent,
-                    ..self.text.clone()
-                };
-                tree.add_label(button, label, text).map(drop)
+                let color = self.reaction(&states, |look| look.accent, |look| look.on_accent);
+                tree.bind(button, Property::Background, color)?;
+                let text = self.with(|look| look.text.clone());
+                let label = tree.add_label(button, label, text)?;
+                self.bind(tree, label, Property::TextColor, |look| look.on_accent)
             },
         )
     }
@@ -144,18 +232,18 @@ impl Look {
         control(tree, parent, style, (Role::Switch, name), |tree, switch| {
             tree.set_cursor(switch, Some(Cursor::Pointer))?;
             let states = tree.states(switch)?;
-            let (on, off, over) = (self.accent, self.track, self.on_accent);
             let is_on = value.clone();
-            tree.bind(switch, Property::Background, move || {
-                let rest = if is_on.get() { on } else { off };
-                react(rest, over, &states.get())
-            })?;
+            let rest = move |look: &Look| if is_on.get() { look.accent } else { look.track };
+            let color = self.reaction(&states, rest, |look| look.on_accent);
+            tree.bind(switch, Property::Background, color)?;
             let side = |is_on: &bool| if *is_on { Justify::End } else { Justify::Start };
             tree.bind(switch, Property::Justify, value.map(side))?;
-            let knob = tree.add(switch, round(16.0, self.on_accent))?;
+            let knob = tree.add(switch, round(16.0))?;
+            self.bind(tree, knob, Property::Background, |look| look.on_accent)?;
             // After the first values, so that it does not move when it appears.
-            tree.animate_place(knob, self.motion)?;
-            tree.animate(switch, Property::Background, self.motion)?;
+            let motion = self.with(|look| look.motion);
+            tree.animate_place(knob, motion)?;
+            tree.animate(switch, Property::Background, motion)?;
             let value = value.clone();
             tree.on_click(switch, move || value.update(|is_on| *is_on = !*is_on))
         })
@@ -185,29 +273,26 @@ impl Look {
                 let range = range.clone();
                 move |value: &f64| share(*value, &range)
             };
-            let part = |background| BoxStyle {
+            let part = BoxStyle {
                 height: Length::Px(4.0),
                 radius: 2.0,
-                background,
                 ..BoxStyle::default()
             };
             // The parts beside the knob take what is left, so nobody has to know the width.
-            let before = tree.add(slider, part(self.accent))?;
+            let before = tree.add(slider, part)?;
+            self.bind(tree, before, Property::Background, |look| look.accent)?;
             tree.bind(before, Property::Grow, value.map(share.clone()))?;
-            let knob = tree.add(slider, round(KNOB, self.accent))?;
-            let after = tree.add(slider, part(self.track))?;
+            let knob = tree.add(slider, round(KNOB))?;
+            let after = tree.add(slider, part)?;
+            self.bind(tree, after, Property::Background, |look| look.track)?;
             let rest = {
                 let share = share.clone();
                 move |value: &f64| 1.0 - share(value)
             };
             tree.bind(after, Property::Grow, value.map(rest))?;
             let states = tree.states(slider)?;
-            let (rest, over) = (self.accent, self.on_accent);
-            tree.bind(
-                knob,
-                Property::Background,
-                states.map(move |states| react(rest, over, states)),
-            )?;
+            let color = self.reaction(&states, |look| look.accent, |look| look.on_accent);
+            tree.bind(knob, Property::Background, color)?;
             let value = value.clone();
             // How far from the middle of the knob somebody holds it.
             let held = Cell::new(None);
@@ -259,35 +344,34 @@ impl Look {
         text: &Signal<String>,
         options: Field,
     ) -> Result<ElementId, TreeError> {
-        let style = TextStyle {
-            color: self.on_surface,
+        let style = self.with(|look| TextStyle {
             weight: 400,
-            ..self.text.clone()
-        };
-        let faded = |color: Color, a: u8| Color { a, ..color };
-        let options = Field {
-            placeholder_color: faded(self.on_surface, 140),
-            selection_color: faded(self.accent, 80),
-            ..options
-        };
-        let field = tree.add_field(parent, text, style, options)?;
-        let mut set_up = || {
+            ..look.text.clone()
+        });
+        let field = tree.add_field(parent, text, style, Field::default())?;
+        let set_up = || {
             tree.set_name(field, Some(name))?;
             let style = BoxStyle {
                 padding: Insets::symmetric(9.0, 5.0),
                 border: 1.0,
-                radius: self.radius,
-                background: self.surface,
+                radius: self.with(|look| look.radius),
                 ..BoxStyle::default()
             };
             tree.set_style(field, style)?;
+            self.bind(tree, field, Property::Background, |look| look.surface)?;
+            self.bind(tree, field, Property::TextColor, |look| look.on_surface)?;
+            let faded = |color: Color, a: u8| Color { a, ..color };
+            self.bind(tree, field, Property::Field, move |look| Field {
+                placeholder_color: faded(look.on_surface, 140),
+                selection_color: faded(look.accent, 80),
+                ..options.clone()
+            })?;
             let states = tree.states(field)?;
             let opacity = states.map(|states| if states.disabled { 0.45 } else { 1.0 });
             tree.bind(field, Property::Opacity, opacity)?;
-            let (rest, over, focused) = (self.track, self.on_surface, self.accent);
-            let border = states.map(move |states| match states.focused {
-                true => focused,
-                false => react(rest, over, states),
+            let border = self.map(move |look| match states.get() {
+                states if states.focused => look.accent,
+                states => react(look.track, look.on_surface, &states),
             });
             tree.bind(field, Property::BorderColor, border)
         };
@@ -347,8 +431,7 @@ impl Look {
             });
             tree.bind(knob, Property::Offset, offset)?;
             let states = tree.states(bar)?;
-            let (rest, over) = (self.track, self.on_surface);
-            let color = states.map(move |states| react(rest, over, states));
+            let color = self.reaction(&states, |look| look.track, |look| look.on_surface);
             tree.bind(knob, Property::Background, color)?;
             // How far from the top of the thumb somebody holds it.
             let grip = Cell::new(None);
@@ -418,13 +501,12 @@ fn control(
     Ok(element)
 }
 
-fn round(size: f32, background: Color) -> BoxStyle {
+fn round(size: f32) -> BoxStyle {
     BoxStyle {
         width: Length::Px(size),
         height: Length::Px(size),
         shrink: 0.0,
         radius: size / 2.0,
-        background,
         ..BoxStyle::default()
     }
 }

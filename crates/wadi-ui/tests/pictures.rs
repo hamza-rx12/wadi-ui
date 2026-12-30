@@ -16,8 +16,8 @@ use std::time::Duration;
 
 use wadi_ui::{
     Align, App, BoxStyle, Button, Color, Composition, Counters, Curve, Derived, Direction, Field,
-    FocusRing, Headless, Input, Insets, Justify, Key, KeyCode, Length, Look, Motion, Offset,
-    Picture, Property, Scroll, Shadow, TextAlign, TextStyle, Tree, TreeError, Viewport,
+    FocusRing, Headless, Input, Insets, Justify, Key, KeyCode, Length, Motion, Offset, Picture,
+    Property, Scroll, Shadow, TextAlign, TextStyle, Theme, Tree, TreeError, Viewport,
 };
 
 const PAPER: Color = Color::rgb(244, 241, 234);
@@ -835,7 +835,7 @@ fn a_list_in_its_middle() {
         .unwrap();
     tree.choose_with_keys(list, items, |number| *number, &chosen)
         .unwrap();
-    Look::default().scrollbar(tree, root, list).unwrap();
+    Theme::default().scrollbar(tree, root, list).unwrap();
     let ring = FocusRing {
         color: RED,
         ..FocusRing::default()
@@ -876,7 +876,7 @@ fn fields_show_what_somebody_does() {
         tree.set_style(root, page).unwrap();
         let mut field = |text: &str, options: Field| {
             let text = app.signal(text.to_owned());
-            let field = Look::default().field(tree, root, "A field", &text, options);
+            let field = Theme::default().field(tree, root, "A field", &text, options);
             field.unwrap()
         };
         let search = Field {

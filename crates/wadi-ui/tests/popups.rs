@@ -20,8 +20,8 @@ use compositor::{ACTIVATED, EVERYTHING, FULLSCREEN, Offer, Screen};
 use random::Random;
 use session::{Session, options};
 use wadi_ui::{
-    Align, App, BoxStyle, Color, ElementId, Headless, Insets, KeyCode, Length, Look, Menu,
-    PopupOptions, Property, Shadow, Shortcut, Side, TextStyle, Tree, Window, WindowOptions,
+    Align, App, BoxStyle, Color, ElementId, Headless, Insets, KeyCode, Length, Menu, PopupOptions,
+    Property, Shadow, Shortcut, Side, TextStyle, Theme, Tree, Window, WindowOptions,
 };
 
 const PAPER: Color = Color::rgb(244, 241, 234);
@@ -957,8 +957,8 @@ fn random_popups_break_no_rule() {
                         .submenu("More", more.clone())
                         .submenu("Even", more);
                     let options = PopupOptions::beside(below.tree(|tree| tree.root()));
-                    let look = Look::default();
-                    popups.push(look.open_menu(&below, options, menu).unwrap());
+                    let theme = Theme::default();
+                    popups.push(theme.open_menu(&below, options, menu).unwrap());
                 }
                 4 if !popups.is_empty() => random_one(&popups, &mut random).close(),
                 5 => {

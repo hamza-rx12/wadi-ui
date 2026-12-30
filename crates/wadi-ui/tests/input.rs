@@ -16,7 +16,7 @@ use std::time::Duration;
 use wadi_ui::{
     Align, App, BoxStyle, Button, Clipboard, Color, Cursor, Curve, Derived, Direction, ElementId,
     Event, Field, Headless, Input, Key, KeyCode, Length, Look, Modifiers, Motion, Property, Reply,
-    Role, Scroll, Shadow, Shortcut, States, TextStyle, Tree, TreeError, Viewport,
+    Role, Scroll, Shadow, Shortcut, States, TextStyle, Theme, Tree, TreeError, Viewport,
 };
 
 const RED: Color = Color::rgb(214, 74, 58);
@@ -703,11 +703,11 @@ fn the_knob_of_a_switch_glides_to_its_other_side() {
     let mut ui = Headless::new(&app, Viewport::new(100, 40, 1.0).unwrap());
     let tree = ui.tree_mut();
     let motion = Motion::over(Duration::from_millis(100), Curve::Linear);
-    let look = Look {
+    let theme = Theme::new(Look {
         motion,
         ..Look::default()
-    };
-    let switch = look.switch(tree, tree.root(), "Sound", &is_on).unwrap();
+    });
+    let switch = theme.switch(tree, tree.root(), "Sound", &is_on).unwrap();
     let knob = ui.tree().children(switch).unwrap()[0];
     ui.draw().unwrap();
     // It does not move when it appears.
@@ -732,17 +732,17 @@ fn a_button_a_switch_and_a_slider_work_without_a_pointer() {
     let presses = app.signal(0);
     let is_on = app.signal(false);
     let volume = app.signal(5.0);
-    let look = Look::default();
+    let theme = Theme::default();
     let tree = ui.tree_mut();
     let root = tree.root();
     tree.set(root, Property::Align, wadi_ui::Align::Start)
         .unwrap();
-    let button = look.button(tree, root, "Add").unwrap();
+    let button = theme.button(tree, root, "Add").unwrap();
     let add = presses.clone();
     tree.on_click(button, move || add.update(|n| *n += 1))
         .unwrap();
-    let switch = look.switch(tree, root, "Sound", &is_on).unwrap();
-    let slider = look
+    let switch = theme.switch(tree, root, "Sound", &is_on).unwrap();
+    let slider = theme
         .slider(tree, root, "Volume", &volume, 0.0..=10.0)
         .unwrap();
     ui.input(Input::Active(true));
@@ -783,12 +783,12 @@ fn a_button_a_switch_and_a_slider_work_without_a_pointer() {
 fn a_slider_can_be_dragged() {
     let (app, mut ui) = window(1.0);
     let volume = app.signal(5.0);
-    let look = Look::default();
+    let theme = Theme::default();
     let tree = ui.tree_mut();
     let root = tree.root();
     tree.set(root, Property::Align, wadi_ui::Align::Start)
         .unwrap();
-    let slider = look
+    let slider = theme
         .slider(tree, root, "Volume", &volume, 0.0..=10.0)
         .unwrap();
     tree.set(slider, Property::Width, Length::Px(116.0))
@@ -831,7 +831,7 @@ fn page_with_bar(ui: &mut Headless) -> (ElementId, ElementId, ElementId) {
     let page = tree.add(root, page).unwrap();
     tree.set_scrollable(page, true).unwrap();
     let content = tree.add(page, px(50.0, 1000.0)).unwrap();
-    let bar = Look::default().scrollbar(tree, root, page).unwrap();
+    let bar = Theme::default().scrollbar(tree, root, page).unwrap();
     (page, content, bar)
 }
 
@@ -950,7 +950,7 @@ fn the_thumb_stays_with_the_pointer_while_a_list_looks_for_the_place() {
     };
     tree.bind_long_list(list, move || items.clone(), |number| *number, row)
         .unwrap();
-    let bar = Look::default().scrollbar(tree, root, list).unwrap();
+    let bar = Theme::default().scrollbar(tree, root, list).unwrap();
     ui.draw().unwrap();
     let thumb = ui.tree().children(bar).unwrap()[0];
     let bounds = ui.bounds(thumb).unwrap();
@@ -994,7 +994,7 @@ fn a_scrollbar_with_nothing_to_do_cannot_be_seen() {
     let tree = ui.tree_mut();
     let root = tree.root();
     let count = tree.len();
-    let refused = Look::default().scrollbar(tree, page, root);
+    let refused = Theme::default().scrollbar(tree, page, root);
     assert_eq!(refused, Err(TreeError::CannotScroll));
     assert_eq!(tree.len(), count);
 }
@@ -1004,7 +1004,7 @@ fn a_disabled_button_does_nothing() {
     let (app, mut ui) = window(1.0);
     let is_locked = app.signal(false);
     let tree = ui.tree_mut();
-    let button = Look::default().button(tree, tree.root(), "Lock").unwrap();
+    let button = Theme::default().button(tree, tree.root(), "Lock").unwrap();
     tree.bind(
         button,
         Property::Disabled,
@@ -1036,7 +1036,7 @@ fn an_element_that_does_not_fit_leaves_nothing() {
     }
     let parent = tree.parent(parent).unwrap().unwrap();
     let before = tree.len();
-    assert!(Look::default().button(tree, parent, "Deep").is_err());
+    assert!(Theme::default().button(tree, parent, "Deep").is_err());
     assert_eq!(tree.len(), before);
 }
 
@@ -1215,10 +1215,11 @@ fn a_field_shows_the_focus_with_its_border() {
     let (app, mut ui) = window(1.0);
     let text = app.signal("one two".to_owned());
     let look = Look::default();
+    let theme = Theme::default();
     let tree = ui.tree_mut();
     let root = tree.root();
     tree.set(root, Property::Align, Align::Start).unwrap();
-    let field = look.field(tree, root, "Title", &text, Field::default());
+    let field = theme.field(tree, root, "Title", &text, Field::default());
     let field = field.unwrap();
     assert_eq!(tree.role(field), Ok(Role::TextField));
     assert_eq!(tree.name(field), Ok(Some("Title")));

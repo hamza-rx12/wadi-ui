@@ -13,7 +13,7 @@ use std::rc::Rc;
 
 use wadi_ui::{
     Align, App, BoxStyle, Color, Derived, Direction, ElementId, FocusRing, Insets, Look, Property,
-    Role, Signal, TextStyle, Tree, TreeError, WindowOptions,
+    Role, Signal, TextStyle, Theme, Tree, TreeError, WindowOptions,
 };
 
 const COUNT: usize = 100_000;
@@ -77,10 +77,10 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 
 fn build(app: &App, tree: &mut Tree, state: &State) -> Result<(), TreeError> {
-    let look = Look {
+    let theme = Theme::new(Look {
         accent: ACCENT,
         ..Look::default()
-    };
+    });
     let root = tree.root();
     tree.set(root, Property::Background, PAPER)?;
     tree.set(root, Property::Direction, Direction::Column)?;
@@ -97,7 +97,7 @@ fn build(app: &App, tree: &mut Tree, state: &State) -> Result<(), TreeError> {
     };
     let head = tree.add(root, bar)?;
     for (name, value) in [("Even", &state.is_even), ("With a note", &state.is_long)] {
-        look.switch(tree, head, name, value)?;
+        theme.switch(tree, head, name, value)?;
         tree.add_label(head, name, text(13.0, INK))?;
     }
 
@@ -127,7 +127,7 @@ fn build(app: &App, tree: &mut Tree, state: &State) -> Result<(), TreeError> {
     )?;
     let items = state.items.clone();
     tree.choose_with_keys(list, move || items.get(), |number| *number, &state.chosen)?;
-    look.scrollbar(tree, area, list)?;
+    theme.scrollbar(tree, area, list)?;
 
     let foot = tree.add(root, bar)?;
     let words = tree.add_label(foot, "", text(12.0, FAINT))?;
