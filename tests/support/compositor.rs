@@ -169,6 +169,7 @@ pub struct Desk {
     pub adopts: Option<usize>,
     pub monitors: Vec<Plugged>,
     pub writing: Writing,
+    pub dragging: Dragging,
     /// How many buttons are down.
     held: u32,
     /// The window that follows the pointer now, and the edge if only its size does.
@@ -342,6 +343,7 @@ impl Compositor {
             adopts: None,
             monitors: Vec::new(),
             writing: Writing::default(),
+            dragging: Dragging::default(),
             held: 0,
             dragged: None,
             is_quiet: false,
@@ -690,6 +692,12 @@ impl Desk {
                 .pointed
                 .clone()
                 .map(|wl| (serial, self.window_below(wl)));
+            self.dragging.buttons.push(serial);
+            if self.held == 1 {
+                self.dragging.grip.clone_from(&self.pressed);
+            }
+        } else if self.held == 0 {
+            self.dragging.grip = None;
         }
         self.pointer().button(serial, 0, number, state);
         self.pointer().frame();
@@ -934,8 +942,11 @@ macro_rules! offer {
     )*};
 }
 
+#[path = "dragging.rs"]
+mod dragging;
 #[path = "writing.rs"]
 mod writing;
+use dragging::Dragging;
 pub use writing::Writing;
 
 offer! {

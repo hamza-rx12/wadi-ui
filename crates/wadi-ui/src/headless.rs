@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use wadi_ui_core::{
-    Bounds, Clipboard, Cursor, ElementId, Input, Request, Tree, TreeError, View, Viewport,
+    Bounds, Clipboard, Content, Cursor, ElementId, Input, Request, Tree, TreeError, View, Viewport,
 };
 use wadi_ui_render::{PaintError, PixelOrder};
 
@@ -19,8 +19,11 @@ pub struct Headless {
     view: View,
     painted_pixels: u64,
     now: Duration,
-    copied: String,
-    selected: String,
+    copied: Option<Content>,
+    selected: Option<Content>,
+    /// What somebody dragged out, and what they let go of here.
+    dragged: Option<Content>,
+    dropped: Option<Content>,
     width: u32,
     height: u32,
     pixels: Vec<u8>,
@@ -98,8 +101,10 @@ impl Headless {
             view: View::new(viewport, app.runtime()),
             painted_pixels: 0,
             now: Duration::ZERO,
-            copied: String::new(),
-            selected: String::new(),
+            copied: None,
+            selected: None,
+            dragged: None,
+            dropped: None,
             width: 0,
             height: 0,
             pixels: Vec::new(),
@@ -179,21 +184,35 @@ impl Headless {
         self.deliver();
     }
 
-    /// The text that somebody can paste. It has nothing to do with the clipboard of the computer.
-    pub fn clipboard(&self, clipboard: Clipboard) -> &str {
+    /// What somebody can paste. It has nothing to do with the clipboard of the computer.
+    pub fn clipboard(&self, clipboard: Clipboard) -> Option<&Content> {
         match clipboard {
-            Clipboard::Copied => &self.copied,
-            Clipboard::Selected => &self.selected,
+            Clipboard::Copied => self.copied.as_ref(),
+            Clipboard::Selected => self.selected.as_ref(),
         }
     }
 
-    /// Copies a text, as another application would.
-    pub fn set_clipboard(&mut self, clipboard: Clipboard, text: &str) {
+    /// Copies something, as another application would.
+    pub fn set_clipboard(&mut self, clipboard: Clipboard, content: impl Into<Content>) {
         let place = match clipboard {
             Clipboard::Copied => &mut self.copied,
             Clipboard::Selected => &mut self.selected,
         };
-        text.clone_into(place);
+        *place = Some(content.into());
+    }
+
+    /// Drags something from another application to a point, and lets go of it there.
+    pub fn drop_at(&mut self, (x, y): (f64, f64), content: impl Into<Content>) {
+        let content = content.into();
+        let offers = content.offers();
+        self.dropped = Some(content);
+        self.input(Input::DragMove { x, y, offers });
+        self.input(Input::Drop);
+    }
+
+    /// What somebody dragged out of this interface last. It is told only once.
+    pub fn take_dragged(&mut self) -> Option<Content> {
+        self.dragged.take()
     }
 
     fn deliver(&mut self) {
@@ -211,12 +230,23 @@ impl Headless {
                 return;
             }
             for request in requests {
-                match request {
-                    Request::Copy(clipboard, text) => self.set_clipboard(clipboard, &text),
-                    Request::Paste(clipboard, field) => {
-                        let text = self.clipboard(clipboard).to_owned();
-                        self.view.input(Input::Paste(field, text));
+                let (content, element, kinds) = match request {
+                    Request::Copy(clipboard, content) => {
+                        self.set_clipboard(clipboard, content);
+                        continue;
                     }
+                    Request::Paste(clipboard, element, kinds) => {
+                        (self.clipboard(clipboard).cloned(), element, kinds)
+                    }
+                    Request::Drop(Some((element, kinds))) => (self.dropped.take(), element, kinds),
+                    Request::Drag(content) => {
+                        self.dragged = Some(content);
+                        continue;
+                    }
+                    Request::Accept(_) | Request::Drop(None) => continue,
+                };
+                if let Some(content) = content.and_then(|content| content.into_one_of(kinds)) {
+                    self.view.input(Input::Receive(element, content));
                 }
             }
         }

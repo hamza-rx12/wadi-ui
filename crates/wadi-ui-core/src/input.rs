@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::ElementId;
+use crate::exchange::{Content, Kinds};
 
 /// Something that happened to a view, in the order in which it happened.
 ///
@@ -41,8 +42,22 @@ pub enum Input {
     Active(bool),
     /// An input method did something to the field with the focus.
     Compose(Composition),
-    /// The text that a field asked for with [`Request::Paste`] is there.
-    Paste(ElementId, String),
+    /// What was asked for with [`Request::Paste`] or [`Request::Drop`] is there, for this element.
+    Receive(ElementId, Content),
+    /// Something that somebody drags is here now, in logical pixels as for the pointer. The pointer itself
+    /// is not in the view meanwhile.
+    DragMove {
+        /// From the left side of the picture.
+        x: f64,
+        /// From the top of the picture.
+        y: f64,
+        /// What it can be.
+        offers: Kinds,
+    },
+    /// It left the view, or somebody gave up.
+    DragLeave,
+    /// Somebody let go of it, where it was last.
+    Drop,
 }
 
 /// What an input method does in one go, for languages with more characters than keys.
@@ -69,13 +84,21 @@ pub enum Clipboard {
     Selected,
 }
 
-/// What a field needs from the window system. See [`View::take_requests`](crate::View::take_requests).
+/// What a view needs from the window system. See [`View::take_requests`](crate::View::take_requests).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
-    /// Others can paste this text from now on.
-    Copy(Clipboard, String),
-    /// Send [`Input::Paste`] with the text that is there.
-    Paste(Clipboard, ElementId),
+    /// Others can paste this from now on.
+    Copy(Clipboard, Content),
+    /// Send [`Input::Receive`] for this element with what is there, as one of these kinds.
+    Paste(Clipboard, ElementId, Kinds),
+    /// Somebody drags this from now on, with the button that is held. For the view, the press is over.
+    Drag(Content),
+    /// What is dragged over the view would be taken as one of these kinds. If there is none, whoever drags
+    /// it sees that.
+    Accept(Kinds),
+    /// Somebody let go of it. Send [`Input::Receive`] for this element, as one of these kinds. `None` if
+    /// nobody takes it.
+    Drop(Option<(ElementId, Kinds)>),
 }
 
 /// The field with the focus, for an input method. See [`View::text_input`](crate::View::text_input).
@@ -324,6 +347,8 @@ pub struct States {
     pub ring: bool,
     /// It is disabled, or something around it is.
     pub disabled: bool,
+    /// Something is dragged over it that it would take, see [`Tree::on_receive`](crate::Tree::on_receive).
+    pub dropping: bool,
 }
 
 /// The shape of the pointer.
@@ -371,6 +396,8 @@ pub(crate) struct Attention {
     /// The one that looks pressed.
     pub(crate) pressed: Option<ElementId>,
     pub(crate) focused: Option<ElementId>,
+    /// The one that would take what is dragged over it.
+    pub(crate) dropping: Option<ElementId>,
     /// Whether the window has the keyboard.
     pub(crate) is_active: bool,
     /// Whether the keyboard was used last, and not the pointer.

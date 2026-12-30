@@ -2,6 +2,7 @@
 
 use std::time::Duration;
 
+use crate::exchange::{Content, Kinds};
 use crate::field::{Goal, Hit, Part, Writing};
 use crate::fonts::Fonts;
 use crate::input::{
@@ -10,6 +11,7 @@ use crate::input::{
 };
 use crate::pixels;
 use crate::text::Label;
+use crate::tree::Element;
 use crate::{ElementId, Tree, View};
 
 /// For so long the cursor can be seen, and then for as long not.
@@ -44,10 +46,18 @@ impl Tree {
         }
     }
 
-    /// Whether the cursor of a field can be seen, if it does not blink.
+    /// The field that shows where a text would land.
+    pub(crate) fn landing(&self) -> Option<ElementId> {
+        let field = self.attention.dropping?;
+        self.elements.get(field)?.writing()?.landing.map(|_| field)
+    }
+
+    /// Whether the cursor of a field can be seen, if it does not blink. There is only one mark at a time.
     pub(crate) fn shows_cursor(&self, id: ElementId) -> bool {
         let writing = self.elements.get(id).and_then(|element| element.writing());
-        self.field_in_use() == Some((id, true)) && writing.is_some_and(Writing::shows_cursor)
+        self.field_in_use() == Some((id, true))
+            && self.landing().is_none()
+            && writing.is_some_and(Writing::shows_cursor)
     }
 
     /// Lets the cursor blink. Call it for every frame.
@@ -87,7 +97,7 @@ fn halves(since: Duration, now: Duration) -> u32 {
 
 /// Fields and the window system.
 impl View {
-    /// What fields need from the window system. Ask whenever [`View::next_call`] returns nothing. If
+    /// What elements need from the window system. Ask whenever [`View::next_call`] returns nothing. If
     /// there is something here, do it, and then go on with that function: a paste has to come before the
     /// letters that were typed after it.
     pub fn take_requests(&mut self) -> Vec<Request> {
@@ -152,7 +162,8 @@ impl View {
     fn copy(&mut self, to: Clipboard, id: ElementId) {
         let writing = self.tree.elements.get(id).and_then(|e| e.writing());
         if let Some(text) = writing.and_then(Writing::selected) {
-            self.requests.push(Request::Copy(to, text.to_owned()));
+            let text = Content::Text(text.to_owned());
+            self.requests.push(Request::Copy(to, text));
         }
     }
 
@@ -189,18 +200,13 @@ impl View {
         }
         let scale = self.viewport().scale();
         let has_lines = element.writing().is_some_and(Writing::has_lines);
-        let place = |at: &Pointer| {
-            let border = pixels::border(element.style.border, scale) as f32;
-            let padding = &element.style.padding;
-            let inside = |at: f32, padding: f32| pixels::scaled(at - padding, scale) - border;
-            (inside(at.x, padding.left), inside(at.y, padding.top))
-        };
+        let place = |at: &Pointer| in_content(element, (at.x, at.y), scale);
         let (at, hit) = match event {
             Event::KeyDown(press) => return self.press_key(id, press, fonts),
             Event::Press(Button::Primary, at) => {
                 let hit = match (self.dispatch.clicks % 3, at.modifiers.shift) {
                     (1, true) => Hit::Extend,
-                    (1, false) => Hit::Place,
+                    (1, false) => Hit::Grab,
                     (2, _) => Hit::Word,
                     (_, _) if has_lines => Hit::Paragraph,
                     _ => {
@@ -215,10 +221,19 @@ impl View {
             Event::Move(at) if element.writing().is_some_and(Writing::is_pulled) => {
                 (place(at), Hit::Pull)
             }
+            Event::Release(Button::Primary, at)
+                if element.writing().is_some_and(Writing::is_grabbed) =>
+            {
+                // Nobody dragged the selected text, so it was a click like any other.
+                let at = place(at);
+                self.change(id, fonts, |writing, label, fonts, scale| {
+                    writing.point(label, fonts, scale, at, Hit::Place);
+                    writing.let_go();
+                });
+                return true;
+            }
             Event::Release(Button::Primary, _) | Event::Cancel => {
-                let writing = self.tree.elements.get_mut(id).and_then(|e| e.writing_mut());
-                let was_pulled = writing.is_some_and(|(writing, _)| writing.let_go());
-                if was_pulled {
+                if self.let_go_of(id) {
                     self.copy(Clipboard::Selected, id);
                 }
                 return true;
@@ -235,7 +250,8 @@ impl View {
             }
         });
         if pastes {
-            self.requests.push(Request::Paste(Clipboard::Selected, id));
+            let from = Clipboard::Selected;
+            self.requests.push(Request::Paste(from, id, Kinds::TEXT));
         }
         true
     }
@@ -324,9 +340,44 @@ impl View {
         }
     }
 
+    /// What is around a field can take what the field does not.
     fn paste(&mut self, id: ElementId) {
-        self.requests.push(Request::Paste(Clipboard::Copied, id));
+        let path: Vec<_> = self.tree.ancestors(id).collect();
+        self.ask_to_paste(&path);
     }
+
+    /// Ends what the pointer does with a field.
+    pub(crate) fn let_go_of(&mut self, id: ElementId) -> bool {
+        let writing = self.tree.elements.get_mut(id).and_then(|e| e.writing_mut());
+        writing.is_some_and(|(writing, _)| writing.let_go())
+    }
+
+    /// Brings the cursor of a field to a point of the picture, in logical pixels.
+    pub(crate) fn point_at(
+        &mut self,
+        id: ElementId,
+        (x, y): (f64, f64),
+        hit: Hit,
+        fonts: &mut Fonts,
+    ) {
+        let (left, top) = (f64::from(self.margin.left), f64::from(self.margin.top));
+        let at = self.point_in(id, (x - left, y - top));
+        let Some(element) = self.tree.elements.get(id) else {
+            return;
+        };
+        let at = in_content(element, at, self.viewport().scale());
+        self.change(id, fonts, |writing, label, fonts, scale| {
+            writing.point(label, fonts, scale, at, hit);
+        });
+    }
+}
+
+/// The same point from the corner of the content of an element, in physical pixels.
+fn in_content(element: &Element, (x, y): (f32, f32), scale: f64) -> (f32, f32) {
+    let border = pixels::border(element.style.border, scale) as f32;
+    let padding = &element.style.padding;
+    let inside = |at: f32, padding: f32| pixels::scaled(at - padding, scale) - border;
+    (inside(x, padding.left), inside(y, padding.top))
 }
 
 /// A text that does not come from a key.

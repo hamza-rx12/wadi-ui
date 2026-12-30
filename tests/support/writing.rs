@@ -30,7 +30,7 @@ type Names = Mutex<Vec<String>>;
 
 /// One of the two clipboards.
 pub struct Clip<Device, Source> {
-    devices: Vec<Device>,
+    pub(super) devices: Vec<Device>,
     /// What our window copied last, unless somebody else did later.
     pub source: Option<Source>,
     /// What our window wants to paste: the name, and where the text goes.
@@ -173,6 +173,11 @@ fn names(source: &Names) -> std::sync::MutexGuard<'_, Vec<String>> {
     source.lock().unwrap()
 }
 
+/// The names under which our window offers something.
+pub(super) fn names_of(source: &WlDataSource) -> Vec<String> {
+    names(source.data().unwrap()).clone()
+}
+
 impl Desk {
     /// Only what somebody did gives the right to change a clipboard.
     fn check_copy(&mut self, serial: u32, count: usize) {
@@ -208,10 +213,10 @@ serve! {
         }
         _ => {}
     };
-    WlDataSource, Names, wl_data_source::Request: |_desk, _own, what, all, _init| {
-        if let wl_data_source::Request::Offer { mime_type } = what {
-            names(all).push(mime_type);
-        }
+    WlDataSource, Names, wl_data_source::Request: |desk, own, what, all, _init| match what {
+        wl_data_source::Request::Offer { mime_type } => names(all).push(mime_type),
+        wl_data_source::Request::SetActions { .. } => desk.set_source_actions(own),
+        _ => {}
     };
     WlDataDevice, (), wl_data_device::Request: |desk, own, what, _with, _init| match what {
         wl_data_device::Request::SetSelection { source, serial } => {
@@ -221,14 +226,21 @@ serve! {
                 old.cancelled();
             }
         }
+        wl_data_device::Request::StartDrag { source, origin, serial, .. } => {
+            desk.start_drag(source, &origin, serial);
+        }
         wl_data_device::Request::Release => {
             desk.writing.copied.devices.retain(|device| device != own);
         }
         _ => {}
     };
-    WlDataOffer, (), wl_data_offer::Request: |desk, _own, what, _with, _init| {
+    WlDataOffer, (), wl_data_offer::Request: |desk, own, what, _with, _init| {
+        let is_dragged = desk.serve_drag(own, &what);
         if let wl_data_offer::Request::Receive { mime_type, fd } = what {
-            desk.writing.copied.asked.push((mime_type, fd));
+            match is_dragged {
+                true => desk.send_dragged(mime_type, fd),
+                false => desk.writing.copied.asked.push((mime_type, fd)),
+            }
         }
     };
     ZwpPrimarySelectionDeviceManagerV1, (), zwp_primary_selection_device_manager_v1::Request:

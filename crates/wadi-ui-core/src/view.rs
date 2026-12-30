@@ -7,6 +7,7 @@ use crate::areas::Areas;
 use crate::arena::{Arena, ElementId};
 use crate::command::{BoxShape, ClipShape, Command, PixelRect, ShadowShape, Shape, TextShape};
 use crate::dispatch::Dispatch;
+use crate::exchange::Exchanging;
 use crate::field::Part;
 use crate::focus::FocusRing;
 use crate::fonts::Fonts;
@@ -110,6 +111,7 @@ pub struct View {
     flashes: Vec<(PixelRect, Duration)>,
     pub(crate) dispatch: Dispatch,
     pub(crate) requests: Vec<Request>,
+    pub(crate) exchanging: Exchanging,
     counters: Counters,
 }
 
@@ -135,6 +137,7 @@ impl View {
             flashes: Vec::new(),
             dispatch: Dispatch::default(),
             requests: Vec::new(),
+            exchanging: Exchanging::default(),
             counters: Counters::default(),
         }
     }
@@ -261,7 +264,11 @@ impl View {
     pub fn arrange(&mut self, now: Duration, fonts: &mut Fonts) -> bool {
         self.tree.advance(now);
         self.lay_out(fonts);
-        let is_other = std::mem::take(&mut self.tree.has_moved) && self.hover();
+        let has_moved = std::mem::take(&mut self.tree.has_moved);
+        if has_moved {
+            self.aim();
+        }
+        let is_other = has_moved && self.hover();
         // A long list can need other rows, and a scrollbar can follow.
         is_other || self.tree.scrolls.waits
     }
@@ -384,6 +391,7 @@ impl View {
         let ring = self.tree.ringed().zip(self.tree.focus_ring);
         let cursor = self.tree.field_in_use().map(|(id, _)| id);
         let cursor = cursor.filter(|id| self.tree.shows_cursor(*id) && !self.tree.blink.is_off);
+        let cursor = self.tree.landing().or(cursor);
         let mut collector = Collector {
             load,
             images: &mut self.images,

@@ -4,13 +4,14 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::exchange::Trade;
 use crate::focus::Handler;
 use crate::fonts::Fonts;
 use crate::hit;
 use crate::input::{
     Attention, Bounds, Button, Cursor, Event, Input, KeyCode, KeyPress, Pointer, Reply,
 };
-use crate::input::{Modifiers, Scroll};
+use crate::input::{Modifiers, Request, Scroll};
 use crate::pixels::{self, Transform};
 use crate::typing::Written;
 use crate::{ElementId, TreeError, View};
@@ -27,7 +28,7 @@ pub(crate) struct Dispatch {
     /// Tells the answer of a function from that of an earlier one.
     calls: u64,
     /// In logical pixels.
-    position: Option<(f64, f64)>,
+    pub(crate) position: Option<(f64, f64)>,
     buttons: Vec<Button>,
     /// Whether the element on which the first button went down gets what the pointer does. It
     /// does not if it is disabled, or was in between.
@@ -60,8 +61,13 @@ struct Step {
 #[derive(Debug)]
 pub struct Call {
     number: u64,
-    handler: Handler,
-    event: Event,
+    function: Function,
+}
+
+#[derive(Debug)]
+enum Function {
+    Handler(Handler, Event),
+    Trade(Trade),
 }
 
 /// What a function answered, for [`View::answer`].
@@ -70,14 +76,21 @@ pub struct Call {
 pub struct Answer {
     number: u64,
     reply: Reply,
+    /// What somebody drags or copies.
+    given: Option<Request>,
 }
 
 impl Call {
     /// Runs the function.
     pub fn run(self) -> Answer {
+        let (reply, given) = match self.function {
+            Function::Handler(handler, event) => (handler.run(&event), None),
+            Function::Trade(trade) => (Reply::Pass, trade.run()),
+        };
         Answer {
             number: self.number,
-            reply: self.handler.run(&self.event),
+            reply,
+            given,
         }
     }
 }
@@ -119,8 +132,11 @@ impl View {
                     time: more.time,
                 };
             }
+            (Some(last @ Input::DragMove { .. }), new @ Input::DragMove { .. }) => {
+                *last = new;
+            }
             // It was asked for before the rest happened.
-            (_, input @ Input::Paste(..)) => waiting.push_front(input),
+            (_, input @ Input::Receive(..)) => waiting.push_front(input),
             (_, input) => waiting.push_back(input),
         }
     }
@@ -148,8 +164,8 @@ impl View {
         }
     }
 
-    /// The function that is next. `None` means that all input is handled, or that a field waits for
-    /// something, see [`View::take_requests`].
+    /// The function that is next. `None` means that all input is handled, or that something is needed first,
+    /// see [`View::take_requests`].
     ///
     /// If `with_moves` is `false`, a movement that nothing follows stays where it is. The next
     /// one can still take its place, so that only one of them counts for each frame.
@@ -166,6 +182,9 @@ impl View {
                 && let Some(call) = self.finish(&done)
             {
                 return Some(call);
+            }
+            if let Some(trade) = self.exchanging.next.take() {
+                return Some(self.number(Function::Trade(trade)));
             }
             self.check_held();
             self.tree.settle_focus(&[]);
@@ -190,8 +209,14 @@ impl View {
     /// one gets the event.
     pub fn answer(&mut self, answer: Answer) {
         // If the function made the application handle more input, this is an old one.
-        if answer.number == self.dispatch.calls && answer.reply == Reply::Stop {
+        if answer.number != self.dispatch.calls {
+            return;
+        }
+        if answer.reply == Reply::Stop {
             self.dispatch.current = None;
+        }
+        if let Some(given) = answer.given {
+            self.start_drag(given);
         }
     }
 
@@ -287,7 +312,7 @@ impl View {
     }
 
     /// The same point, seen from the corner of an element. Both are in logical pixels.
-    fn point_in(&self, element: ElementId, (x, y): (f64, f64)) -> (f32, f32) {
+    pub(crate) fn point_in(&self, element: ElementId, (x, y): (f64, f64)) -> (f32, f32) {
         let scale = self.placed_for.scale();
         let mut point = (x * scale, y * scale);
         let path: Vec<_> = self.tree.ancestors(element).collect();
@@ -304,16 +329,8 @@ impl View {
     /// Finds the element under the pointer again, because the pointer or the elements moved.
     /// Returns whether it is another one.
     pub(crate) fn hover(&mut self) -> bool {
-        let hit = self.dispatch.position.and_then(|(x, y)| {
-            let scale = self.placed_for.scale();
-            let (left, top) = self.margin.start(scale);
-            let point = (x * scale - f64::from(left), y * scale - f64::from(top));
-            hit::test(&self.tree, self.placed_for, point)
-        });
-        let mut path = match hit {
-            Some(id) => self.tree.ancestors(id).collect(),
-            None => Vec::new(),
-        };
+        let position = self.dispatch.position;
+        let mut path = position.map_or_else(Vec::new, |position| self.path_at(position));
         if !self.dispatch.buttons.is_empty() {
             // Nothing else reacts while something is dragged.
             let held = self.held();
@@ -334,9 +351,18 @@ impl View {
         true
     }
 
+    /// The element at a point of the picture, in logical pixels, and those around it.
+    pub(crate) fn path_at(&self, (x, y): (f64, f64)) -> Vec<ElementId> {
+        let scale = self.placed_for.scale();
+        let (left, top) = self.margin.start(scale);
+        let point = (x * scale - f64::from(left), y * scale - f64::from(top));
+        let hit = hit::test(&self.tree, self.placed_for, point);
+        hit.map_or_else(Vec::new, |id| self.tree.ancestors(id).collect())
+    }
+
     /// The element on which the first button went down, and those around it. If it was removed,
     /// the nearest one around it takes its place.
-    fn held(&self) -> Vec<ElementId> {
+    pub(crate) fn held(&self) -> Vec<ElementId> {
         let held = &self.tree.attention.held;
         match held.iter().find(|id| self.tree.contains(**id)) {
             Some(id) => self.tree.ancestors(*id).collect(),
@@ -360,11 +386,22 @@ impl View {
         }
     }
 
+    /// The buttons that are held belong to somebody else now.
+    pub(crate) fn end_press(&mut self) {
+        self.lose_grip();
+        if !std::mem::take(&mut self.dispatch.buttons).is_empty() {
+            let held = self.held();
+            self.cancel(held);
+            self.tree.attention.held.clear();
+        }
+    }
+
     /// Finds out whom a new input is for.
     fn take(&mut self, input: Input, fonts: &mut Fonts) {
         match input {
             Input::PointerMove { x, y } => {
                 self.dispatch.position = Some((x, y));
+                self.pull((x, y));
                 self.hover();
                 if self.dispatch.buttons.is_empty() || self.dispatch.is_followed {
                     let path = self.pointed();
@@ -373,11 +410,7 @@ impl View {
             }
             Input::PointerLeave => {
                 self.dispatch.position = None;
-                if !std::mem::take(&mut self.dispatch.buttons).is_empty() {
-                    let held = self.held();
-                    self.cancel(held);
-                    self.tree.attention.held.clear();
-                }
+                self.end_press();
                 self.hover();
             }
             Input::ButtonDown(button, time) => {
@@ -416,7 +449,10 @@ impl View {
                     self.write(field, Written::Compose(what), fonts);
                 }
             }
-            Input::Paste(field, text) => self.write(field, Written::Paste(text), fonts),
+            Input::Receive(element, content) => self.receive(element, content, fonts),
+            Input::DragMove { x, y, offers } => self.drag_over(Some(((x, y), offers)), fonts),
+            Input::DragLeave => self.drag_over(None, fonts),
+            Input::Drop => self.drop_here(fonts),
         }
     }
 
@@ -473,6 +509,9 @@ impl View {
                 attention.focused = focused.or(attention.focused);
             });
         }
+        if button == Button::Primary {
+            self.grip(&path);
+        }
         self.send_enabled(Event::Press(button, NOWHERE), path);
     }
 
@@ -483,6 +522,7 @@ impl View {
         };
         buttons.remove(at);
         let is_last = buttons.is_empty();
+        self.lose_grip();
         if self.dispatch.is_followed {
             let held = self.held();
             self.send_enabled(Event::Release(button, NOWHERE), held);
@@ -592,11 +632,14 @@ impl View {
     }
 
     fn call(&mut self, handler: Handler, event: Event) -> Call {
+        self.number(Function::Handler(handler, event))
+    }
+
+    fn number(&mut self, function: Function) -> Call {
         self.dispatch.calls += 1;
         Call {
             number: self.dispatch.calls,
-            handler,
-            event,
+            function,
         }
     }
 
@@ -643,7 +686,15 @@ impl View {
         if let Some(handler) = self.tree.shortcut(&press) {
             return Some(self.call(handler, done.event));
         }
-        self.tree.scroll_by_key(&done.path, &press);
+        let latin = press.key.latin.filter(|_| modifiers == Modifiers::CTRL);
+        let is_done = match latin.map(|letter| letter.to_ascii_lowercase()) {
+            Some('c') => self.ask_to_copy(&done.path),
+            Some('v') => self.ask_to_paste(&done.path),
+            _ => false,
+        };
+        if !is_done {
+            self.tree.scroll_by_key(&done.path, &press);
+        }
         None
     }
 

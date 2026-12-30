@@ -1277,14 +1277,14 @@ fn a_field_shows_the_focus_with_its_border() {
     assert_eq!(border(&ui), look.accent);
     assert_eq!(ui.cursor(), Cursor::Text);
     // Tests of applications can look at what was copied, and paste something else.
-    assert_eq!(ui.clipboard(Clipboard::Selected), "one");
-    assert_eq!(ui.clipboard(Clipboard::Copied), "");
+    assert_eq!(ui.clipboard(Clipboard::Selected), Some(&"one".into()));
+    assert_eq!(ui.clipboard(Clipboard::Copied), None);
     ui.set_clipboard(Clipboard::Copied, "three\n");
     ui.input(Input::Modifiers(Modifiers::CTRL));
     for letter in ['v', 'a', 'x'] {
         let (code, latin) = (KeyCode::Character(letter), Some(letter));
         ui.input(Input::KeyDown(Key { code, latin }));
     }
-    assert_eq!(ui.clipboard(Clipboard::Copied), "three two");
+    assert_eq!(ui.clipboard(Clipboard::Copied), Some(&"three two".into()));
     assert_eq!(text.get(), "");
 }

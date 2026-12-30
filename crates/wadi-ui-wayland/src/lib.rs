@@ -13,6 +13,7 @@ mod buffer;
 mod clipboard;
 mod connection;
 mod error;
+mod files;
 mod keyboard;
 mod method;
 mod monitor;

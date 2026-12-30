@@ -27,7 +27,9 @@ use smithay_client_toolkit::shell::xdg::window::{
 };
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
-use wadi_ui_core::{Areas, Clipboard, Cursor, ElementId, Frame, Input, TextInput, Viewport};
+use wadi_ui_core::{
+    Areas, Clipboard, Content, Cursor, ElementId, Frame, Input, Kinds, TextInput, Viewport,
+};
 use wayland_client::backend::{ReadEventsGuard, WaylandError as Failure};
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::wl_output::{Transform, WlOutput};
@@ -586,29 +588,63 @@ impl Wayland {
         self.state.seats.set_cursor(&self.connection, id, cursor);
     }
 
-    /// Lets other applications paste a text, until somebody copies something else. Without a key or a
+    /// Lets other applications paste something, until somebody copies something else. Without a key or a
     /// button before, or without a clipboard, nothing happens.
-    pub fn copy(&mut self, to: Clipboard, text: String) {
+    pub fn copy(&mut self, to: Clipboard, content: Content) {
         let handle = self.queue.handle();
         let State {
             clipboards, seats, ..
         } = &mut self.state;
         if let Some(last) = seats.last_devices() {
-            clipboards.copy(&handle, last, to, text);
+            clipboards.copy(&handle, last, to, content);
         }
     }
 
-    /// Returns the text that somebody copied, if it was in this application. The text of another one
-    /// comes later as [`Input::Paste`] for this field, if there is any.
-    pub fn paste(&mut self, id: SurfaceId, from: Clipboard, field: ElementId) -> Option<String> {
+    /// Returns what somebody copied, if it was in this application and is one of these kinds. What another
+    /// one copied comes later as [`Input::Receive`] for this element, if there is any.
+    pub fn paste(
+        &mut self,
+        id: SurfaceId,
+        from: Clipboard,
+        element: ElementId,
+        kinds: Kinds,
+    ) -> Option<Content> {
         let State {
             clipboards, seats, ..
         } = &mut self.state;
         let own = clipboards.own(from);
         if let (None, Some((devices, _))) = (&own, seats.last_devices()) {
-            clipboards.fetch(devices, from, id, field, Instant::now());
+            clipboards.fetch(devices, from, (id, element, kinds), Instant::now());
         }
-        own
+        own?.into_one_of(kinds)
+    }
+
+    /// Lets somebody drag something out of a surface, with the button that they pressed on it. From then on
+    /// the pointer belongs to the compositor, until they let go.
+    pub fn drag(&mut self, id: SurfaceId, content: Content) {
+        let handle = self.queue.handle();
+        let State {
+            clipboards,
+            seats,
+            surfaces,
+            ..
+        } = &mut self.state;
+        // They can have let go of it meanwhile.
+        if let (Some(holding), Some(from)) = (seats.holding(id), surfaces.get(&id)) {
+            clipboards.drag(&handle, holding, from.wl(), content);
+        }
+        seats.let_go(id);
+    }
+
+    /// Says as what the thing would be taken that somebody drags over a surface.
+    pub fn accept(&self, kinds: Kinds) {
+        self.state.clipboards.accept(kinds);
+    }
+
+    /// Asks for what somebody let go of over a surface. It comes later as [`Input::Receive`] for this
+    /// element. `None` refuses it.
+    pub fn take_dropped(&mut self, to: Option<(ElementId, Kinds)>) {
+        self.state.clipboards.take_dropped(to, Instant::now());
     }
 
     /// Says which field somebody can write into on a surface that has the keyboard. Call it after each

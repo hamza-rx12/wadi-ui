@@ -105,6 +105,10 @@ pub(crate) enum Goal {
 pub(crate) enum Hit {
     /// Between two characters.
     Place,
+    /// The same, unless selected text is there. It can be dragged.
+    Grab,
+    /// Only a mark is there, for a text that somebody could drop.
+    Land,
     /// The selection goes to there.
     Extend,
     /// The word is selected.
@@ -169,6 +173,10 @@ pub(crate) struct Writing {
     offset: f32,
     /// What the pointer began to select, in bytes.
     pulled: Option<(Unit, Range<usize>)>,
+    /// The button went down on the selected text.
+    is_grabbed: bool,
+    /// Where a text would be if somebody dropped it now.
+    pub(crate) landing: Option<Spot>,
     marks: Marks,
 }
 
@@ -200,6 +208,8 @@ impl Writing {
             placeholder: None,
             offset: 0.0,
             pulled: None,
+            is_grabbed: false,
+            landing: None,
             marks: Marks::default(),
         }
     }
@@ -245,6 +255,8 @@ impl Writing {
             label.forget();
             self.paragraphs.expect_change();
             self.pulled = None;
+            self.is_grabbed = false;
+            self.landing = None;
             self.column = None;
         }
         is_other
@@ -376,6 +388,21 @@ impl Writing {
         (x, y): (f32, f32),
         hit: Hit,
     ) {
+        if hit == Hit::Land {
+            self.shape(label, fonts, scale);
+            self.landing = Some(self.spot_at(x, y));
+            return;
+        }
+        let is_inside = |part: &&Part| {
+            let x = x - self.offset;
+            part.x.0 <= x && x < part.x.1 && part.y.0 <= y && y < part.y.1
+        };
+        self.is_grabbed = hit == Hit::Grab
+            && self.selected().is_some()
+            && self.marks.selected.iter().any(|part| is_inside(&part));
+        if self.is_grabbed {
+            return;
+        }
         self.stop_composing();
         self.show(label);
         self.column = None;
@@ -384,12 +411,6 @@ impl Writing {
             return;
         }
         self.shape(label, fonts, scale);
-        let x = x - self.offset;
-        // The whole field belongs to a single line.
-        let y = match self.options.has_lines() {
-            true => y,
-            false => self.paragraphs.height() / 2.0,
-        };
         let (unit, from) = match (hit, self.pulled.take()) {
             (Hit::Pull, None) => return,
             (Hit::Pull, Some((unit, from))) => (unit, Some(from)),
@@ -397,11 +418,12 @@ impl Writing {
                 let anchor = self.editor.anchor();
                 (Unit::Letter, Some(anchor..anchor))
             }
-            (Hit::Place, _) => (Unit::Letter, None),
+            (Hit::Place | Hit::Grab | Hit::Land, _) => (Unit::Letter, None),
             (Hit::Word, _) => (Unit::Word, None),
             (Hit::Paragraph, _) => (Unit::Paragraph, None),
         };
-        let spot = self.paragraphs.spot_at(x, y);
+        let spot = self.spot_at(x, y);
+        let (x, y) = self.in_text(x, y);
         let (start, end) = match unit {
             Unit::Letter => (spot.at, spot.at),
             Unit::Word => self.paragraphs.word_at(x, y),
@@ -420,13 +442,34 @@ impl Writing {
         self.pulled = Some((unit, from));
     }
 
+    fn spot_at(&self, x: f32, y: f32) -> Spot {
+        let (x, y) = self.in_text(x, y);
+        self.paragraphs.spot_at(x, y)
+    }
+
+    /// A point of the content, from the corner of the text.
+    fn in_text(&self, x: f32, y: f32) -> (f32, f32) {
+        // The whole field belongs to a single line.
+        let y = match self.options.has_lines() {
+            true => y,
+            false => self.paragraphs.height() / 2.0,
+        };
+        (x - self.offset, y)
+    }
+
     /// Whether the pointer selects something.
     pub(crate) fn is_pulled(&self) -> bool {
         self.pulled.is_some()
     }
 
+    /// Whether the button went down on the selected text, so that it can be dragged.
+    pub(crate) fn is_grabbed(&self) -> bool {
+        self.is_grabbed
+    }
+
     /// Ends that. Returns whether it did.
     pub(crate) fn let_go(&mut self) -> bool {
+        self.is_grabbed = false;
         self.pulled.take().is_some()
     }
 
@@ -623,14 +666,15 @@ impl Writing {
         let (_, stand) = self.metrics(&label.style, fonts, scale);
         self.marks = Marks::default();
         let is_placed = label.is_placed() && (!has_lines || self.placed_for == room);
-        if has_focus || !is_placed {
+        let is_used = has_focus || self.landing.is_some();
+        if is_used || !is_placed {
             self.shape(label, fonts, scale);
         }
         if !is_placed {
             label.place_paragraphs(&self.paragraphs, fonts);
             self.placed_for = room;
         }
-        if has_focus {
+        if is_used {
             self.marks = self.find_marks();
         } else {
             self.paragraphs = Paragraphs::default();
@@ -677,6 +721,9 @@ impl Writing {
 
     fn find_marks(&self) -> Marks {
         let mut marks = self.find_parts();
+        if let Some(landing) = self.landing {
+            marks.cursor = Some(self.paragraphs.cursor(landing));
+        }
         if !self.options.has_lines() {
             // Letters of other fonts would change the height of the cursor.
             let all = marks.selected.iter_mut().chain(&mut marks.composed);

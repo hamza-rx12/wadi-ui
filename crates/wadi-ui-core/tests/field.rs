@@ -11,16 +11,19 @@ mod random;
 
 #[path = "field/area.rs"]
 mod area;
+#[path = "field/exchange.rs"]
+mod exchange;
 
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
 use random::Random;
 use wadi_ui_core::{
-    BoxStyle, Button, Clipboard, Color, Composition, Direction, ElementId, Event, Field, Fonts,
-    Input, Insets, Key, KeyCode, Length, MAX_ENTERED, Modifiers, PixelRect, Property, Reply,
+    BoxStyle, Button, Clipboard, Color, Composition, Content, Direction, ElementId, Event, Field,
+    Fonts, Input, Insets, Key, KeyCode, Length, MAX_ENTERED, Modifiers, PixelRect, Property, Reply,
     Request, Role, Runtime, Shape, Shortcut, Signal, TextAlign, TextStyle, Tree, TreeError, View,
     Viewport,
 };
@@ -58,6 +61,10 @@ struct Desk {
     /// What was copied, and what was selected last.
     copied: String,
     selected: Option<String>,
+    /// Files that another application copied.
+    files: Option<Vec<PathBuf>>,
+    /// What the view asked for besides, in its order.
+    others: Vec<Request>,
     requests: usize,
 }
 
@@ -105,6 +112,8 @@ impl Desk {
             text,
             copied: String::new(),
             selected: None,
+            files: None,
+            others: Vec::new(),
             requests: 0,
         };
         desk.input(Input::Active(true));
@@ -144,21 +153,35 @@ impl Desk {
             }
             for request in requests {
                 self.requests += 1;
-                let (field, text) = match request {
-                    Request::Copy(Clipboard::Copied, text) => {
+                let (element, content) = match request {
+                    Request::Copy(Clipboard::Copied, Content::Text(text)) => {
                         self.copied = text;
                         continue;
                     }
-                    Request::Copy(Clipboard::Selected, text) => {
+                    Request::Copy(Clipboard::Selected, Content::Text(text)) => {
                         self.selected = Some(text);
                         continue;
                     }
-                    Request::Paste(Clipboard::Copied, field) => (field, self.copied.clone()),
-                    Request::Paste(Clipboard::Selected, field) => {
-                        (field, self.selected.clone().unwrap_or_default())
+                    Request::Paste(Clipboard::Copied, element, kinds) => {
+                        let content = match &self.files {
+                            Some(files) => Content::Files(files.clone()),
+                            None => Content::Text(self.copied.clone()),
+                        };
+                        match content.into_one_of(kinds) {
+                            Some(content) => (element, content),
+                            None => continue,
+                        }
+                    }
+                    Request::Paste(Clipboard::Selected, field, _) => {
+                        let text = self.selected.clone().unwrap_or_default();
+                        (field, Content::Text(text))
+                    }
+                    other => {
+                        self.others.push(other);
+                        continue;
                     }
                 };
-                self.view.input(Input::Paste(field, text));
+                self.view.input(Input::Receive(element, content));
             }
         }
     }
@@ -1301,7 +1324,10 @@ fn tab_selects_and_a_field_has_no_ring() {
 #[test]
 fn a_disabled_field_cannot_be_changed() {
     let mut desk = Desk::new("one");
-    let (field, input) = (desk.field, Input::Paste(desk.field, "x".to_owned()));
+    let (field, input) = (
+        desk.field,
+        Input::Receive(desk.field, Content::Text("x".to_owned())),
+    );
     desk.tree().set_disabled(field, true).unwrap();
     desk.input(input.clone());
     desk.write("x");
@@ -1317,7 +1343,7 @@ fn a_disabled_field_cannot_be_changed() {
     desk.input(input);
     desk.expect("onex|");
     desk.tree().remove(field).unwrap();
-    desk.input(Input::Paste(field, "x".to_owned()));
+    desk.input(Input::Receive(field, Content::Text("x".to_owned())));
     desk.enter("x");
     assert_eq!(desk.text.get(), "onex");
 }

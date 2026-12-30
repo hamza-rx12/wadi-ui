@@ -9,6 +9,7 @@ use taffy::ClearState;
 
 use crate::arena::{Arena, ElementId};
 use crate::binding::{Binding, Bindings};
+use crate::exchange::Exchange;
 use crate::field::Writing;
 use crate::focus::{FocusRing, Handler};
 use crate::fonts::Fonts;
@@ -187,6 +188,7 @@ pub(crate) struct Extras {
     pub(crate) moves: Option<Box<Moves>>,
     pub(crate) scroller: Option<Box<Scroller>>,
     pub(crate) writing: Option<Box<Writing>>,
+    pub(crate) exchange: Option<Box<Exchange>>,
 }
 
 impl Extras {
@@ -194,6 +196,7 @@ impl Extras {
     pub(crate) fn end(&mut self) {
         self.bindings = Vec::new();
         self.handlers = Vec::new();
+        self.exchange = None;
         self.states = None;
     }
 }

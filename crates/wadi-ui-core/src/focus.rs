@@ -330,7 +330,7 @@ impl Tree {
     /// Changes what the pointer and the keyboard are used on. All states follow.
     pub(crate) fn attend(&mut self, change: impl FnOnce(&mut Attention)) {
         let touched = |attention: &Attention| {
-            let others = [attention.pressed, attention.focused];
+            let others = [attention.pressed, attention.focused, attention.dropping];
             let others = others.into_iter().flatten();
             others.chain(attention.hovered.iter().copied()).collect()
         };
@@ -371,6 +371,7 @@ impl Tree {
             focused: is_focused,
             ring: is_focused && attention.by_keyboard && self.has_ring(element),
             disabled: !self.is_enabled(element),
+            dropping: attention.dropping == Some(element),
         }
     }
 

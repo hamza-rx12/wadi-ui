@@ -3,6 +3,7 @@
 use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::compositor::CompositorState;
+use smithay_client_toolkit::data_device_manager::data_offer::DragOffer;
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::seat::pointer::{
     AxisScroll, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, CursorIcon, PointerEvent, PointerEventKind,
@@ -10,6 +11,7 @@ use smithay_client_toolkit::seat::pointer::{
 };
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use wadi_ui_core::{Button, Cursor, Input, Scroll, TextInput};
+use wayland_client::protocol::wl_data_device::WlDataDevice;
 use wayland_client::protocol::wl_keyboard::{self, KeyState, KeymapFormat, WlKeyboard};
 use wayland_client::protocol::wl_pointer::{AxisSource, WlPointer};
 use wayland_client::protocol::wl_seat::WlSeat;
@@ -59,8 +61,9 @@ struct Mouse {
     cursor: Option<CursorIcon>,
     /// The pointer is on the edge that changes the size of a window. The application does not know.
     is_on_edge: bool,
-    /// How many buttons went down inside of the window.
+    /// How many buttons went down inside of the window, and the number of the first one.
     held: u32,
+    first: u32,
 }
 
 impl Mouse {
@@ -142,6 +145,22 @@ impl Seats {
         for method in self.methods() {
             method.tell(on, input);
         }
+    }
+
+    /// What somebody drags over a surface with one of these devices.
+    pub(crate) fn dragged_over(&self, device: &WlDataDevice) -> Option<DragOffer> {
+        let mut all = self.seats.iter().map(|seat| &seat.devices);
+        all.find_map(|devices| devices.dragged_over(device))
+    }
+
+    /// The clipboards of whoever holds a button on a surface, and the number of that button. A key that
+    /// went down later does not count for a drag.
+    pub(crate) fn holding(&self, on: SurfaceId) -> Option<(&Devices, u32)> {
+        self.seats.iter().find_map(|seat| {
+            let mouse = seat.pointer.as_ref()?;
+            let is_held = mouse.on == Some(on) && mouse.held > 0;
+            is_held.then_some((&seat.devices, mouse.first))
+        })
     }
 
     /// The buttons that are held on a surface belong to the compositor now.
@@ -248,6 +267,7 @@ impl SeatHandler for State {
                         cursor: None,
                         is_on_edge: false,
                         held: 0,
+                        first: 0,
                     });
                 }
             }
@@ -370,7 +390,14 @@ impl PointerHandler for State {
                     mouse.leave();
                     Input::PointerLeave
                 }
-                PointerEventKind::Press { button, time, .. } => {
+                PointerEventKind::Press {
+                    button,
+                    time,
+                    serial,
+                } => {
+                    if mouse.held == 0 {
+                        mouse.first = serial;
+                    }
                     mouse.held += 1;
                     Input::ButtonDown(name(button), Duration::from_millis(time.into()))
                 }

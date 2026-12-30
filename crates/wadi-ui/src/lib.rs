@@ -76,12 +76,13 @@ pub use popup::PopupOptions;
 pub use timers::Timer;
 pub use ui::{BuildError, Element, Items, Ui, Value};
 pub use wadi_ui_core::{
-    Align, Animate, BindingError, Bounds, BoxStyle, Button, Clipboard, Color, Composition, Cursor,
-    Curve, Derived, Direction, ElementId, Event, Failure, Field, Fit, FocusRing, FontError,
+    Align, Animate, BindingError, Bounds, BoxStyle, Button, Clipboard, Color, Composition, Content,
+    Cursor, Curve, Derived, Direction, ElementId, Event, Failure, Field, Fit, FocusRing, FontError,
     FontFamily, Image, ImageError, ImageStatus, Input, Insets, Justify, Key, KeyCode, KeyPress,
-    Length, MAX_DEPTH, MAX_ENTERED, MAX_FONT_SIZE, MAX_LENGTH, MAX_PIXELS, MAX_SCALE, Modifiers,
-    Motion, Offset, Pointer, Property, Reply, Role, Run, Runtime, Scroll, Scrolled, Shadow,
-    Shortcut, Signal, States, TextAlign, TextStyle, Tree, TreeError, Viewport, ViewportError,
+    Kinds, Length, MAX_DEPTH, MAX_ENTERED, MAX_FONT_SIZE, MAX_LENGTH, MAX_PIXELS, MAX_SCALE,
+    Modifiers, Motion, Offset, Pointer, Property, Reply, Role, Run, Runtime, Scroll, Scrolled,
+    Shadow, Shortcut, Signal, States, TextAlign, TextStyle, Tree, TreeError, Viewport,
+    ViewportError,
 };
 #[cfg(feature = "gpu")]
 pub use wadi_ui_render::GpuError;

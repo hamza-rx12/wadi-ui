@@ -392,13 +392,25 @@ impl Events {
                 }
                 for request in requests {
                     let fulfil = |wayland: &mut Wayland| match request {
-                        Request::Copy(to, text) => {
-                            wayland.copy(to, text);
+                        Request::Copy(to, content) => {
+                            wayland.copy(to, content);
                             None
                         }
-                        Request::Paste(from, field) => {
-                            let text = wayland.paste(window.id, from, field)?;
-                            Some(Input::Paste(field, text))
+                        Request::Paste(from, element, kinds) => {
+                            let content = wayland.paste(window.id, from, element, kinds)?;
+                            Some(Input::Receive(element, content))
+                        }
+                        Request::Drag(content) => {
+                            wayland.drag(window.id, content);
+                            None
+                        }
+                        Request::Accept(kinds) => {
+                            wayland.accept(kinds);
+                            None
+                        }
+                        Request::Drop(to) => {
+                            wayland.take_dropped(to);
+                            None
                         }
                     };
                     if let Some(input) = app.with_backend(fulfil).flatten() {

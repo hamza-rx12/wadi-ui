@@ -9,9 +9,10 @@ use std::ops::{Deref, RangeInclusive};
 use std::panic::Location;
 
 use wadi_ui_core::{
-    Align, Animate, BoxStyle, Color, Cursor, Derived, Direction, ElementId, Event, Field,
-    FocusRing, FontFamily, Image, Insets, Justify, KeyCode, Length, Modifiers, Motion, Offset,
-    Property, Reply, Role, Shadow, Shortcut, Signal, States, TextAlign, TextStyle, Tree, TreeError,
+    Align, Animate, BoxStyle, Color, Content, Cursor, Derived, Direction, ElementId, Event, Field,
+    FocusRing, FontFamily, Image, Insets, Justify, KeyCode, Kinds, Length, Modifiers, Motion,
+    Offset, Property, Reply, Role, Shadow, Shortcut, Signal, States, TextAlign, TextStyle, Tree,
+    TreeError,
 };
 
 use crate::{Headless, Look, Theme, Window};
@@ -561,6 +562,19 @@ impl Element<'_> {
     #[track_caller]
     pub fn on_event(self, run: impl FnMut(&Event) -> Reply + 'static) -> Self {
         self.with(|tree, element| tree.on_event(element, run))
+    }
+
+    /// Runs a function with what somebody drops on the element or pastes into it, see
+    /// [`Tree::on_receive`].
+    #[track_caller]
+    pub fn on_receive(self, kinds: Kinds, run: impl FnMut(&Content) + 'static) -> Self {
+        self.with(|tree, element| tree.on_receive(element, kinds, run))
+    }
+
+    /// Lets people drag something out of the element, and copy it, see [`Tree::on_give`].
+    #[track_caller]
+    pub fn on_give(self, give: impl FnMut() -> Option<Content> + 'static) -> Self {
+        self.with(|tree, element| tree.on_give(element, give))
     }
 
     /// Lets a property move to new values, see [`Tree::animate`].
