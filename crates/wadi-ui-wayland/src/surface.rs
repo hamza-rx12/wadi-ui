@@ -206,6 +206,7 @@ impl Surface {
 
     /// How far the edges that change the size reach out of the window: left, top, right, bottom.
     fn grips(&self) -> [u32; 4] {
+        // The old picture with its shadow can still be there after the window was maximized.
         let has_any = self.has_own_frame && self.is_resizable && !self.is_forced();
         let margin = self.outline.margin;
         let sides = [margin.left, margin.top, margin.right, margin.bottom];

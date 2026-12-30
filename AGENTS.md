@@ -11,7 +11,9 @@ Read [docs/architecture.md](docs/architecture.md) for what belongs here,
 ## Boundaries
 
 - No bar, launcher, workspace, compositor name, Lua or D-Bus service in the code, the API
-  or the dependencies. Mechanism here, policy in the application.
+  or the dependencies. Mechanism here, policy in the application. One exception:
+  `crates/wadi-ui/src/desktop.rs` asks on D-Bus whether the desktop prefers light or dark. It asks for
+  nothing else, needs no crate, and connects only when the application wants to know.
 - `wadi-ui-core` knows no window system and no painter. It takes input, size, scale and
   time, and returns what to draw. It never reads a clock. `scripts/check-boundaries.sh` lists
   the crates it may use.
@@ -38,7 +40,7 @@ Read [docs/architecture.md](docs/architecture.md) for what belongs here,
   [docs/performance.md](docs/performance.md), measured before and after on one machine.
 - Random tests print their seed. `WADI_UI_SEEDS=40000 cargo test --profile checks --test tiling` runs more
   layouts than usual, and `--test random_state`, `--test partial`, `--test popups`, `--test scroll`,
-  `--test images` and `--test field` take it too.
+  `--test images`, `--test field` and `--test frames` take it too.
 - A partial drawing has exactly the pixels of a complete one. After changing the painter or a
   shape, run `WADI_UI_SEEDS=3000 cargo test --profile checks --all-features --test partial`. It takes about a
   minute, and finds what the few seeds of a normal run miss.

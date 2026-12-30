@@ -17,8 +17,9 @@ kept outside of this repository.
 | U10 | Scrolling and long lists | Done |
 | U11 | A text field | Done |
 | U12 | The GPU, only while it is worth it | Done |
+| U13 | Complete windows on every desktop | Done |
 
-U13 to U15 follow: desktop windows, accessibility and the first release.
+U13b to U15 follow: writing several lines and dragging, accessibility, and the first release.
 
 ## What works now
 
@@ -46,6 +47,9 @@ U13 to U15 follow: desktop windows, accessibility and the first release.
 - Popups that stay on the screen and follow their element. On top of them menus with submenus, for
   the pointer and the keyboard, and tooltips.
 - Shadows, windows that draw their own frame, and a wish for blur behind them.
+- Title bars with buttons where the compositor draws none, and edges that change the size. Dialogs that have
+  to be answered first, and windows that ask to come forward.
+- A light and a dark look, and what the desktop prefers. Colours follow at once.
 - A list of the monitors that follows what is plugged in, and fullscreen on one of them.
 - Areas that scroll up and down by wheel, touchpad, keys and a scrollbar, and lists of any length that build
   only the rows that can be seen. The keys choose a row, and other items leave the view where it is.
@@ -592,12 +596,47 @@ A picture larger than the GPU allows would have been a failure, and so the end o
 `keep_gpu` of zero, the GPU would have started again for each frame. And a short transition after a
 long rest started it at once, because the last motion still counted.
 
+## Decisions in U13
+
+**Small code instead of less code.** The notes window was above its limit of 12 MiB, and half of that was the
+program itself. Built for size, except for painting and layout, it takes 1 MiB less and paints as fast. See
+[performance.md](performance.md#small-code). `Cargo.toml` of an application needs the same lines, because
+Cargo ignores those of a library.
+
+**The edges of a window are a matter of the Wayland crate.** The first idea was an element for each edge. But
+they lie outside of the window, where no element is, and the application would have to leave them alone.
+Now the shadow itself is the edge, and nobody has to know.
+
+**A title bar is made of ordinary elements.** `Theme::frame` uses only what every application can use, and so
+does every other ready-made element. An application that wants a bar with a search field in it can write
+its own, with `Window::state` and `Window::start_move`.
+
+**A reader for D-Bus of our own.** `zbus` was measured with 1.1 MiB and a thread, for one setting. Ours has
+355 lines, no thread and no wakeups. It can ask for one setting and nothing else. It waits
+for the first answer for at most a tenth of a second, because the window would flash in the wrong colours
+otherwise.
+
+**A look is a value, and a theme makes elements.** Before U13, `Look` was both. With a look that can
+change, an element has to know where to read it later, so `Theme` holds a value or a signal.
+
+**The library blocks the window below a dialog itself.** The protocol for modal dialogs is new, and even a
+compositor that knows it may only use it as a hint.
+
+**What the review found.** Two quick clicks on two neighbours were a double click on the second one. On
+compositors that do not say "leave" when a window begins to move, the button stayed pressed, so nothing
+reacted any more. The toolkit called a window tiled only if all four sides were.
+
+**What was seen on real compositors.** The test `windows_on_a_real_compositor` moves a window by its bar and
+changes its size by its corner in Sway and Wadi. In River with Wadi, the window manager draws a border of its
+own and cuts off the shadow. There the size changes only with the keys and buttons of the window manager.
+
 ## Dependencies
 
 All are maintained and under permissive licences, like everything they bring along. The
 library uses 121 crates of others. In U01 it was 27, and 82 before there were windows. The
-stripped notes example has 6.9 MiB, up from 5.2 in U07. Most of it comes from `parley`, with
-the tables of Unicode, and from `resvg`. The feature `gpu` brings 37 more crates and 4.8 MiB.
+stripped notes example had 5.2 MiB in U07 and 6.9 in U12. Built for size it has 5.9. Most of it comes
+from `parley`, with the tables of Unicode, and from `resvg`. The feature `gpu` brings 37 more crates and
+4.8 MiB.
 
 | Crate | Licence | For | Instead of |
 | --- | --- | --- | --- |
@@ -670,7 +709,13 @@ the tables of Unicode, and from `resvg`. The feature `gpu` brings 37 more crates
 - One drive that does not answer blocks all pictures that come after it.
 - Pixels that the application hands over itself are not part of the limit.
 - An SVG with a pattern is refused, and text in an SVG is missing.
-- GNOME draws no title bars for others. Windows have none there until desktop windows get them.
+- Title bars, dialogs and edges were not tested on GNOME and KDE, only on Sway, River and Wadi. There is a
+  [list](desktop-checklist.md) of what to try.
+- The notes window takes 13.2 MiB, and its limit is 12.
+- The buttons of a title bar have English names, cannot be reached with Tab, and are always on the right side.
+- A press on a title bar with a finger does nothing, like every touch.
+- A program that was started with permission to come forward passes `XDG_ACTIVATION_TOKEN` on to the programs
+  that it starts. They cannot use it, because it works once.
 - The first picture of a window has scale 1. Compositors tell the scale only after it is shown.
 - A new window size is drawn completely, and needs new memory for each step while it is dragged.
 - `App::turn` can be called from a function of the application. A window whose elements are in use at

@@ -608,7 +608,7 @@ fn the_look_can_change() {
 /// Somebody does everything at once.
 #[test]
 fn random_frames_break_no_rule() {
-    let seeds = std::env::var("WADI_UI_SEEDS").map_or(60, |seeds| seeds.parse().unwrap());
+    let seeds = std::env::var("WADI_UI_SEEDS").map_or(200, |seeds| seeds.parse().unwrap());
     let (mut moved, mut resized) = (0, 0);
     for seed in 0..seeds {
         println!("seed {seed}");
@@ -691,7 +691,7 @@ fn random_frames_break_no_rule() {
         desk.session.settle();
     }
     println!("{moved} times moved, {resized} times resized");
-    assert!(seeds < 60 || (moved > 0 && resized > 5));
+    assert!(seeds < 200 || (moved > 0 && resized > 5));
 }
 
 #[test]

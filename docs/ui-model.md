@@ -126,8 +126,8 @@ let popup = window.open_popup(PopupOptions::beside(button));
 popup.tree(|tree| tree.add_label(tree.root(), "Saved", TextStyle::default()))?;
 
 let menu = Menu::new().item("Rename", rename).separator().item("Remove", remove);
-look.open_menu(&window, PopupOptions::beside(button), menu)?;
-look.tooltip(tree, &window, button, "Ctrl+N")?;
+theme.open_menu(&window, PopupOptions::beside(button), menu)?;
+theme.tooltip(tree, &window, button, "Ctrl+N")?;
 ```
 
 - A popup is a `Window` with elements of its own. It is as large as they like to be, and stays beside its
@@ -141,6 +141,44 @@ look.tooltip(tree, &window, button, "Ctrl+N")?;
 - One that takes no input lets the pointer through. It suits hints.
 - `App::monitors` is a derived value. A binding that reads it follows what is plugged in. The handle of a
   monitor that is gone does no harm.
+
+## Windows on a desktop
+
+Since U13 a window can have everything that desktops expect:
+
+```rust
+let content = theme.frame(tree, &window)?;      // Its own title bar, but only if nobody else draws one.
+let dialog = window.open_dialog(&options)?;     // Has to be answered first.
+window.activate();                              // Asks to come forward.
+```
+
+- **The compositor decides about the title bar,** and can change its mind. `Window::state` is a derived value
+  that says who draws it now, and whether the window is active, maximized, tiled or fullscreen. The bar of
+  `Theme::frame` exists only while it is needed.
+- **The edges for changing the size are 8 pixels wide and lie in the shadow,** outside of what one sees. The
+  application gets no input from there. Near a corner both sides move. A window that fills the screen or a
+  part of it has no edges.
+- While a button is held, everything belongs to the element where it went down, also above an edge.
+- When the window begins to follow the pointer, the button belongs to the compositor. The elements get
+  `Event::Cancel`, even if the compositor does not say so.
+- **A dialog is a `Window`.** Until it is closed, the window below takes no input, and a press on it brings
+  the dialog forward. The library sees to that itself, because not every compositor knows modal dialogs.
+- The compositor decides whether a window may come forward. It gets the last press as a reason.
+- **A double click** is two clicks on one element, soon after each other and close together.
+
+**Light and dark.** A `Look` is a set of values, such as colours. A `Theme` makes elements with it, and can follow
+a signal:
+
+```rust
+let look = app.color_scheme().map(|scheme| match scheme {
+    ColorScheme::Light => Look::light(),
+    ColorScheme::Dark => Look::dark(),
+});
+let theme = Theme::following(app.derived(look));
+```
+
+A change sets only colours, so no layout runs. Everything else in the look, such as the size of text, is as
+it was when the element was made.
 
 ## Pictures
 

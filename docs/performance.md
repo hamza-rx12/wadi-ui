@@ -623,3 +623,24 @@ So the code is what we can change. The same example, in turns, with the power pr
 - **The total still changes from hour to hour.** The same program took 13.4 and 14.1 MiB within an hour, with the
   same private memory. The difference are fonts and libraries, which the system counts less if other programs
   use them too. So compare only numbers that were measured in turns, and the private memory.
+
+## Compared with GTK4
+
+The notes example of U13 and a window with the same parts in C with GTK 4.24.2: a list with three notes, a search
+field, a text, a slider, a switch and two buttons. Hidden Sway at scale 1.6, power profile "power saver", medians
+of 3 rounds in turns. The time runs from the start of the program until the compositor shows its window.
+
+| | wadi-ui | GTK4 | GTK4, `GSK_RENDERER=cairo` |
+| --- | --- | --- | --- |
+| Window is there after | 47 ms | 410 ms | 133 ms |
+| Processor for that | 40 ms | 280 ms | 140 ms |
+| PSS | 13.2 MiB | 60.5 MiB | 33.5 MiB |
+| Private | 11.1 MiB | 46.0 MiB | 26.4 MiB |
+| Threads | 1 | 11 to 13 | 6 to 8 |
+| Context switches in 3 quiet seconds | 0 | 0 | 0 |
+
+- GTK does much more, such as links to screen readers, themes and touch. This only says what an application
+  pays that needs none of it.
+- **The notes window is still above its limit of 12 MiB PSS.** On the same day, the example of U12 took 14.1. What
+  is left are 5 MiB of code, 2.2 MiB of the Chinese font, 1 MiB for the picture, and memory of `fontconfig`.
+- The title bar, the dialog and the light and dark look add nothing that can be measured.

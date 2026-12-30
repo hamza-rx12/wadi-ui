@@ -118,9 +118,11 @@ wadi-shell maps Lua names to those handles and Lua functions to Rust callbacks. 
 
 An application can send messages to the UI thread from any thread, set timers, and on Unix watch a file descriptor. That is enough for D-Bus, and wadi-ui imposes no async runtime.
 
+There is one exception, agreed on 30 December 2026. Desktops tell only on D-Bus whether they prefer light or dark applications, and every ordinary app needs that. So `App::color_scheme` asks for this one setting and hears when it changes. It is a small reader of our own, behind the feature `desktop`, without a crate or a thread. An application that does not call it has no connection to D-Bus.
+
 ## What being general-purpose adds
 
-- **Title bars.** GNOME [does not draw them for apps](https://discourse.gnome.org/t/proper-way-to-render-window-decorations-on-wayland-for-non-gtk-apps/6734), so wadi-ui must.
+- **Title bars.** GNOME [does not draw them for apps](https://discourse.gnome.org/t/proper-way-to-render-window-decorations-on-wayland-for-non-gtk-apps/6734), so wadi-ui must. Since U13, `Theme::frame` does, and only where the compositor does not.
 - **Text editing, input methods, clipboard, drag and drop.** Since U11 all but drag and drop exist.
   `parley` has a plain text editor, but only its shaped lines are used, see
   [roadmap.md](roadmap.md#decisions-in-u11).

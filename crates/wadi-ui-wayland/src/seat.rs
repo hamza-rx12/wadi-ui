@@ -363,9 +363,7 @@ impl PointerHandler for State {
             let (x, y) = event.position;
             let input = match event.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
-                    if std::mem::take(&mut mouse.is_on_edge) {
-                        mouse.cursor = None;
-                    }
+                    mouse.is_on_edge = false;
                     Input::PointerMove { x, y }
                 }
                 PointerEventKind::Leave { .. } => {
