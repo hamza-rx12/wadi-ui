@@ -295,9 +295,20 @@ fn an_element_gives_what_is_dragged_and_copied() {
     on.desk.press("ctrl+c");
     assert_eq!(on.asked(), []);
     on.given.replace(given);
-    on.desk.press("ctrl+c");
-    let copied = Request::Copy(Clipboard::Copied, files(&["/a b"]));
-    assert_eq!(on.asked(), [copied]);
+    for keys in ["ctrl+c", "ctrl+insert"] {
+        on.desk.press(keys);
+        let copied = Request::Copy(Clipboard::Copied, files(&["/a b"]));
+        assert_eq!(on.asked(), [copied], "{keys}");
+    }
+    // And back, onto the page.
+    let page = on.page;
+    on.desk.files = Some(vec!["/a b".into()]);
+    on.desk.tree().set_focusable(page, true).unwrap();
+    on.desk.tree().focus(Some(page)).unwrap();
+    for keys in ["ctrl+v", "shift+insert"] {
+        on.desk.press(keys);
+        assert_eq!(on.got.take(), [files(&["/a b"])], "{keys}");
+    }
 }
 
 #[test]

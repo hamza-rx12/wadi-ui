@@ -688,10 +688,14 @@ impl View {
         if let Some(handler) = self.tree.shortcut(&press) {
             return Some(self.call(handler, done.event));
         }
-        let latin = press.key.latin.filter(|_| modifiers == Modifiers::CTRL);
-        let is_done = match latin.map(|letter| letter.to_ascii_lowercase()) {
-            Some('c') => self.ask_to_copy(&done.path),
-            Some('v') => self.ask_to_paste(&done.path),
+        let latin = press.key.latin.map(|letter| letter.to_ascii_lowercase());
+        let is_done = match (modifiers, press.key.code, latin) {
+            (Modifiers::CTRL, KeyCode::Insert, _) | (Modifiers::CTRL, _, Some('c')) => {
+                self.ask_to_copy(&done.path)
+            }
+            (Modifiers::SHIFT, KeyCode::Insert, _) | (Modifiers::CTRL, _, Some('v')) => {
+                self.ask_to_paste(&done.path)
+            }
             _ => false,
         };
         if !is_done {
