@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use wadi_ui_core::{
     Align, BoxStyle, Color, Direction, ElementId, Event, Insets, KeyCode, KeyPress, Length,
-    Modifiers, Property, Reply, Role, Signal, TextStyle, Tree, TreeError,
+    Modifiers, Property, Reply, Role, Setting, Signal, TextStyle, Tree, TreeError,
 };
 use wadi_ui_wayland::Side;
 
@@ -263,6 +263,10 @@ impl Level {
         tree.set_role(row, Role::MenuItem)?;
         tree.set_name(row, Some(label))?;
         tree.set_disabled(row, is_disabled)?;
+        let setting = self
+            .highlighted
+            .map(move |now| Setting::Chosen(*now == Some(at)));
+        tree.bind(row, Property::Setting, setting)?;
         let choose = |yes: Color, no: Color| {
             self.highlighted
                 .map(move |now| if *now == Some(at) { yes } else { no })

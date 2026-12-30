@@ -11,8 +11,8 @@ use std::panic::Location;
 use wadi_ui_core::{
     Align, Animate, BoxStyle, Color, Content, Cursor, Derived, Direction, ElementId, Event, Field,
     FocusRing, FontFamily, Image, Insets, Justify, KeyCode, Kinds, Length, Modifiers, Motion,
-    Offset, Property, Reply, Role, Shadow, Shortcut, Signal, States, TextAlign, TextStyle, Tree,
-    TreeError,
+    Offset, Property, Reply, Role, Setting, Shadow, Shortcut, Signal, States, TextAlign, TextStyle,
+    Tree, TreeError,
 };
 
 use crate::{Headless, Look, Theme, Window};
@@ -251,7 +251,7 @@ impl Ui<'_> {
         K: Eq + Hash + 'static,
     {
         let build = rows(self.theme, build);
-        let mut list = self.column();
+        let mut list = self.column().role(Role::List);
         // Not in a closure, because the binding remembers the line that calls this.
         if let Some((tree, id)) = list.ready() {
             let bound = tree.bind_list(id, items.reader(), key, build);
@@ -300,6 +300,7 @@ impl Ui<'_> {
                     .children(&build);
             },
         )
+        .role(Role::Generic)
     }
 
     /// Runs a function when somebody presses these keys anywhere in the window.
@@ -477,6 +478,11 @@ impl Element<'_> {
         max_lines: MaxLines, Option<u32>;
         /// See [`Tree::set_disabled`].
         disabled: Disabled, bool;
+        /// What the element is called, for people who do not see it. Buttons are called what they say, if
+        /// nobody gives them another name.
+        name: Name, String;
+        /// What the element is set to, for people who do not see it.
+        setting: Setting, Setting;
     }
 
     /// Puts the children in the middle, in both directions.
@@ -489,12 +495,6 @@ impl Element<'_> {
     #[track_caller]
     pub fn role(self, role: Role) -> Self {
         self.with(|tree, element| tree.set_role(element, role))
-    }
-
-    /// What the element is called, for people who do not see it.
-    #[track_caller]
-    pub fn name(self, name: &str) -> Self {
-        self.with(|tree, element| tree.set_name(element, Some(name)))
     }
 
     /// The shape of the pointer over the element.
@@ -686,10 +686,31 @@ shorter! {
     u32, Other => Option<u32>: |n| Some(n);
 }
 
-/// Only [`Property::Text`] holds a text, so this needs no copy on the way.
+/// The text of a label needs no copy on the way.
 impl Value<String, kind::Other> for &str {
-    fn give(self, tree: &mut Tree, _: &Theme, label: ElementId, _: Property<String>) -> Done {
-        tree.set_text(label, self)
+    fn give(
+        self,
+        tree: &mut Tree,
+        _: &Theme,
+        element: ElementId,
+        property: Property<String>,
+    ) -> Done {
+        match property == Property::Text {
+            true => tree.set_text(element, self),
+            false => tree.set(element, property, self.to_owned()),
+        }
+    }
+}
+
+impl Value<String, kind::Whole> for &String {
+    fn give(
+        self,
+        tree: &mut Tree,
+        theme: &Theme,
+        element: ElementId,
+        property: Property<String>,
+    ) -> Done {
+        self.as_str().give(tree, theme, element, property)
     }
 }
 

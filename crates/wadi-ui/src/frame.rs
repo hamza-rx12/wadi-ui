@@ -7,7 +7,7 @@ use wadi_ui_core::{
     Reply, Role, Shadow, Tree, TreeError,
 };
 
-use crate::{Look, Theme, Window, WindowState};
+use crate::{Look, Theme, Window, WindowState, Words};
 
 const HEIGHT: f32 = 36.0;
 
@@ -118,7 +118,7 @@ impl Theme {
         };
         let ink = |look: &Look| look.on_surface;
         if can_minimize {
-            let button = self.window_button(tree, bar, "Minimize")?;
+            let button = self.window_button(tree, bar, |words| &words.minimize)?;
             let icon = tree.add(button, line)?;
             self.bind(tree, icon, Property::Background, ink)?;
             let window = window.downgrade();
@@ -127,7 +127,7 @@ impl Theme {
             })?;
         }
         if can_maximize {
-            let button = self.window_button(tree, bar, "Maximize")?;
+            let button = self.window_button(tree, bar, |words| &words.maximize)?;
             let square = BoxStyle {
                 width: Length::Px(10.0),
                 height: Length::Px(10.0),
@@ -142,7 +142,7 @@ impl Theme {
                 window.upgrade().iter().for_each(change_size);
             })?;
         }
-        let button = self.window_button(tree, bar, "Close")?;
+        let button = self.window_button(tree, bar, |words| &words.close)?;
         // Two lines, one inside of the other, so that they have the same middle.
         let length = Length::Px(12.0);
         let cross = tree.add(
@@ -197,7 +197,7 @@ impl Theme {
         &self,
         tree: &mut Tree,
         bar: ElementId,
-        name: &str,
+        name: impl Fn(&Words) -> &str + 'static,
     ) -> Result<ElementId, TreeError> {
         let style = BoxStyle {
             width: Length::Px(26.0),
@@ -210,7 +210,9 @@ impl Theme {
         };
         let button = tree.add(bar, style)?;
         tree.set_role(button, Role::Button)?;
-        tree.set_name(button, Some(name))?;
+        self.bind(tree, button, Property::Name, move |look| {
+            name(&look.words).to_owned()
+        })?;
         let states = tree.states(button)?;
         let color = self.map(move |look| {
             let a = match states.get() {

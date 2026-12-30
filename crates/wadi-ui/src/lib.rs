@@ -64,7 +64,7 @@ mod window;
 pub use app::App;
 #[cfg(feature = "desktop")]
 pub use desktop::ColorScheme;
-pub use elements::{Look, Theme};
+pub use elements::{Look, Theme, Words};
 pub use events::WindowError;
 #[cfg(feature = "gpu")]
 pub use gpu::UseGpu;
@@ -76,13 +76,13 @@ pub use popup::PopupOptions;
 pub use timers::Timer;
 pub use ui::{BuildError, Element, Items, Ui, Value};
 pub use wadi_ui_core::{
-    Align, Animate, BindingError, Bounds, BoxStyle, Button, Clipboard, Color, Composition, Content,
-    Cursor, Curve, Derived, Direction, ElementId, Event, Failure, Field, Fit, FocusRing, FontError,
-    FontFamily, Image, ImageError, ImageStatus, Input, Insets, Justify, Key, KeyCode, KeyPress,
-    Kinds, Length, MAX_DEPTH, MAX_ENTERED, MAX_FONT_SIZE, MAX_LENGTH, MAX_PIXELS, MAX_SCALE,
-    Modifiers, Motion, Offset, Pointer, Property, Reply, Role, Run, Runtime, Scroll, Scrolled,
-    Shadow, Shortcut, Signal, States, TextAlign, TextStyle, Tree, TreeError, Viewport,
-    ViewportError,
+    Action, Align, Animate, BindingError, Bounds, BoxStyle, Button, Clipboard, Color, Composition,
+    Content, Cursor, Curve, Derived, Description, Direction, ElementId, Event, Failure, Field,
+    FieldText, Fit, FocusRing, FontError, FontFamily, Image, ImageError, ImageStatus, Input,
+    Insets, Justify, Key, KeyCode, KeyPress, Kinds, Length, MAX_DEPTH, MAX_ENTERED, MAX_FONT_SIZE,
+    MAX_LENGTH, MAX_PIXELS, MAX_SCALE, Modifiers, Motion, Offset, Outline, Pointer, Property,
+    Reply, Role, Run, Runtime, Scroll, Scrolled, Setting, Shadow, Shortcut, Signal, States,
+    TextAlign, TextStyle, Tree, TreeError, Viewport, ViewportError,
 };
 #[cfg(feature = "gpu")]
 pub use wadi_ui_render::GpuError;

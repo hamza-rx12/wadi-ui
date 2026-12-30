@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use wadi_ui_core::{
-    Bounds, Clipboard, Content, Cursor, ElementId, Input, Request, Tree, TreeError, View, Viewport,
+    Bounds, Clipboard, Content, Cursor, ElementId, Input, Outline, Request, Tree, TreeError, View,
+    Viewport,
 };
 use wadi_ui_render::{PaintError, PixelOrder};
 
@@ -121,6 +122,24 @@ impl Headless {
     /// The elements, to change them.
     pub fn tree_mut(&mut self) -> &mut Tree {
         self.view.tree_mut()
+    }
+
+    /// What a screen reader is told about the last picture. A test can look for elements that lack a name:
+    ///
+    /// ```
+    /// # use wadi_ui::{App, Headless, Theme, Viewport};
+    /// # let app = App::without_system_fonts();
+    /// # let mut page = Headless::new(&app, Viewport::new(300, 200, 1.0)?);
+    /// page.build(&Theme::default(), |ui| {
+    ///     ui.button("New note");
+    /// })?;
+    /// page.draw()?;
+    /// let outline = page.describe();
+    /// assert!(!outline.elements.iter().any(|one| one.lacks_name()), "{outline}");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn describe(&self) -> Outline {
+        self.view.describe()
     }
 
     /// The current size and scale.

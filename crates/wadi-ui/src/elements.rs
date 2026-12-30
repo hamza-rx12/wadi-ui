@@ -3,6 +3,7 @@
 //! They use nothing that an application could not use too, so they are also examples of how to
 //! make others.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
@@ -10,12 +11,15 @@ use std::time::Duration;
 
 use wadi_ui_core::{
     Align, BoxStyle, Button, Color, Cursor, Derived, Direction, ElementId, Event, Field, Insets,
-    Justify, KeyCode, Length, Modifiers, Motion, Offset, Property, Reply, Role, Scrolled, Shadow,
-    Signal, States, TextStyle, Tree, TreeError,
+    Justify, KeyCode, Length, Modifiers, Motion, Offset, Property, Reply, Role, Scrolled, Setting,
+    Shadow, Signal, States, TextStyle, Tree, TreeError,
 };
 
 /// The diameter of the round part of a slider.
 const KNOB: f32 = 16.0;
+
+/// How far an arrow key moves it, as a part of the whole.
+const STEP: f64 = 0.05;
 
 /// The width of the thumb of a scrollbar, and its least height, so that somebody can hold it.
 const THUMB: (f32, f32) = (6.0, 24.0);
@@ -46,6 +50,27 @@ pub struct Look {
     pub text: TextStyle,
     /// How a switch gets to its other side.
     pub motion: Motion,
+    /// What the library says itself. Set these to the language of the application.
+    pub words: Words,
+}
+
+/// The words of the library. Nobody sees them, but a screen reader reads them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct Words {
+    pub close: Cow<'static, str>,
+    pub maximize: Cow<'static, str>,
+    pub minimize: Cow<'static, str>,
+}
+
+impl Default for Words {
+    fn default() -> Self {
+        Self {
+            close: "Close".into(),
+            maximize: "Maximize".into(),
+            minimize: "Minimize".into(),
+        }
+    }
 }
 
 /// The colours as functions, for [`Element`](crate::Element): `label.color(Look::accent)`.
@@ -105,6 +130,7 @@ impl Look {
                 ..TextStyle::default()
             },
             motion: Motion::spring(Duration::from_millis(250), 0.0),
+            words: Words::default(),
         }
     }
 
@@ -265,6 +291,7 @@ impl Theme {
             let rest = move |look: &Look| if is_on.get() { look.accent } else { look.track };
             let color = self.reaction(&states, rest, |look| look.on_accent);
             tree.bind(switch, Property::Background, color)?;
+            tree.bind(switch, Property::Setting, value.map(|on| Setting::On(*on)))?;
             let side = |is_on: &bool| if *is_on { Justify::End } else { Justify::Start };
             tree.bind(switch, Property::Justify, value.map(side))?;
             let knob = tree.add(switch, round(16.0))?;
@@ -322,6 +349,16 @@ impl Theme {
             let states = tree.states(slider)?;
             let color = self.reaction(&states, |look| look.accent, |look| look.on_accent);
             tree.bind(knob, Property::Background, color)?;
+            let setting = {
+                let range = range.clone();
+                move |now: &f64| Setting::Number {
+                    now: *now,
+                    min: *range.start(),
+                    max: *range.end(),
+                    step: (range.end() - range.start()) * STEP,
+                }
+            };
+            tree.bind(slider, Property::Setting, value.map(setting))?;
             let value = value.clone();
             // How far from the middle of the knob somebody holds it.
             let held = Cell::new(None);
@@ -336,11 +373,15 @@ impl Theme {
                     }
                     Event::Release(Button::Primary, _) | Event::Cancel => held.set(None),
                     Event::Move(_) if held.get().is_some() => {}
+                    Event::Set(new) => {
+                        value.set(new.clamp(*range.start(), *range.end()));
+                        return Reply::Stop;
+                    }
                     Event::KeyDown(press) if press.modifiers == Modifiers::NONE => {
                         let now = f64::from(value.with(&share));
                         let new = match press.key.code {
-                            KeyCode::Left | KeyCode::Down => now - 0.05,
-                            KeyCode::Right | KeyCode::Up => now + 0.05,
+                            KeyCode::Left | KeyCode::Down => now - STEP,
+                            KeyCode::Right | KeyCode::Up => now + STEP,
                             KeyCode::PageDown => now - 0.2,
                             KeyCode::PageUp => now + 0.2,
                             KeyCode::Home => 0.0,
