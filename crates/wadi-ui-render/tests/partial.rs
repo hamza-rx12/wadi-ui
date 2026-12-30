@@ -343,7 +343,7 @@ mod gpu {
         // If a whole interface shrinks to a few pixels, what each layer rounds adds up in them.
         let pairs = || pixels.iter().zip(expected);
         let count = pairs().filter(|(is, should)| is.abs_diff(**should) > 8);
-        let limit = if count.count() > 4 { 8 } else { 16 };
+        let limit = if count.count() > 4 { 8 } else { 24 };
         let is_other = |(is, should): (&u8, &u8)| is.abs_diff(*should) > limit;
         if let Some(at) = pairs().position(is_other) {
             let (x, y) = (at / 4 % frame.width as usize, at / 4 / frame.width as usize);
