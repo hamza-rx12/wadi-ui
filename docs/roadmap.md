@@ -770,6 +770,16 @@ compare the last one with `examples/tasks.rs`, so it cannot become wrong unnotic
 
 **No licence and no release.** Both are decisions of the owner.
 
+## Decisions about memory after U15
+
+**fontconfig stays in memory.** `fontique` has no way to give its rules back. A changed copy in this repository
+[saved 0.7 MiB](performance.md#the-rules-of-fontconfig), and brought the notes window under its limit. But `cargo audit` skips
+copies, and somebody would have to bring every new version into it. The owner keeps the library as its authors
+publish it. The work waits on the branch `perf/font-memory`, for example until `fontique` can do the same.
+
+**No `unsafe` for `malloc_trim`.** It would save more after hours of use. The owner prefers safe code, and variables of
+the environment do the same. What else was tried is in the [measurements](performance.md#hours-of-random-use).
+
 ## What blocks a release
 
 | What | Who can do it |
@@ -786,7 +796,7 @@ These do not block it, but have to be said in the release:
   second after a reader has gone. Its newest version, 1.7.0, still does that.
 - `accesskit_unix` uses `zbus` 5. Three of its parts, `zbus_names`, `zvariant` and `zvariant_derive`, count as
   unmaintained, because `zbus` 6 contains them. No known problem in them is open.
-- The notes window needs more memory than its limit of 12 MiB.
+- The notes window can need more memory than its limit of 12 MiB, depending on the fonts that other programs have open.
 
 ## Dependencies
 
@@ -888,7 +898,8 @@ from `parley`, with the tables of Unicode, and from `resvg`. The feature `gpu` b
 - An SVG with a pattern is refused, and text in an SVG is missing.
 - Title bars, dialogs and edges were not tested on GNOME and KDE, only on Sway, River and Wadi. There is a
   [list](desktop-checklist.md) of what to try.
-- The notes window takes 13 MiB, and its limit is 12.
+- The notes window takes 12.3 to 12.4 MiB, and its limit is 12. With a D-Bus session it was up to 12.9 in U14. The fonts
+  that other programs have open [change that](performance.md#the-rules-of-fontconfig).
 - The buttons of a title bar have English names, cannot be reached with Tab, and are always on the right side.
 - A press on a title bar with a finger does nothing, like every touch.
 - A program that was started with permission to come forward passes `XDG_ACTIVATION_TOKEN` on to the programs

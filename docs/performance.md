@@ -799,3 +799,33 @@ saver:
 Without these, the allocator of glibc raises its limits when a large picture is given back, and takes the next ones
 from memory that it cannot return. The library cannot set this, because that needs `unsafe`. A program that runs for days,
 such as a shell, should be started with them. What they cost in time was not measured.
+
+**No other safe way was as good.** All of it in a hidden Sway, power saver, private memory:
+
+| | glibc | `jemalloc` 0.6 | `dlmalloc` 0.2 | `mimalloc` 0.1 |
+| --- | --- | --- | --- | --- |
+| The notes window, without code and fonts | 3.4 MiB | 4.3 MiB | 3.6 MiB | 15.8 MiB |
+| 30 large pictures in turn, then none | 5.4 MiB | 13.4 MiB | 34 to 42 MiB | 53 to 63 MiB |
+
+- With the first line of variables, 1.1 MiB is left after the 30 pictures.
+- An application can choose an allocator in one safe line. In random use, `jemalloc` took 13 MiB where glibc took 16, in
+  one run. That is not enough to recommend it.
+- Giving back what the painter and the text layout keep does not help, because glibc cannot return memory
+  from the middle. `malloc_trim` can, but it needs `unsafe`.
+
+## The rules of fontconfig
+
+fontconfig keeps its rules in 23,000 small pieces, 0.9 MiB together, for as long as the program runs. They are only needed
+to look for a font. A changed copy of `fontique` that gives them back was built and measured, but it is
+[not used](roadmap.md#decisions-about-memory-after-u15). The notes example without and with it, in turns, three rounds
+in a hidden Sway at scale 1.6, power saver:
+
+| | As it is | With the changed copy |
+| --- | --- | --- |
+| PSS. The limit is 12 MiB | 12.3 to 12.4 MiB | 11.6 to 11.7 MiB |
+| Private memory | 10.9 to 11.1 MiB | 10.3 to 10.4 MiB |
+| One changed text | 27.5 to 27.7 us | 27.7 to 27.9 us |
+| Another font for the first time | | 3.3 to 3.6 ms more |
+
+One hour earlier it was 10.4 and 9.7 MiB. The fonts that other programs have open make that difference, so only compare
+numbers that were measured in turns.
