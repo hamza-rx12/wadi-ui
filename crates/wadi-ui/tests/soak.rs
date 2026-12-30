@@ -6,6 +6,8 @@
 
 #![allow(missing_docs)]
 
+#[path = "../../../tests/support/allocations.rs"]
+mod allocations;
 #[path = "../../../tests/support/devices.rs"]
 mod devices;
 #[path = "../../../tests/support/fonts.rs"]
@@ -26,7 +28,6 @@ use wadi_ui::{
     Motion, PopupOptions, Property, Signal, Theme, Ui, Viewport, Window, WindowOptions, clone,
 };
 
-const ACTIVE: Duration = Duration::from_secs(90);
 /// The cursor of a field blinks for five seconds, and five seconds later the second picture of a window goes.
 const UNTIL_QUIET: Duration = Duration::from_secs(12);
 const REST: Duration = Duration::from_secs(8);
@@ -212,6 +213,8 @@ fn build(ui: &mut Ui<'_>, page: &Page, window: Option<&Window>) {
 /// What the system says about this program.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Usage {
+    /// What the program asked for and did not give back, in KiB. The system can give it more than that.
+    live: i64,
     private: u64,
     threads: usize,
     files: usize,
@@ -224,6 +227,7 @@ impl Usage {
         let private = memory.lines().filter(|line| line.starts_with("Private_"));
         let size = |line: &str| line.split_whitespace().nth(1)?.parse::<u64>().ok();
         Self {
+            live: allocations::live_bytes_of_all() >> 10,
             private: private.filter_map(size).sum(),
             threads: count("/proc/self/task"),
             files: count("/proc/self/fd"),
@@ -419,22 +423,6 @@ impl Soak {
         self.help("sh", &["-c", &command]);
     }
 
-    /// Tells everybody whether a screen reader listens.
-    fn listen(&mut self, is_on: bool) {
-        let value = format!("<{is_on}>");
-        let status = ["org.a11y.Status", "IsEnabled", &value];
-        let set = ["--method", "org.freedesktop.DBus.Properties.Set"];
-        let service = [
-            "call",
-            "--session",
-            "--dest",
-            "org.a11y.Bus",
-            "--object-path",
-            "/org/a11y/bus",
-        ];
-        run("gdbus", &[&service[..], &set, &status].concat());
-    }
-
     /// Things that have nothing to do with the windows.
     fn use_app(&self, random: &mut Random) {
         match random.below(4) {
@@ -534,7 +522,7 @@ impl Soak {
             }
             (93, _) if random.below(4) == 0 => {
                 let is_on = random.below(3) > 0;
-                self.listen(is_on);
+                devices::listen(is_on);
                 if is_on {
                     let walk = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/walk-screen.py");
                     self.help(walk, &["5"]);
@@ -568,7 +556,7 @@ impl Soak {
             self.devices.send("button 0");
         }
         self.devices.send("move 2559 719 2560 720");
-        self.listen(false);
+        devices::listen(false);
         self.app.reduce_motion(false);
         run(
             "swaymsg",
@@ -578,8 +566,8 @@ impl Soak {
     }
 }
 
-fn middle(rounds: &[Usage]) -> u64 {
-    let mut all: Vec<_> = rounds.iter().map(|round| round.private).collect();
+fn middle(rounds: &[Usage]) -> i64 {
+    let mut all: Vec<_> = rounds.iter().map(|round| round.live).collect();
     all.sort_unstable();
     all[all.len() / 2]
 }
@@ -594,7 +582,9 @@ fn everything_at_random() {
             .map(|text| text.parse::<f64>().unwrap())
     };
     let time = Duration::from_secs_f64(number("WADI_UI_HOURS").unwrap_or(8.0) * 3600.0);
+    let active = Duration::from_secs_f64(number("WADI_UI_ROUND").unwrap_or(90.0));
     let first = number("WADI_UI_SEED").unwrap_or(0.0) as u64;
+    allocations::live_bytes_of_all();
     let app = App::new();
     app.on_error(|error| panic!("{error}"));
     app.set_image_limit(8 << 20).unwrap();
@@ -632,7 +622,7 @@ fn everything_at_random() {
         let mut random = Random(seed);
         round.set(rounds.len());
         let begin = Instant::now();
-        while begin.elapsed() < ACTIVE {
+        while begin.elapsed() < active {
             soak.step(&mut random);
         }
         soak.end_round();
@@ -661,6 +651,6 @@ fn everything_at_random() {
     let warm = &rounds[WARM..];
     let part = (warm.len() / 4).max(1);
     let (before, after) = (middle(&warm[..part]), middle(&warm[warm.len() - part..]));
-    println!("private memory: {before} KiB at first, {after} KiB in the end");
+    println!("memory in use: {before} KiB at first, {after} KiB in the end");
     assert!(after < before + 1024, "memory grows");
 }

@@ -23,6 +23,22 @@ pub fn run(program: &str, arguments: &[&str]) -> Vec<u8> {
     output.stdout
 }
 
+/// Tells everybody whether a screen reader listens.
+pub fn listen(is_on: bool) {
+    let value = format!("<{is_on}>");
+    let status = ["org.a11y.Status", "IsEnabled", &value];
+    let set = ["--method", "org.freedesktop.DBus.Properties.Set"];
+    let service = [
+        "call",
+        "--session",
+        "--dest",
+        "org.a11y.Bus",
+        "--object-path",
+        "/org/a11y/bus",
+    ];
+    run("gdbus", &[&service[..], &set, &status].concat());
+}
+
 /// A pointer and a keyboard. They go away with this.
 pub struct Devices {
     process: Child,

@@ -1,15 +1,20 @@
-//! Counts the memory that the current thread allocates. Shared by tests and benchmarks.
+//! Counts the memory that the current thread allocates, and on request that of all threads. Shared by tests and
+//! benchmarks.
 
 #![allow(dead_code)]
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 thread_local! {
     // Neither value allocates or needs dropping, so the allocator may use them.
     static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
     static LIVE_BYTES: Cell<i64> = const { Cell::new(0) };
 }
+
+static COUNTS_ALL: AtomicBool = AtomicBool::new(false);
+static ALL_LIVE_BYTES: AtomicI64 = AtomicI64::new(0);
 
 struct Counting;
 
@@ -19,6 +24,9 @@ static COUNTING: Counting = Counting;
 fn count(allocations: u64, bytes: i64) {
     ALLOCATIONS.set(ALLOCATIONS.get() + allocations);
     LIVE_BYTES.set(LIVE_BYTES.get() + bytes);
+    if COUNTS_ALL.load(Ordering::Relaxed) {
+        ALL_LIVE_BYTES.fetch_add(bytes, Ordering::Relaxed);
+    }
 }
 
 // SAFETY: every call goes to `System` with the same arguments, and its result is returned
@@ -47,4 +55,10 @@ pub fn allocations() -> u64 {
 /// Bytes that this thread asked for and has not returned.
 pub fn live_bytes() -> i64 {
     LIVE_BYTES.get()
+}
+
+/// Bytes that all threads together asked for and have not returned, since the first call of this.
+pub fn live_bytes_of_all() -> i64 {
+    COUNTS_ALL.store(true, Ordering::Relaxed);
+    ALL_LIVE_BYTES.load(Ordering::Relaxed)
 }
