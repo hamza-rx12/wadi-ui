@@ -168,7 +168,8 @@ try:
     wait_for("a large text", lambda: Atspi.Value.get_current_value(size) == 20.0)
 
     # A row takes the focus of its list, and the text can be selected.
-    click("list item", notes[1].get_name())
+    trip = notes[1].get_name()
+    click("list item", trip)
     text = the("entry", "Text")
     wait_for("the other note", lambda: "Leave on Friday" in (says(text) or ""))
     Atspi.Component.grab_focus(text.get_component_iface())
@@ -191,7 +192,7 @@ try:
     assert find("dialog", "Remove a note"), "the window behind it was used"
     click("button", "Remove")
     wait_for("three notes", lambda: not find("dialog", "Remove a note"))
-    wait_for("the end of a note", lambda: not find("list item", notes[1].get_name()))
+    wait_for("the end of a note", lambda: not find("list item", trip))
 
     # Readers come and go.
     someone_listens(False)

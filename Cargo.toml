@@ -43,10 +43,10 @@ wayland-server = "0.31.14"
 jpeg-decoder = { version = "0.3.2", default-features = false }
 png = "0.18.1"
 # Speaks with screen readers. Only with the feature `accessibility`.
-accesskit = "0.24.1"
-accesskit_unix = "0.22.1"
+accesskit = "0.25.2"
+accesskit_unix = "0.24.2"
 # Only for tests: how `accesskit_unix` keeps what it is told.
-accesskit_consumer = "0.38.0"
+accesskit_consumer = "0.39.3"
 # Without text, and without pictures inside of pictures.
 resvg = { version = "0.49.0", default-features = false }
 

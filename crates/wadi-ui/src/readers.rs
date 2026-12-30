@@ -282,7 +282,7 @@ impl Told {
         all.retain(|(id, node)| old.get(id) != Some(node));
         TreeUpdate {
             nodes: all,
-            tree: is_new.then(|| accesskit::Tree {
+            tree: is_new.then(|| accesskit::TreeInfo {
                 root: WINDOW,
                 toolkit_name: Some("wadi-ui".to_owned()),
                 toolkit_version: Some(env!("CARGO_PKG_VERSION").to_owned()),

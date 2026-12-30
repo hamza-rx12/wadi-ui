@@ -11,16 +11,20 @@ use crate::{Headless, Viewport};
 struct Ignore;
 
 impl TreeChangeHandler for Ignore {
-    fn node_added(&mut self, _: &accesskit_consumer::Node<'_>) {}
-    fn node_updated(&mut self, _: &accesskit_consumer::Node<'_>, _: &accesskit_consumer::Node<'_>) {
+    fn node_added(&mut self, _: &accesskit_consumer::NodeRef<'_>) {}
+    fn node_updated(
+        &mut self,
+        _: &accesskit_consumer::NodeRef<'_>,
+        _: &accesskit_consumer::NodeRef<'_>,
+    ) {
     }
     fn focus_moved(
         &mut self,
-        _: Option<&accesskit_consumer::Node<'_>>,
-        _: Option<&accesskit_consumer::Node<'_>>,
+        _: Option<&accesskit_consumer::NodeRef<'_>>,
+        _: Option<&accesskit_consumer::NodeRef<'_>>,
     ) {
     }
-    fn node_removed(&mut self, _: &accesskit_consumer::Node<'_>) {}
+    fn node_removed(&mut self, _: &accesskit_consumer::NodeRef<'_>) {}
 }
 
 /// The seeds of the random tests. `WADI_UI_SEEDS` asks for more.
@@ -31,7 +35,7 @@ fn seeds() -> std::ops::Range<u64> {
 
 /// What readers find: one line for each node, indented by how deep it is.
 fn found(tree: &Tree) -> Vec<String> {
-    fn go(node: &accesskit_consumer::Node<'_>, depth: usize, all: &mut Vec<String>) {
+    fn go(node: &accesskit_consumer::NodeRef<'_>, depth: usize, all: &mut Vec<String>) {
         let (label, value) = (node.label(), node.value());
         let (role, focus) = (node.role(), node.is_focused());
         let chosen = node.is_selected();
@@ -285,7 +289,7 @@ fn roles_and_settings_arrive() {
     assert_eq!(all[0].role(), accesskit::Role::Button);
     assert!(all[0].is_clickable(&include) && all[0].is_focusable(&include));
     assert_eq!(all[1].toggled(), Some(Toggled::True));
-    let number = |node: &accesskit_consumer::Node<'_>| {
+    let number = |node: &accesskit_consumer::NodeRef<'_>| {
         let ends = (node.min_numeric_value(), node.max_numeric_value());
         (node.numeric_value(), ends, node.numeric_value_step())
     };
