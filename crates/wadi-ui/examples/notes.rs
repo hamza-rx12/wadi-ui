@@ -82,19 +82,12 @@ const NOTES: [(&str, &str); 3] = [
     ("今天的笔记", "学习十个新的汉字，然后去公园散步。"),
 ];
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Note {
     id: usize,
     /// Somebody can write it, and everything that shows it follows.
     title: Signal<String>,
     content: String,
-}
-
-/// Nothing else about a note changes without its signal.
-impl PartialEq for Note {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-    }
 }
 
 impl Note {

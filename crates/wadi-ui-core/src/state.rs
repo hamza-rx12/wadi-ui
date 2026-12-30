@@ -683,6 +683,16 @@ impl<T> Signal<T> {
     }
 }
 
+/// Two are equal if they are the same signal, whatever their values are. So a struct with signals in it can
+/// be an item of a list, and only counts as another one if it has other signals.
+impl<T> PartialEq for Signal<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl<T> Eq for Signal<T> {}
+
 impl<T> Clone for Signal<T> {
     fn clone(&self) -> Self {
         Self(Rc::clone(&self.0))
