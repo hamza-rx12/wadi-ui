@@ -9,7 +9,7 @@ trap 'rm -rf "$work"' EXIT
 
 copy() { # case
     mkdir "$work/$1"
-    cp -r Cargo.toml Cargo.lock rust-toolchain.toml crates tests scripts "$work/$1/"
+    cp -r Cargo.toml Cargo.lock rust-toolchain.toml crates tests scripts vendor "$work/$1/"
 }
 
 depend() { # case, crate, name of the new dependency, section

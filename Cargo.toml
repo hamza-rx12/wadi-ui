@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/*"]
+exclude = ["vendor"]
 resolver = "3"
 
 [workspace.package]
@@ -115,3 +116,7 @@ opt-level = 3
 inherits = "release"
 lto = false
 codegen-units = 16
+
+# Our own copy, see `vendor/README.md`. An application outside of this repository has to say the same.
+[patch.crates-io]
+fontique = { path = "vendor/fontique" }
