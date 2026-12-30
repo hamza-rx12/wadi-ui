@@ -16,7 +16,7 @@ kept outside of this repository.
 | U09 | Animation | Done |
 | U10 | Scrolling and long lists | Done |
 | U11 | A text field | Done |
-| U12 | The GPU, only while it is worth it | Ready for review |
+| U12 | The GPU, only while it is worth it | Done |
 
 U13 to U15 follow: desktop windows, accessibility and the first release.
 
