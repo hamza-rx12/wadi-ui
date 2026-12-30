@@ -6,52 +6,25 @@
 #![forbid(unsafe_code)]
 
 mod damage;
+mod scene;
 
-use std::collections::HashMap;
 use std::fmt;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
-use std::sync::Arc;
 
-use damage::Font;
 use glifo::FontEmbolden;
+use scene::{Canvas, GlyphStyle, Scene, paint, same_calls};
 use vello_cpu::color::{AlphaColor, Srgb};
-use vello_cpu::kurbo::{Affine, BezPath, Diagonal2, Rect, RoundedRect, Shape as _, Vec2};
-use vello_cpu::peniko::{Blob, Fill, FontData, ImageQuality, ImageSampler};
+use vello_cpu::kurbo::{Affine, BezPath, Diagonal2, Rect};
+use vello_cpu::peniko::{Fill, ImageQuality, ImageSampler};
 use vello_cpu::{
     Glyph, HintCacheConfig, Image, ImageSource, Pixmap, PixmapMut, RasterizerSettings,
     RenderContext, RenderSettings, ResetOptions, Resources, TargetInit,
 };
-use wadi_ui_core::{
-    Areas, BoxShape, ClipShape, Color, Command, Frame, GlyphRun, MAX_PIXELS, PixelRect,
-    ShadowShape, Shape, TextShape,
-};
-
-/// Curves may be this far from their exact shape, in pixels. `vello_cpu` then draws them with
-/// straight lines that may be 0.25 pixels off. A value of 0.001 here took 12 to 37% longer and
-/// made only one of three measured corners better.
-const TOLERANCE: f64 = 0.1;
-
-/// The number of glyph outlines to keep, unless more are needed at once.
-///
-/// `vello_cpu` forgets glyphs that were not drawn for 64 frames, but it has no upper limit. An
-/// outline takes 2 KB for Latin and up to 5 KB for Chinese, so this many need at most 5 MB. An
-/// interface with 4 styles of Latin text has about 400, and a page of Chinese about 600.
-const MAX_GLYPHS: usize = 1024;
+use wadi_ui_core::{Areas, Color, Frame, MAX_PIXELS, PixelRect, Raster, Shape};
 
 /// Hinting needs a few kilobytes for each font, size and weight. `vello_cpu` keeps 16 of them.
 /// If a frame needs one more, it makes all of them again.
 const MAX_HINTED: usize = 64;
-
-/// Glyphs of this many frames count as needed, because several windows can draw in turn.
-const RECENT_FRAMES: u64 = 4;
-
-/// How much bolder letters become if their font has no bold ones, on each side and as a part
-/// of the font size.
-const EMBOLDEN: f64 = 1.0 / 48.0;
-
-/// Without any blur, the edge of a shadow would have steps at round corners.
-const SHARPEST: f32 = 0.4;
 
 /// `vello_cpu` works on tiles of this many pixels on each side.
 const TILE: i32 = 4;
@@ -139,27 +112,49 @@ pub fn raster(
 ///
 /// It keeps its working memory, so use one for many frames, also of different views.
 pub struct Painter {
-    context: RenderContext,
-    resources: Resources,
-    /// Every glyph that was drawn since `resources` was new: a hash of its font, size and
-    /// variations, and its number in the font.
-    glyphs: HashMap<(u64, u32), Known>,
-    /// Counts the frames.
-    frame: u64,
-    path: BezPath,
+    scene: Scene<CpuCanvas>,
     /// Pixels that are drawn over for a moment.
     kept: Vec<u8>,
     painted_pixels: u64,
 }
 
-/// What is known about a glyph.
-struct Known {
-    /// Whether it can be drawn.
-    is_sound: bool,
-    /// Whether it has colours of its own, like emoji.
-    has_colors: bool,
-    /// The last frame that showed it.
-    frame: u64,
+struct CpuCanvas(RenderContext);
+
+impl Canvas for CpuCanvas {
+    type Resources = Resources;
+
+    same_calls!(0);
+
+    fn set_picture(
+        &mut self,
+        raster: &Raster,
+        start: (f64, f64),
+        quality: ImageQuality,
+        tint: Option<Color>,
+    ) -> bool {
+        let Some(pixmap) = raster.pixels::<Pixmap>() else {
+            return false;
+        };
+        self.0.set_paint_transform(Affine::translate(start));
+        self.0.set_tint(tint.map(mask));
+        let sampler = ImageSampler {
+            quality,
+            ..ImageSampler::default()
+        };
+        self.0.set_paint(Image {
+            image: ImageSource::Pixmap(pixmap),
+            sampler,
+        });
+        true
+    }
+}
+
+/// Fills a picture with a colour, so that only its alpha counts.
+fn mask(color: Color) -> vello_cpu::Tint {
+    vello_cpu::Tint {
+        color: paint(color),
+        mode: vello_cpu::TintMode::AlphaMask,
+    }
 }
 
 impl fmt::Debug for Painter {
@@ -184,11 +179,10 @@ impl Painter {
             ..RenderSettings::default()
         };
         Self {
-            context: RenderContext::new_with(1, 1, settings),
-            resources: new_resources(),
-            glyphs: HashMap::new(),
-            frame: 0,
-            path: BezPath::new(),
+            scene: Scene::new(
+                CpuCanvas(RenderContext::new_with(1, 1, settings)),
+                new_resources(),
+            ),
             kept: Vec::new(),
             painted_pixels: 0,
         }
@@ -214,16 +208,8 @@ impl Painter {
         order: PixelOrder,
         buffer: &mut [u8],
     ) -> Result<(), PaintError> {
-        let sides = 1..=MAX_PIXELS;
-        if !sides.contains(&frame.width) || !sides.contains(&frame.height) {
-            return Err(PaintError::FrameSize);
-        }
-        let needed = frame.width as usize * frame.height as usize * 4;
-        let given = buffer.len();
-        if given != needed {
-            return Err(PaintError::BufferSize { needed, given });
-        }
-        self.frame += 1;
+        check(frame, buffer)?;
+        self.scene.frame += 1;
         let picture = PixelRect {
             left: 0,
             top: 0,
@@ -252,9 +238,11 @@ impl Painter {
                 }
             )
         }) {
-            self.context.reset();
+            self.scene.canvas.0.reset();
         }
-        self.limit_glyphs();
+        if self.scene.limit_glyphs() {
+            self.scene.resources = new_resources();
+        }
         Ok(())
     }
 
@@ -276,32 +264,12 @@ impl Painter {
             bottom: end(area.bottom),
         };
         // `MAX_PIXELS` fits into this.
-        self.context.reset_with(ResetOptions {
+        self.scene.canvas.0.reset_with(ResetOptions {
             size: Some((scene.right as u16, scene.bottom as u16)),
             shrink: false,
         });
-        // The size of the scene already ends it at the right and at the bottom. But `vello_cpu` 0.5
-        // panics when a round clip and something in it go on behind the right side, unless there
-        // is another clip around them.
-        let goes_on = |command: &Command| match &command.shape {
-            Shape::Outline(..) | Shape::Clip(_) if command.transform.is_some() => true,
-            Shape::Outline(area, _) => area.right >= scene.right,
-            Shape::Clip(clip) => clip.radius > 0.0 && clip.rect.right >= scene.right,
-            _ => false,
-        };
-        let is_clipped = (scene.left, scene.top) != (0, 0) || frame.commands.iter().any(goes_on);
-        if is_clipped {
-            self.context.push_clip_rect(&rect(scene));
-        }
-        for command in frame.commands {
-            if !command.bounds.intersect(area).is_empty() {
-                self.draw(command);
-            }
-        }
-        if is_clipped {
-            self.context.pop_clip();
-        }
-        self.context.flush();
+        self.scene.draw_all(frame.commands, scene, area);
+        self.scene.canvas.0.flush();
 
         // The target begins at the first pixel of the area, so nothing before it is touched. Its
         // rows are as long as those of the picture, so each one ends in the next, just before the
@@ -332,8 +300,10 @@ impl Painter {
                 ..RasterizerSettings::default()
             };
             if let Some(target) = PixmapMut::new(width as u16, rows.len() as u16, pixels) {
-                self.context
-                    .render_with(target, &mut self.resources, settings);
+                self.scene
+                    .canvas
+                    .0
+                    .render_with(target, &mut self.scene.resources, settings);
             }
         };
         // Nothing follows the last row of the picture, so it is drawn on its own.
@@ -350,269 +320,6 @@ impl Painter {
                 buffer[after(y)].copy_from_slice(row);
                 kept = rest;
             }
-        }
-    }
-
-    fn draw(&mut self, command: &Command) {
-        let transform = command.transform.as_deref();
-        let transform = transform.map(|transform| Affine::new(transform.0));
-        // What a shape draws outside of its bounds would stay behind. The bounds do not turn with it.
-        // `vello_cpu` 0.5 can draw a faint pixel beside an edge that is almost upright.
-        let is_cut = match &command.shape {
-            Shape::Text(_) | Shape::Shadow(_) => true,
-            Shape::Box(_) | Shape::Image { .. } => transform.is_some(),
-            _ => false,
-        };
-        if is_cut {
-            self.context.push_clip_rect(&rect(command.bounds));
-        }
-        if let Some(transform) = transform {
-            self.context.set_transform(transform);
-        }
-        self.draw_shape(command, transform);
-        if transform.is_some() {
-            self.context.reset_transform();
-        }
-        if is_cut {
-            self.context.pop_clip();
-        }
-    }
-
-    fn draw_shape(&mut self, command: &Command, transform: Option<Affine>) {
-        match &command.shape {
-            Shape::Image {
-                rect: area,
-                raster,
-                tint,
-            } => {
-                let area = rect(*area);
-                if let Some(pixmap) = raster.as_ref().and_then(|r| r.pixels::<Pixmap>()) {
-                    self.context
-                        .set_paint_transform(Affine::translate((area.x0, area.y0)));
-                    self.context.set_tint(tint.map(|color| vello_cpu::Tint {
-                        color: paint(color),
-                        mode: vello_cpu::TintMode::AlphaMask,
-                    }));
-                    self.context.set_paint(Image {
-                        image: ImageSource::Pixmap(pixmap),
-                        sampler: ImageSampler {
-                            quality: match transform {
-                                Some(_) => ImageQuality::Medium,
-                                None => ImageQuality::Low,
-                            },
-                            ..Default::default()
-                        },
-                    });
-                    self.context.fill_rect(&area);
-                    self.context.reset_paint_transform();
-                    self.context.reset_tint();
-                } else {
-                    self.fill(area, 0.0, Color::rgba(128, 128, 128, 48));
-                }
-            }
-            Shape::Outline(area, corners) => {
-                let area = rect(*area);
-                self.path.truncate(0);
-                for (index, &(x, y)) in corners.iter().enumerate() {
-                    let p = (
-                        area.x0 + area.width() * f64::from(x),
-                        area.y0 + area.height() * f64::from(y),
-                    );
-                    if index == 0 {
-                        self.path.move_to(p)
-                    } else {
-                        self.path.line_to(p)
-                    }
-                }
-                self.path.close_path();
-                self.context.set_fill_rule(Fill::EvenOdd);
-                self.context.push_clip_path(&self.path);
-                self.context.set_fill_rule(Fill::NonZero);
-            }
-            Shape::Shadow(shape) => self.draw_shadow(shape, command.bounds, transform),
-            Shape::Box(shape) => self.draw_box(shape),
-            // Nobody knows how far a glyph really reaches: hinting moves its edges, `vello_cpu` can
-            // draw spikes when it makes thin letters bolder, and fonts can be damaged. So this one is
-            // cut off at its bounds.
-            Shape::Text(shape) => {
-                for run in &shape.glyphs.runs {
-                    self.draw_glyphs(run, shape, transform.is_some());
-                }
-            }
-            Shape::Fade(opacity) => self.context.push_opacity_layer(*opacity),
-            Shape::FadeEnd => self.context.pop_layer(),
-            Shape::Clip(ClipShape { rect: area, radius }) => {
-                if *radius > 0.0 {
-                    self.path.truncate(0);
-                    self.outline(rect(*area), f64::from(*radius));
-                    self.context.push_clip_path(&self.path);
-                } else {
-                    self.context.push_clip_rect(&rect(*area));
-                }
-            }
-            Shape::ClipEnd => self.context.pop_clip(),
-        }
-    }
-
-    /// Drops all glyphs if there are too many. Those that are still needed come back when they are
-    /// drawn again. That is slow, so it only happens if most of them were not drawn lately.
-    fn limit_glyphs(&mut self) {
-        let count = self.glyphs.len();
-        if count <= MAX_GLYPHS {
-            return;
-        }
-        let is_recent = |known: &&Known| self.frame - known.frame < RECENT_FRAMES;
-        if count > 2 * self.glyphs.values().filter(is_recent).count() {
-            self.glyphs = HashMap::new();
-            self.resources = new_resources();
-        }
-    }
-
-    fn draw_glyphs(&mut self, run: &GlyphRun, shape: &TextShape, is_transformed: bool) {
-        let (color, left, top) = (shape.color, shape.left as f32, shape.top as f32);
-        let (id, index) = (run.font.id(), run.font.index());
-        let mut hasher = DefaultHasher::new();
-        let kind = (id, index, run.size.to_bits(), run.embolden, &run.variations);
-        kind.hash(&mut hasher);
-        let kind = hasher.finish();
-        let (mut any_sound, mut any_colors) = (false, false);
-        let mut font = None;
-        for glyph in &run.glyphs {
-            let known = self.glyphs.entry((kind, glyph.id)).or_insert_with(|| {
-                let file = run.font.data().as_ref().as_ref();
-                let font =
-                    font.get_or_insert_with(|| Font::new(file, index, run.size, &run.variations));
-                let font = font.as_ref();
-                Known {
-                    is_sound: font.is_some_and(|font| font.can_draw(glyph.id)),
-                    has_colors: font.is_some_and(|font| font.has_colors(glyph.id)),
-                    frame: 0,
-                }
-            });
-            known.frame = self.frame;
-            any_sound |= known.is_sound;
-            any_colors |= known.has_colors;
-        }
-        if !any_sound {
-            // `glifo` opens the font even for nothing, and panics if it cannot.
-            return;
-        }
-
-        // Emoji ignore the colour of the text. They need a layer to fade together with it.
-        let layer = any_colors && color.a < 255;
-        if layer {
-            let opacity = f32::from(color.a) / 255.0;
-            self.context.push_opacity_layer(opacity);
-        }
-        let opaque = Color { a: 255, ..color };
-        self.context
-            .set_paint(paint(if layer { opaque } else { color }));
-        let file = Blob::from_raw_parts(Arc::clone(run.font.data()), id);
-        let font = FontData::new(file, index);
-        let bolder = if run.embolden { EMBOLDEN } else { 0.0 } * f64::from(run.size);
-        let known = &self.glyphs;
-        let sound = run.glyphs.iter().filter(|g| known[&(kind, g.id)].is_sound);
-        // Damaged glyphs are left out, here and above. The rest of the text is still useful.
-        let glyphs = self.context.glyph_run(&mut self.resources, &font);
-        let _ = glyphs
-            // With hints, text that grows would need new outlines for every size on its way.
-            .hint(!is_transformed)
-            .font_size(run.size)
-            .font_embolden(FontEmbolden::new(Diagonal2::new(bolder, bolder)))
-            .normalized_coords(&run.variations)
-            .fill_glyphs(sound.map(|glyph| Glyph {
-                id: glyph.id,
-                x: left + glyph.x,
-                y: top + glyph.y,
-            }));
-        if layer {
-            self.context.pop_layer();
-        }
-    }
-
-    fn draw_shadow(&mut self, shape: &ShadowShape, bounds: PixelRect, transform: Option<Affine>) {
-        let (x, y) = shape.offset;
-        let shadow = rect(shape.rect) + Vec2::new(x.into(), y.into());
-        self.path.truncate(0);
-        // It ends where the bounds do.
-        self.outline(rect(bounds), 0.0);
-        if let Some(transform) = transform {
-            self.path.apply_affine(transform.inverse());
-        }
-        if !shape.hole.is_empty() {
-            self.outline(rect(shape.hole), shape.hole_radius.into());
-        }
-        self.context.set_paint(paint(shape.color));
-        self.context.set_fill_rule(Fill::EvenOdd);
-        let deviation = shape.deviation.max(SHARPEST);
-        self.context.fill_blurred_rounded_rect_in(
-            &self.path,
-            &shadow,
-            shape.radius,
-            deviation,
-            false,
-        );
-        self.context.set_fill_rule(Fill::NonZero);
-    }
-
-    fn draw_box(&mut self, shape: &BoxShape) {
-        let outer = rect(shape.rect);
-        let radius = f64::from(shape.radius);
-        if shape.border == 0 || shape.border_color.a == 0 {
-            self.fill(outer, radius, shape.background);
-            return;
-        }
-        let border = f64::from(shape.border);
-        let inner = outer.inset(-border);
-        let is_open = inner.width() > 0.0 && inner.height() > 0.0;
-        if shape.border_color.a == 255 && (shape.background.a == 255 || !is_open) {
-            // Nothing shows through, so the inside can simply cover the rest. The background
-            // never comes near the outer edge and cannot shine out at round corners.
-            self.fill(outer, radius, shape.border_color);
-            self.fill(inner, radius - border, shape.background);
-            return;
-        }
-        // A see-through border shows the background. Under an opaque one it ends halfway.
-        let hidden = if shape.border_color.a == 255 {
-            border / 2.0
-        } else {
-            0.0
-        };
-        self.fill(outer.inset(-hidden), radius - hidden, shape.background);
-        if !is_open {
-            self.fill(outer, radius, shape.border_color);
-            return;
-        }
-        self.path.truncate(0);
-        self.outline(outer, radius);
-        self.outline(inner, radius - border);
-        self.context.set_paint(paint(shape.border_color));
-        self.context.set_fill_rule(Fill::EvenOdd);
-        self.context.fill_path(&self.path);
-        self.context.set_fill_rule(Fill::NonZero);
-    }
-
-    fn fill(&mut self, rect: Rect, radius: f64, color: Color) {
-        if color.a == 0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
-            return;
-        }
-        self.context.set_paint(paint(color));
-        if radius > 0.0 {
-            self.path.truncate(0);
-            self.outline(rect, radius);
-            self.context.fill_path(&self.path);
-        } else {
-            self.context.fill_rect(&rect);
-        }
-    }
-
-    /// Adds a shape to the path. Uses at most half of the shorter side as radius.
-    fn outline(&mut self, rect: Rect, radius: f64) {
-        if radius > 0.0 {
-            let shape = RoundedRect::from_rect(rect, radius);
-            self.path.extend(shape.path_elements(TOLERANCE));
-        } else {
-            self.path.extend(rect.path_elements(TOLERANCE));
         }
     }
 }
@@ -632,30 +339,31 @@ fn swap_red_and_blue(buffer: &mut [u8], width: u32, area: PixelRect) {
     }
 }
 
+/// Whether a frame can be drawn into this buffer.
+fn check(frame: &Frame<'_>, buffer: &[u8]) -> Result<(), PaintError> {
+    let sides = 1..=MAX_PIXELS;
+    if !sides.contains(&frame.width) || !sides.contains(&frame.height) {
+        return Err(PaintError::FrameSize);
+    }
+    let needed = frame.width as usize * frame.height as usize * 4;
+    let given = buffer.len();
+    match given == needed {
+        true => Ok(()),
+        false => Err(PaintError::BufferSize { needed, given }),
+    }
+}
+
 fn new_resources() -> Resources {
     Resources::with_hint_cache_config(HintCacheConfig {
         max_instances: MAX_HINTED,
     })
 }
 
-fn rect(rect: PixelRect) -> Rect {
-    Rect::new(
-        rect.left.into(),
-        rect.top.into(),
-        rect.right.into(),
-        rect.bottom.into(),
-    )
-}
-
-fn paint(color: Color) -> AlphaColor<Srgb> {
-    AlphaColor::from_rgba8(color.r, color.g, color.b, color.a)
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
-    use wadi_ui_core::{Margin, Shape};
+    use wadi_ui_core::{BoxShape, Command, Margin, Shape};
 
     use super::*;
 
