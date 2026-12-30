@@ -3,7 +3,6 @@
 use std::time::{Duration, Instant};
 
 use smithay_client_toolkit::compositor::CompositorState;
-use smithay_client_toolkit::data_device_manager::data_offer::DragOffer;
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::seat::pointer::{
     AxisScroll, BTN_LEFT, BTN_MIDDLE, BTN_RIGHT, CursorIcon, PointerEvent, PointerEventKind,
@@ -22,6 +21,7 @@ use crate::clipboard::Devices;
 use crate::connection::State;
 use crate::keyboard::{Keys, Layouts};
 use crate::method::Method;
+use crate::offers::Offer;
 use crate::{Event, SurfaceId};
 
 /// Everything that somebody uses. Most sessions have one seat, and every seat has the same
@@ -147,10 +147,12 @@ impl Seats {
         }
     }
 
-    /// What somebody drags over a surface with one of these devices.
-    pub(crate) fn dragged_over(&self, device: &WlDataDevice) -> Option<DragOffer> {
-        let mut all = self.seats.iter().map(|seat| &seat.devices);
-        all.find_map(|devices| devices.dragged_over(device))
+    /// Another application copied something, or nothing is there any more.
+    pub(crate) fn set_copied(&mut self, device: &WlDataDevice, offer: Option<Offer>) {
+        let mut all = self.seats.iter_mut().map(|seat| &mut seat.devices);
+        if let Some(devices) = all.find(|devices| devices.has(device)) {
+            devices.set_copied(offer);
+        }
     }
 
     /// The clipboards of whoever holds a button on a surface, and the number of that button. A key that

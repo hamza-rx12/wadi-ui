@@ -112,6 +112,12 @@ impl Compositor {
 }
 
 impl Desk {
+    /// The application that copied something is gone.
+    pub fn empty_clipboard(&self) {
+        let devices = &self.writing.copied.devices;
+        devices.iter().for_each(|device| device.selection(None));
+    }
+
     /// Another application pastes what our window copied. The text comes out of the pipe.
     pub fn paste_elsewhere(&mut self, is_selected: bool, name: &str) -> Option<PipeReader> {
         let (read, write) = pipe().unwrap();

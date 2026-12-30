@@ -777,8 +777,9 @@ After each round everything closes, and the program rests.
 everything is closed. 8 MiB of that are the limit for pictures that the test sets. With a limit of 1 MiB, 4 to 7 MiB
 are in use. The rest are tables of fonts, shapes of letters, and lists that keep their largest size.
 2,200 windows that open and close leave nothing behind, and neither do pages without a window. A recording of all
-memory that stayed over 15 rounds showed these caches, and two small [leaks](roadmap.md#known-gaps) in crates for
-Wayland: 5 KB in each round of 30 s, which copied or dragged something 16 times.
+memory that stayed over 15 rounds showed these caches, a very small [leak](roadmap.md#known-gaps) with popups, and one
+that is fixed: 358 bytes for each thing that somebody copied or dragged, because the toolkit keeps an offer inside of
+its own data. Our windows now take offers without it, and `--test dragging` counts that nothing stays.
 
 **The system's allocator keeps much more than that.** The same program with the same seeds, ten rounds of 30 s, power
 saver:

@@ -744,6 +744,10 @@ MiB, because the system keeps what was given back. A leak of 100 KB in each hour
 use to happen once, after 40 readers had come and gone without harm in U14. Version 0.21 sorts the list.
 `scripts/test-readers.sh` now brings the windows into the wrong order on purpose.
 
+**What others offer is ours.** The toolkit keeps each offer of the clipboard inside of the data of that offer, so none
+ever becomes free, also in its newest version 0.21.1. `offers.rs` takes them without it, in 130 lines without a lock.
+An offer goes back to the compositor when it is dropped, so nobody can forget that.
+
 **A strange message is left out.** Every program of the session can send us something over D-Bus. Before, one message
 that was too long or had an unknown field ended the conversation, and the program never again heard about light
 and dark, or about readers.
@@ -815,9 +819,6 @@ from `parley`, with the tables of Unicode, and from `resvg`. The feature `gpu` b
   [prevent most of it](performance.md#hours-of-random-use).
 - A popup or window that closes while it waits for its picture to be shown leaves less than 200 bytes behind, because
   `wayland-backend` forgets an object only after an answer. In a test, that was one of 20 popups.
-- Each time that something is copied while a window has the keyboard, or dragged over it, some hundred bytes stay. The
-  toolkit, also in its newest version 0.21.1, keeps an offer inside of its own data, which is a circle. The compositor
-  gets the offer back. Nobody has reported these two to their authors yet.
 - Nobody has listened to an app with Orca yet, only a script. There is a
   [list](desktop-checklist.md#the-notes-app-with-a-screen-reader) for it.
 - Readers do not learn where single letters are, so a magnifier cannot follow the cursor in a text.

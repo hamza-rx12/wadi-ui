@@ -235,6 +235,11 @@ fn a_clipboard_without_a_text_does_nothing() {
     form.session.compositor.desk.writing.copied.asked.clear();
     form.session.settle();
     form.expect("ab", "");
+    // The other application is gone, and what it copied too.
+    form.session.compositor.desk.empty_clipboard();
+    form.session.settle();
+    form.ctrl(keymap::V);
+    assert!(form.session.compositor.desk.writing.copied.asked.is_empty());
     // This compositor has nothing of all that.
     let offer = Offer {
         writing: false,

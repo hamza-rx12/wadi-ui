@@ -2,6 +2,8 @@
 
 #![allow(missing_docs)]
 
+#[path = "../../../tests/support/allocations.rs"]
+mod allocations;
 #[path = "../../../tests/support/compositor.rs"]
 mod compositor;
 #[path = "../../../tests/support/fonts.rs"]
@@ -15,6 +17,7 @@ use std::cell::RefCell;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use compositor::{EVERYTHING, keymap};
 use random::Random;
@@ -420,6 +423,63 @@ fn files_are_copied_and_pasted() {
     desk.session.settle();
     assert_eq!(desk.got.take(), [vec![PathBuf::from("/x")].into()]);
     assert_eq!(desk.text.get(), "");
+}
+
+/// A shell runs for months, and hears of everything that anybody copies.
+#[test]
+fn offers_leave_nothing_behind() {
+    let mut desk = Desk::new();
+    // The compositor of the test remembers everything, so this counts only our side.
+    let ours = |session: &mut Session| {
+        let mut bytes = 0;
+        for _ in 0..6 {
+            let before = allocations::live_bytes();
+            session.app.turn(Some(Duration::ZERO)).unwrap();
+            bytes += allocations::live_bytes() - before;
+            session.compositor.turn();
+        }
+        bytes
+    };
+    for way in [
+        "copied",
+        "selected",
+        "dragged over it",
+        "refused",
+        "dropped",
+    ] {
+        let mut kept = 0;
+        for round in 0..300 {
+            let session = &mut desk.session;
+            let mut bytes = 0;
+            match way {
+                "copied" => session.compositor.copy_elsewhere(false, &FILES),
+                "selected" => session.compositor.copy_elsewhere(true, &FILES),
+                _ => session.compositor.drag_in(0, FIELD, &FILES),
+            }
+            bytes += ours(session);
+            match way {
+                "dragged over it" => session.compositor.desk.drag_out(),
+                "refused" => {
+                    session.compositor.desk.drag_to(CARD.0, CARD.1);
+                    bytes += ours(session);
+                    assert!(!session.compositor.desk.let_go());
+                }
+                "dropped" => {
+                    assert!(session.compositor.desk.let_go());
+                    bytes += ours(session);
+                    session.compositor.desk.dragging.asked.clear();
+                }
+                _ => {}
+            }
+            bytes += ours(session);
+            // Until then, some lists get their size.
+            if round >= 100 {
+                kept += bytes;
+            }
+        }
+        assert!(kept < 200, "{way}: {kept} bytes after 200 times");
+    }
+    assert_eq!(desk.session.compositor.desk.mistakes, [""; 0]);
 }
 
 /// Everything in any order. The compositor of the test knows the rules, and says what was wrong.

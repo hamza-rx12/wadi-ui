@@ -9,8 +9,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rustix::fs::{OFlags, fcntl_getfl, fcntl_setfl};
-use smithay_client_toolkit::data_device_manager::data_device::{DataDevice, DataDeviceHandler};
-use smithay_client_toolkit::data_device_manager::data_offer::{DataOfferHandler, DragOffer};
 use smithay_client_toolkit::data_device_manager::data_source::{
     CopyPasteSource, DataSourceHandler, DragSource,
 };
@@ -24,16 +22,18 @@ use smithay_client_toolkit::primary_selection::selection::{
 };
 use wadi_ui_core::{Clipboard, Content, ElementId, Input, Kinds};
 use wayland_client::globals::GlobalList;
-use wayland_client::protocol::wl_data_device::WlDataDevice;
+use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
 use wayland_client::protocol::wl_data_device_manager::DndAction;
+use wayland_client::protocol::wl_data_offer::WlDataOffer;
 use wayland_client::protocol::wl_data_source::WlDataSource;
 use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_surface::WlSurface;
-use wayland_client::{Connection, QueueHandle};
+use wayland_client::{Connection, Proxy, QueueHandle};
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_device_v1::ZwpPrimarySelectionDeviceV1;
 use wayland_protocols::wp::primary_selection::zv1::client::zwp_primary_selection_source_v1::ZwpPrimarySelectionSourceV1;
 
 use crate::connection::State;
+use crate::offers::{Offer, Offered};
 use crate::{Event, SurfaceId, files};
 
 /// The names for text, the best first. The others are for old applications.
@@ -66,6 +66,8 @@ pub(crate) struct Clipboards {
     selected: Option<(PrimarySelectionSource, Content)>,
     /// What somebody drags out of this application.
     dragged: Option<(DragSource, Content)>,
+    /// What another application offers. The next event says what it is for.
+    pub(crate) incoming: Option<Offer>,
     /// What somebody drags over this application, and then lets go of.
     over: Option<Over>,
     dropped: Option<Over>,
@@ -75,7 +77,9 @@ pub(crate) struct Clipboards {
 /// Something that is over a surface.
 struct Over {
     surface: SurfaceId,
-    offer: DragOffer,
+    offer: Offer,
+    /// The number with which it came.
+    serial: u32,
     offers: Kinds,
     /// What the compositor made of what both sides want. Without this, nobody can say that it arrived.
     action: DndAction,
@@ -83,8 +87,10 @@ struct Over {
 
 /// What a seat needs for them.
 pub(crate) struct Devices {
-    copying: Option<DataDevice>,
+    copying: Option<WlDataDevice>,
     selecting: Option<PrimarySelectionDevice>,
+    /// What another application copied last.
+    copied: Option<Offer>,
 }
 
 /// Something on its way.
@@ -114,10 +120,23 @@ enum Way {
 }
 
 impl Devices {
-    pub(crate) fn dragged_over(&self, device: &WlDataDevice) -> Option<DragOffer> {
-        let ours = self.copying.as_ref();
-        let ours = ours.filter(|ours| ours.inner() == device);
-        ours?.data().drag_offer()
+    pub(crate) fn has(&self, device: &WlDataDevice) -> bool {
+        self.copying.as_ref() == Some(device)
+    }
+
+    pub(crate) fn set_copied(&mut self, offer: Option<Offer>) {
+        self.copied = offer;
+    }
+}
+
+impl Drop for Devices {
+    fn drop(&mut self) {
+        self.copied = None;
+        if let Some(device) = &self.copying
+            && device.version() >= wl_data_device::REQ_RELEASE_SINCE
+        {
+            device.release();
+        }
     }
 }
 
@@ -129,6 +148,7 @@ impl Clipboards {
             copied: None,
             selected: None,
             dragged: None,
+            incoming: None,
             over: None,
             dropped: None,
             transfers: Vec::new(),
@@ -138,8 +158,12 @@ impl Clipboards {
     pub(crate) fn devices(&self, queue: &QueueHandle<State>, seat: &WlSeat) -> Devices {
         let (copying, selecting) = (self.copying.as_ref(), self.selecting.as_ref());
         Devices {
-            copying: copying.map(|all| all.get_data_device(queue, seat)),
+            copying: copying.map(|all| {
+                let all = all.data_device_manager();
+                all.get_data_device(seat, queue, Offered)
+            }),
             selecting: selecting.map(|all| all.get_selection_device(queue, seat)),
+            copied: None,
         }
     }
 
@@ -156,7 +180,7 @@ impl Clipboards {
             Clipboard::Copied => {
                 if let (Some(all), Some(device)) = (&self.copying, &devices.copying) {
                     let source = all.create_copy_paste_source(queue, names);
-                    source.set_selection(device, serial);
+                    device.set_selection(Some(source.inner()), serial);
                     self.copied = Some((source, content));
                 }
             }
@@ -181,37 +205,30 @@ impl Clipboards {
         if let (Some(all), Some(device)) = (&self.copying, &devices.copying) {
             let names = names(&content);
             let source = all.create_drag_and_drop_source(queue, names, DndAction::Copy);
-            source.start_drag(device, from, None, serial);
+            device.start_drag(Some(source.inner()), from, None, serial);
             self.dragged = Some((source, content));
         }
     }
 
     /// Tells whoever drags something over a surface as what it would be taken.
     pub(crate) fn accept(&self, kinds: Kinds) {
-        let Some(Over { offer, .. }) = &self.over else {
-            return;
-        };
-        let name = offer.with_mime_types(|offered| best(offered, kinds));
-        let action = match name.is_some() {
-            true => DndAction::Copy,
-            false => DndAction::empty(),
-        };
-        offer.accept_mime_type(offer.serial, name.map(|(name, _)| name));
-        offer.set_actions(action, action);
+        if let Some(over) = &self.over {
+            let name = over.offer.best(kinds).map(|(name, _)| name);
+            over.offer.accept(over.serial, name);
+        }
     }
 
     /// Asks for what somebody let go of, or refuses it.
     pub(crate) fn take_dropped(&mut self, to: Option<(ElementId, Kinds)>, now: Instant) {
-        let Some(over) = self.dropped.take() else {
+        // Whatever ends here gives it back, which refuses it.
+        let Some((over, (element, kinds))) = self.dropped.take().zip(to) else {
             return;
         };
-        let Some((element, kinds)) = to else {
-            return over.offer.destroy();
+        let Some((name, kind)) = over.offer.best(kinds) else {
+            return;
         };
-        let name = over.offer.with_mime_types(|offered| best(offered, kinds));
-        let pipe = name.and_then(|(name, kind)| Some((over.offer.receive(name).ok()?, kind)));
-        let Some((pipe, kind)) = pipe else {
-            return over.offer.destroy();
+        let Some(pipe) = over.offer.receive(name) else {
+            return;
         };
         let way = Way::Here {
             pipe,
@@ -242,22 +259,22 @@ impl Clipboards {
         (surface, element, kinds): (SurfaceId, ElementId, Kinds),
         now: Instant,
     ) {
-        let name = |offered: &[String]| best(offered, kinds);
         let pipe = match from {
             Clipboard::Copied => {
-                let device = devices.copying.as_ref();
-                let offer = device.and_then(|device| device.data().selection_offer());
+                let offer = devices.copied.as_ref();
                 offer.and_then(|offer| {
-                    let (name, kinds) = offer.with_mime_types(name)?;
-                    Some((offer.receive(name).ok()?, kinds))
+                    let (name, kinds) = offer.best(kinds)?;
+                    Some((offer.receive(name)?, kinds))
                 })
             }
             Clipboard::Selected => {
                 let device = devices.selecting.as_ref();
                 let offer = device.and_then(|device| device.data().selection_offer());
                 offer.and_then(|offer| {
-                    let (name, kinds) = offer.with_mime_types(name)?;
-                    Some((offer.receive(name).ok()?, kinds))
+                    let (name, kinds) = offer.with_mime_types(|offered| {
+                        best(|name| offered.iter().any(|offered| offered == name), kinds)
+                    })?;
+                    Some((offer.receive(name.to_owned()).ok()?, kinds))
                 })
             }
         };
@@ -278,9 +295,7 @@ impl Clipboards {
     /// A surface is gone. Whoever dragged something there has to know.
     pub(crate) fn forget(&mut self, gone: SurfaceId) {
         self.over.take_if(|over| over.surface == gone);
-        if let Some(over) = self.dropped.take_if(|over| over.surface == gone) {
-            over.offer.destroy();
-        }
+        self.dropped.take_if(|over| over.surface == gone);
         self.transfers.retain_mut(|transfer| {
             let is_for_it = matches!(&transfer.way, Way::Here { surface, .. } if *surface == gone);
             if is_for_it {
@@ -390,7 +405,6 @@ impl Way {
             if has_arrived && !over.action.is_empty() {
                 over.offer.finish();
             }
-            over.offer.destroy();
         }
     }
 
@@ -446,25 +460,21 @@ fn names(content: &Content) -> Vec<&'static str> {
         .collect()
 }
 
-/// Under which of the offered names something is best taken, and what that is.
-fn best(offered: &[String], kinds: Kinds) -> Option<(String, Kinds)> {
+/// Our copy of a name, if it means anything here.
+pub(crate) fn known(name: &str) -> Option<&'static str> {
+    let mut all = FILES.into_iter().chain(TEXT);
+    all.find(|known| *known == name)
+}
+
+/// Under which name something is best taken, and what that is.
+pub(crate) fn best(
+    is_offered: impl Fn(&str) -> bool,
+    kinds: Kinds,
+) -> Option<(&'static str, Kinds)> {
     let files = FILES.into_iter().map(|name| (name, Kinds::FILES));
     let text = TEXT.into_iter().map(|name| (name, Kinds::TEXT));
     let mut all = files.chain(text);
-    let is_there = |(name, kind): &(&str, Kinds)| {
-        kind.and(kinds).any() && offered.iter().any(|offered| offered == name)
-    };
-    let (name, kind) = all.find(is_there)?;
-    Some((name.to_owned(), kind))
-}
-
-/// What something can be that is offered under these names.
-fn kinds(offered: &[String]) -> Kinds {
-    let has = |kinds| best(offered, kinds).is_some();
-    Kinds {
-        text: has(Kinds::TEXT),
-        files: has(Kinds::FILES),
-    }
+    all.find(|(name, kind)| kind.and(kinds).any() && is_offered(name))
 }
 
 /// The same thing as another application wants to have it.
@@ -575,92 +585,70 @@ impl PrimarySelectionDeviceHandler for State {
     }
 }
 
+impl Clipboards {
+    /// What was offered last, if this is it.
+    pub(crate) fn take_incoming(&mut self, wl: Option<WlDataOffer>) -> Option<Offer> {
+        let incoming = self.incoming.take();
+        incoming.filter(|offer| wl.is_some_and(|wl| offer.is(&wl)))
+    }
+
+    /// The compositor says what would happen to something that is dragged.
+    pub(crate) fn set_action(&mut self, wl: &WlDataOffer, action: DndAction) {
+        let all = [&mut self.over, &mut self.dropped];
+        for over in all.into_iter().flatten() {
+            if over.offer.is(wl) {
+                over.action = action;
+            }
+        }
+    }
+}
+
 /// What somebody drags over our surfaces. The pointer is somewhere else for them meanwhile.
-impl DataDeviceHandler for State {
-    fn enter(
+impl State {
+    pub(crate) fn drag_enter(
         &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        device: &WlDataDevice,
-        x: f64,
-        y: f64,
+        (offer, serial): (Option<Offer>, u32),
         surface: &WlSurface,
+        (x, y): (f64, f64),
     ) {
         self.clipboards.over = None;
-        let offer = self.seats.dragged_over(device);
         let Some((offer, surface)) = offer.zip(self.id(surface)) else {
             return;
         };
-        let offers = offer.with_mime_types(kinds);
-        let action = offer.selected_action;
+        let has = |kinds| offer.best(kinds).is_some();
+        let offers = Kinds {
+            text: has(Kinds::TEXT),
+            files: has(Kinds::FILES),
+        };
         self.clipboards.over = Some(Over {
             surface,
             offer,
+            serial,
             offers,
-            action,
+            action: DndAction::empty(),
         });
         self.drag_to(x, y);
     }
 
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
-        // The toolkit gives the offer back.
+    pub(crate) fn drag_to(&mut self, x: f64, y: f64) {
+        if let Some(over) = &self.clipboards.over {
+            let offers = over.offers;
+            let input = Input::DragMove { x, y, offers };
+            self.events.push(Event::Input(over.surface, input));
+        }
+    }
+
+    pub(crate) fn drag_leave(&mut self) {
         if let Some(over) = self.clipboards.over.take() {
             let event = Event::Input(over.surface, Input::DragLeave);
             self.events.push(event);
         }
     }
 
-    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, x: f64, y: f64) {
-        self.drag_to(x, y);
-    }
-
-    fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
-
-    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
-        let Some(over) = self.clipboards.over.take() else {
-            return;
-        };
-        self.events.push(Event::Input(over.surface, Input::Drop));
-        if let Some(old) = self.clipboards.dropped.replace(over) {
-            old.offer.destroy();
-        }
-    }
-}
-
-impl State {
-    fn drag_to(&mut self, x: f64, y: f64) {
-        if let Some(Over {
-            surface, offers, ..
-        }) = self.clipboards.over
-        {
-            let input = Input::DragMove { x, y, offers };
-            self.events.push(Event::Input(surface, input));
-        }
-    }
-}
-
-impl DataOfferHandler for State {
-    fn source_actions(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &mut DragOffer,
-        _: DndAction,
-    ) {
-    }
-
-    fn selected_action(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        offer: &mut DragOffer,
-        action: DndAction,
-    ) {
-        let Clipboards { over, dropped, .. } = &mut self.clipboards;
-        for known in [over, dropped].into_iter().flatten() {
-            if known.offer.inner() == offer.inner() {
-                known.action = action;
-            }
+    pub(crate) fn drop_here(&mut self) {
+        if let Some(over) = self.clipboards.over.take() {
+            self.events.push(Event::Input(over.surface, Input::Drop));
+            self.clipboards.dropped = Some(over);
         }
     }
 }
@@ -679,6 +667,7 @@ mod tests {
             copied: None,
             selected: None,
             dragged: None,
+            incoming: None,
             over: None,
             dropped: None,
             transfers: Vec::new(),

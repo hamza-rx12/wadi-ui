@@ -17,6 +17,7 @@ mod files;
 mod keyboard;
 mod method;
 mod monitor;
+mod offers;
 mod popup;
 mod role;
 mod seat;
