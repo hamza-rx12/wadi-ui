@@ -1001,13 +1001,12 @@ fn compare(app: &App, window: &Window, number: &Signal<u32>, color: Color) {
 }
 
 /// Holds a window by its own title bar and by its corner, and asks a question in a dialog.
-fn use_a_frame(app: &App) {
+fn use_a_frame(app: &App, compositor: &str) {
     let pink = Color::rgb(250, 10, 120);
-    let size = (300, 200);
     let options = WindowOptions {
         title: "frame".to_owned(),
         app_id: "wadi-ui.test".to_owned(),
-        size,
+        size: (300, 200),
         min_size: Some((100, 80)),
         own_frame: true,
         ..WindowOptions::default()
@@ -1027,6 +1026,10 @@ fn use_a_frame(app: &App) {
         (x as i32, y as i32)
     };
     place();
+    if compositor == "sway" {
+        // The settings of this session cut off everything around a window, with its shadow.
+        sway("[title=frame] border csd");
+    }
     // It may still be on its way to its place.
     work(app, Duration::from_millis(500));
     let mut devices = Devices::new();
@@ -1053,14 +1056,19 @@ fn use_a_frame(app: &App) {
     assert!((80..=90).contains(&moved.0) && (40..=50).contains(&moved.1));
 
     // Outside of what one sees, in the shadow.
+    let size = window.viewport().logical_size();
     let corner = (
         after.0 + size.0 as i32 + 3,
         after.1 - 36 + size.1 as i32 + 3,
     );
+    // There the window manager has a border of its own, and cuts off the shadow.
+    let has_shadow = compositor != "river";
     drag(&mut devices, corner, (60, 40));
     let larger = window.viewport().logical_size();
     println!("  from {size:?} to {larger:?}");
-    assert!((350..=360).contains(&larger.0) && (230..=240).contains(&larger.1));
+    let grown = (larger.0 - size.0, larger.1 - size.1);
+    let is_larger = (50..=60).contains(&grown.0) && (30..=40).contains(&grown.1);
+    assert!(is_larger || !has_shadow);
 
     let dialog = window
         .open_dialog(&WindowOptions {
@@ -1408,7 +1416,7 @@ fn windows_on_a_real_compositor() {
     let layouts = if has_monitors { 2 } else { 1 };
     use_controls(&app, layouts, |build| show("controls", build));
     println!("a title bar of its own");
-    use_a_frame(&app);
+    use_a_frame(&app, &compositor);
     println!("a list with 100,000 rows");
     // Inside of another compositor, Wadi hides that the device is a touchpad.
     scroll_a_list(&app, compositor != "wadi", |build| show("list", build));
