@@ -225,7 +225,10 @@ impl Events {
         };
         for event in events {
             let id = match event {
-                Event::CloseRequested(id) | Event::Closed(id) | Event::Input(id, _) => id,
+                Event::CloseRequested(id)
+                | Event::Closed(id)
+                | Event::StateChanged(id, _)
+                | Event::Input(id, _) => id,
                 Event::MonitorsChanged => {
                     let now = app.with_backend(|wayland| wayland.monitors());
                     if let (Some(known), Some(now)) = (self.monitors.get(), now) {
@@ -240,9 +243,16 @@ impl Events {
             let Some(window) = window else {
                 continue;
             };
-            if let Event::Input(_, input) = event {
-                self.sort(app, window, input);
-                continue;
+            match event {
+                Event::Input(_, input) => {
+                    self.sort(app, window, input);
+                    continue;
+                }
+                Event::StateChanged(_, state) => {
+                    window.state.set(state);
+                    continue;
+                }
+                _ => {}
             }
             let on_close = window.on_close.borrow().clone();
             match (event, on_close) {

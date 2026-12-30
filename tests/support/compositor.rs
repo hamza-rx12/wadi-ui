@@ -34,6 +34,19 @@ use wayland_protocols::wp::viewporter::server::{
     wp_viewport::{self, WpViewport},
     wp_viewporter::{self, WpViewporter},
 };
+use wayland_protocols::xdg::activation::v1::server::{
+    xdg_activation_token_v1::{self, XdgActivationTokenV1},
+    xdg_activation_v1::{self, XdgActivationV1},
+};
+use wayland_protocols::xdg::decoration::zv1::server::{
+    zxdg_decoration_manager_v1::{self, ZxdgDecorationManagerV1},
+    zxdg_toplevel_decoration_v1::{self, Mode as Decorated, ZxdgToplevelDecorationV1},
+};
+use wayland_protocols::xdg::dialog::v1::server::{
+    xdg_dialog_v1::{self, XdgDialogV1},
+    xdg_wm_dialog_v1::{self, XdgWmDialogV1},
+};
+pub use wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
 use wayland_protocols::xdg::shell::server::{
     xdg_popup::{self, XdgPopup},
     xdg_positioner::{self, XdgPositioner},
@@ -91,6 +104,10 @@ pub struct Offer {
     pub blur: bool,
     /// Clipboards and an input method.
     pub writing: bool,
+    /// It draws title bars, unless a window does not want one.
+    pub title_bars: bool,
+    /// It knows dialogs, and brings windows forward.
+    pub dialogs: bool,
 }
 
 pub const EVERYTHING: Offer = Offer {
@@ -103,6 +120,8 @@ pub const EVERYTHING: Offer = Offer {
     shapes: true,
     blur: true,
     writing: true,
+    title_bars: true,
+    dialogs: true,
 };
 
 pub struct Compositor {
@@ -150,6 +169,16 @@ pub struct Desk {
     pub adopts: Option<usize>,
     pub monitors: Vec<Plugged>,
     pub writing: Writing,
+    /// How many buttons are down.
+    held: u32,
+    /// The window that follows the pointer now, and the edge if only its size does.
+    pub dragged: Option<(usize, Option<ResizeEdge>)>,
+    /// Where the menu of a window opened.
+    pub menus: Vec<(usize, (i32, i32))>,
+    /// The windows that somebody wanted to bring forward, and with what.
+    pub forward: Vec<(usize, String)>,
+    /// How many of these tokens there were.
+    tokens: usize,
 }
 
 /// A monitor.
@@ -178,6 +207,15 @@ pub struct Sheet {
     pub toplevel: Option<XdgToplevel>,
     pub popup: Option<XdgPopup>,
     parent: Option<WlSurface>,
+    /// The window that a dialog belongs to.
+    pub owner: Option<WlSurface>,
+    pub is_modal: bool,
+    decoration: Option<ZxdgToplevelDecorationV1>,
+    /// What it asked for.
+    pub wants_maximized: bool,
+    pub minimized: usize,
+    /// The states that it was told last.
+    states: Vec<u32>,
     rules: Rules,
     /// Where it is on the desktop.
     pub at: (i32, i32),
@@ -231,8 +269,10 @@ struct Next {
 }
 
 /// The states of a window.
+pub const MAXIMIZED: u32 = 1;
 pub const FULLSCREEN: u32 = 2;
 pub const ACTIVATED: u32 = 4;
+pub const TILED_LEFT: u32 = 5;
 
 impl Compositor {
     /// Starts a compositor, and returns the other end of the connection.
@@ -264,6 +304,13 @@ impl Compositor {
             handle.create_global::<Desk, ZwpPrimarySelectionDeviceManagerV1, ()>(1, ());
             handle.create_global::<Desk, ZwpTextInputManagerV3, ()>(1, ());
         }
+        if offer.title_bars {
+            handle.create_global::<Desk, ZxdgDecorationManagerV1, ()>(1, ());
+        }
+        if offer.dialogs {
+            handle.create_global::<Desk, XdgWmDialogV1, ()>(1, ());
+            handle.create_global::<Desk, XdgActivationV1, ()>(1, ());
+        }
         handle.create_global::<Desk, ZxdgOutputManagerV1, ()>(3, ());
         let (ours, theirs) = UnixStream::pair().unwrap();
         let client = handle.insert_client(ours, Arc::new(())).unwrap();
@@ -293,6 +340,11 @@ impl Compositor {
             adopts: None,
             monitors: Vec::new(),
             writing: Writing::default(),
+            held: 0,
+            dragged: None,
+            menus: Vec::new(),
+            forward: Vec::new(),
+            tokens: 0,
         };
         let compositor = Self {
             display,
@@ -367,6 +419,7 @@ impl Desk {
     pub fn configure(&mut self, index: usize, width: i32, height: i32, states: &[u32]) {
         self.serial += 1;
         let sheet = &mut self.surfaces[index];
+        sheet.states = states.to_vec();
         let states = states
             .iter()
             .flat_map(|state| state.to_ne_bytes())
@@ -375,6 +428,47 @@ impl Desk {
         toplevel.configure(width, height, states);
         sheet.sent.insert(self.serial);
         sheet.xdg.as_ref().unwrap().configure(self.serial);
+    }
+
+    /// Decides who draws the title bar of a window. It counts from the next size.
+    pub fn decorate(&mut self, index: usize, by_compositor: bool) {
+        let mode = match by_compositor {
+            true => Decorated::ServerSide,
+            false => Decorated::ClientSide,
+        };
+        let decoration = self.surfaces[index].decoration.as_ref();
+        decoration.unwrap().configure(mode);
+    }
+
+    /// Whether the window may do this with what somebody did last.
+    fn check_press(&mut self, wl: &WlSurface, serial: u32, what: &str) -> bool {
+        let is_right = self.pressed.as_ref() == Some(&(serial, wl.clone()));
+        if !is_right {
+            self.mistakes.push(format!("{what} without a press on it"));
+        }
+        is_right
+    }
+
+    /// The window follows the pointer. It does not get it back before [`Desk::point_at`].
+    fn drag(&mut self, wl: &WlSurface, serial: u32, edge: Option<ResizeEdge>) {
+        if !self.check_press(wl, serial, "dragged a window") {
+            return;
+        }
+        if self.held == 0 {
+            self.mistakes
+                .push("dragged a window without a button".to_owned());
+        }
+        let index = self.surfaces.iter().position(|sheet| sheet.wl == *wl);
+        let index = index.unwrap();
+        let states = &self.surfaces[index].states;
+        let is_large = [MAXIMIZED, FULLSCREEN, TILED_LEFT];
+        if edge.is_some() && is_large.iter().any(|state| states.contains(state)) {
+            let why = "changed the size of a window that has a place of its own";
+            self.mistakes.push(why.to_owned());
+        }
+        self.dragged = Some((index, edge));
+        self.held = 0;
+        self.point_away(index);
     }
 
     /// Chooses the scale, in units of 1/120.
@@ -582,6 +676,10 @@ impl Desk {
             true => ButtonState::Pressed,
             false => ButtonState::Released,
         };
+        self.held = match is_down {
+            true => self.held + 1,
+            false => self.held.saturating_sub(1),
+        };
         if is_down {
             self.pressed = self
                 .pointed
@@ -749,6 +847,12 @@ impl Desk {
                 ));
             }
         }
+        let picture = sheet.shown_size;
+        for [x, y, width, height] in sheet.input.iter().flatten() {
+            if *x < 0 || *y < 0 || x + width > picture.0 || y + height > picture.1 {
+                mistakes.push(format!("input outside of the picture: {:?}", sheet.input));
+            }
+        }
         let gets_keyboard = is_new && sheet.pictures == 1 && sheet.has_grab;
         self.mistakes.extend(mistakes);
         self.release(index, keeps);
@@ -840,6 +944,9 @@ offer! {
     WpViewporter: |_new| {};
     WpCursorShapeManagerV1: |_new| {};
     ZxdgOutputManagerV1: |_new| {};
+    ZxdgDecorationManagerV1: |_new| {};
+    XdgWmDialogV1: |_new| {};
+    XdgActivationV1: |_new| {};
     ExtBackgroundEffectManagerV1: |effects| effects.capabilities(Effect::Blur);
 }
 
@@ -916,6 +1023,12 @@ serve! {
                 toplevel: None,
                 popup: None,
                 parent: None,
+                owner: None,
+                is_modal: false,
+                decoration: None,
+                wants_maximized: false,
+                minimized: 0,
+                states: Vec::new(),
                 rules: Rules::default(),
                 at: (0, 0),
                 has_grab: false,
@@ -1094,8 +1207,35 @@ serve! {
         if matches!(what, xdg_toplevel::Request::Destroy) && desk.has_popups(wl) {
             desk.mistakes.push("destroyed a window before its popups".to_owned());
         }
+        let has_dialogs = desk.surfaces.iter().any(|sheet| {
+            let is_alive = sheet.toplevel.as_ref().is_some_and(Resource::is_alive);
+            is_alive && sheet.owner.as_ref() == Some(wl)
+        });
+        if matches!(what, xdg_toplevel::Request::Destroy) && has_dialogs {
+            desk.mistakes.push("destroyed a window before its dialogs".to_owned());
+        }
+        match &what {
+            xdg_toplevel::Request::Move { serial, .. } => desk.drag(wl, *serial, None),
+            xdg_toplevel::Request::Resize { serial, edges, .. } => {
+                desk.drag(wl, *serial, Some(edges.into_result().unwrap()));
+            }
+            xdg_toplevel::Request::ShowWindowMenu { serial, x, y, .. } => {
+                if desk.check_press(wl, *serial, "opened the menu of a window") {
+                    let index = desk.surfaces.iter().position(|sheet| sheet.wl == *wl);
+                    desk.menus.push((index.unwrap(), (*x, *y)));
+                }
+            }
+            xdg_toplevel::Request::SetParent { parent: Some(parent) } => {
+                let parent = parent.data::<WlSurface>().unwrap().clone();
+                desk.sheet(wl).owner = Some(parent);
+            }
+            _ => {}
+        }
         let sheet = desk.sheet(wl);
         match what {
+            xdg_toplevel::Request::SetMaximized => sheet.wants_maximized = true,
+            xdg_toplevel::Request::UnsetMaximized => sheet.wants_maximized = false,
+            xdg_toplevel::Request::SetMinimized => sheet.minimized += 1,
             xdg_toplevel::Request::SetTitle { title } => sheet.title = title,
             xdg_toplevel::Request::SetAppId { app_id } => sheet.app_id = app_id,
             xdg_toplevel::Request::SetMinSize { width, height } => sheet.min_size = (width, height),
@@ -1109,6 +1249,64 @@ serve! {
             _ => {}
         }
     };
+    ZxdgDecorationManagerV1, (), zxdg_decoration_manager_v1::Request: |desk, _own, what, _with, init| {
+        if let zxdg_decoration_manager_v1::Request::GetToplevelDecoration { id, toplevel } = what {
+            let wl = toplevel.data::<WlSurface>().unwrap().clone();
+            let decoration = init.init(id, wl.clone());
+            let sheet = desk.sheet(&wl);
+            if sheet.commits > 0 {
+                desk.mistakes.push("asked for a title bar too late".to_owned());
+            }
+            desk.sheet(&wl).decoration = Some(decoration);
+        }
+    };
+    ZxdgToplevelDecorationV1, WlSurface, zxdg_toplevel_decoration_v1::Request:
+        |desk, own, what, wl, _init| match what {
+            zxdg_toplevel_decoration_v1::Request::SetMode { mode } => {
+                own.configure(mode.into_result().unwrap());
+            }
+            zxdg_toplevel_decoration_v1::Request::Destroy => {
+                let sheet = desk.sheet(wl);
+                if !sheet.toplevel.as_ref().is_some_and(Resource::is_alive) {
+                    desk.mistakes.push("destroyed a window before its title bar".to_owned());
+                }
+            }
+            _ => {}
+        };
+    XdgWmDialogV1, (), xdg_wm_dialog_v1::Request: |_desk, _own, what, _with, init| {
+        if let xdg_wm_dialog_v1::Request::GetXdgDialog { id, toplevel } = what {
+            init.init(id, toplevel.data::<WlSurface>().unwrap().clone());
+        }
+    };
+    XdgDialogV1, WlSurface, xdg_dialog_v1::Request: |desk, _own, what, wl, _init| match what {
+        xdg_dialog_v1::Request::SetModal => desk.sheet(wl).is_modal = true,
+        xdg_dialog_v1::Request::UnsetModal => desk.sheet(wl).is_modal = false,
+        _ => {}
+    };
+    XdgActivationV1, (), xdg_activation_v1::Request: |desk, _own, what, _with, init| match what {
+        xdg_activation_v1::Request::GetActivationToken { id } => {
+            init.init(id, Mutex::new(None::<u32>));
+        }
+        xdg_activation_v1::Request::Activate { token, surface } => {
+            let index = desk.surfaces.iter().position(|sheet| sheet.wl == surface);
+            desk.forward.push((index.unwrap(), token));
+        }
+        _ => {}
+    };
+    XdgActivationTokenV1, Mutex<Option<u32>>, xdg_activation_token_v1::Request:
+        |desk, own, what, serial, _init| match what {
+            xdg_activation_token_v1::Request::SetSerial { serial: new, .. } => {
+                *serial.lock().unwrap() = Some(new);
+            }
+            xdg_activation_token_v1::Request::Commit => {
+                desk.tokens += 1;
+                let last = desk.pressed.as_ref().map(|(serial, _)| *serial);
+                let is_right = last.is_some() && *serial.lock().unwrap() == last;
+                let kind = if is_right { "after a press" } else { "from nobody" };
+                own.done(format!("{kind} {}", desk.tokens));
+            }
+            _ => {}
+        };
     XdgPositioner, Asked, xdg_positioner::Request: |_desk, _own, what, rules, _init| {
         rules.lock().unwrap().learn(what);
     };

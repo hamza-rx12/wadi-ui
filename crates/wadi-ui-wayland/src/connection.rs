@@ -14,12 +14,16 @@ use smithay_client_toolkit::compositor::{
 };
 use smithay_client_toolkit::dispatch2::Dispatch2;
 use smithay_client_toolkit::output::OutputState;
+use smithay_client_toolkit::reexports::csd_frame::{
+    WindowManagerCapabilities, WindowState as Told,
+};
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::SeatState;
+use smithay_client_toolkit::seat::pointer::CursorIcon;
 use smithay_client_toolkit::shell::xdg::XdgShell;
 use smithay_client_toolkit::shell::xdg::popup::Popup;
 use smithay_client_toolkit::shell::xdg::window::{
-    Window, WindowConfigure, WindowDecorations, WindowHandler,
+    DecorationMode, Window, WindowConfigure, WindowDecorations, WindowHandler,
 };
 use smithay_client_toolkit::shm::{Shm, ShmHandler};
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
@@ -27,6 +31,7 @@ use wadi_ui_core::{Areas, Clipboard, Cursor, ElementId, Frame, Input, TextInput,
 use wayland_client::backend::{ReadEventsGuard, WaylandError as Failure};
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::wl_output::{Transform, WlOutput};
+use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_client::{Connection, EventQueue, Proxy, QueueHandle};
 use wayland_protocols::ext::background_effect::v1::client::ext_background_effect_manager_v1::{
@@ -43,13 +48,23 @@ use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_manager_v3::{
 };
 use wayland_protocols::wp::viewporter::client::wp_viewport::{self, WpViewport};
 use wayland_protocols::wp::viewporter::client::wp_viewporter::{self, WpViewporter};
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_token_v1::{
+    self, XdgActivationTokenV1,
+};
+use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::{self, XdgActivationV1};
+use wayland_protocols::xdg::dialog::v1::client::xdg_dialog_v1::{self, XdgDialogV1};
+use wayland_protocols::xdg::dialog::v1::client::xdg_wm_dialog_v1::{self, XdgWmDialogV1};
+use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 
 use crate::clipboard::Clipboards;
 use crate::error::lost;
 use crate::role::sendable;
 use crate::seat::{Press, Seats};
 use crate::surface::{Role, Scaled, Scaling, Surface};
-use crate::{Monitor, MonitorId, PopupPlace, RoleEvent, SurfaceRole, WaylandError, WindowOptions};
+use crate::{
+    Monitor, MonitorId, PopupPlace, RoleEvent, SurfaceRole, WaylandError, WindowOptions,
+    WindowState,
+};
 
 /// Names one surface of a connection. It is never used again after the surface is closed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -64,6 +79,8 @@ pub enum Event {
     CloseRequested(SurfaceId),
     /// The compositor does not show the surface any more.
     Closed(SurfaceId),
+    /// A window is like this now.
+    StateChanged(SurfaceId, WindowState),
     /// [`Wayland::monitors`] may say something else now.
     MonitorsChanged,
 }
@@ -80,6 +97,10 @@ pub struct Wayland {
     scaling: Option<(WpFractionalScaleManagerV1, WpViewporter)>,
     /// What can blur the background. Few compositors have it.
     effects: Option<ExtBackgroundEffectManagerV1>,
+    /// What marks windows that have to be answered first.
+    dialogs: Option<XdgWmDialogV1>,
+    /// Whoever started the program allowed it to show its first window with this.
+    token: Option<String>,
     next: u64,
 }
 
@@ -92,6 +113,8 @@ pub(crate) struct State {
     pub(crate) clipboards: Clipboards,
     /// For input methods. Few compositors do not have it.
     pub(crate) writing: Option<ZwpTextInputManagerV3>,
+    /// What brings windows forward.
+    activation: Option<XdgActivationV1>,
     surfaces: BTreeMap<SurfaceId, Surface>,
     pub(crate) events: Vec<Event>,
 }
@@ -108,7 +131,10 @@ impl Wayland {
     /// Connects to the compositor of the session, as `WAYLAND_DISPLAY` says.
     pub fn connect() -> Result<Self, WaylandError> {
         let connection = Connection::connect_to_env();
-        Self::with(connection.map_err(|why| WaylandError::NoCompositor(why.to_string()))?)
+        let connection = connection.map_err(|why| WaylandError::NoCompositor(why.to_string()))?;
+        let mut wayland = Self::with(connection)?;
+        wayland.token = std::env::var("XDG_ACTIVATION_TOKEN").ok();
+        Ok(wayland)
     }
 
     /// Uses a connection that is open already.
@@ -136,6 +162,7 @@ impl Wayland {
             seats: Seats::new(SeatState::new(&globals, &handle), compositor),
             clipboards: Clipboards::new(&globals, &handle),
             writing: globals.bind(&handle, 1..=1, Ignored).ok(),
+            activation: globals.bind(&handle, 1..=1, Ignored).ok(),
             surfaces: BTreeMap::new(),
             events: Vec::new(),
         };
@@ -143,6 +170,8 @@ impl Wayland {
             shell: XdgShell::bind(&globals, &handle).ok(),
             scaling: scale.zip(globals.bind(&handle, 1..=1, Ignored).ok()),
             effects: globals.bind(&handle, 1..=1, Ignored).ok(),
+            dialogs: globals.bind(&handle, 1..=1, Ignored).ok(),
+            token: None,
             connection,
             queue,
             state,
@@ -155,7 +184,14 @@ impl Wayland {
     }
 
     /// Opens a window. It shows up with its first picture.
-    pub fn open_window(&mut self, options: &WindowOptions) -> Result<SurfaceId, WaylandError> {
+    ///
+    /// With a parent it is a dialog that belongs to that window, and that has to be answered first.
+    /// Close it before that one is closed.
+    pub fn open_window(
+        &mut self,
+        options: &WindowOptions,
+        parent: Option<SurfaceId>,
+    ) -> Result<SurfaceId, WaylandError> {
         let Some(shell) = &self.shell else {
             return Err(WaylandError::Missing("windows (xdg_wm_base)".to_owned()));
         };
@@ -174,6 +210,15 @@ impl Wayland {
         if options.fullscreen {
             window.set_fullscreen(None);
         }
+        let parent = parent.and_then(|parent| self.window(parent));
+        let mut dialog = None;
+        if let Some(parent) = parent {
+            window.set_parent(Some(parent));
+            let new =
+                |all: &XdgWmDialogV1| all.get_xdg_dialog(window.xdg_toplevel(), &handle, Ignored);
+            dialog = self.dialogs.as_ref().map(new);
+            dialog.iter().for_each(XdgDialogV1::set_modal);
+        }
         let bound = |side: fn((u32, u32)) -> u32| {
             // 0 is no limit.
             let limit = |limit: Option<(u32, u32)>| limit.map(side).filter(|limit| *limit > 0);
@@ -182,8 +227,13 @@ impl Wayland {
         };
         let size = (bound(|size| size.0), bound(|size| size.1));
         let id = self.reserve();
+        // 0 is no limit.
+        let is_fixed = min.is_some() && min == max && size.0 > 0 && size.1 > 0;
         self.add(id, Role::Window(window), size, |surface| {
             surface.has_own_frame = options.own_frame;
+            surface.wants_own_frame = options.own_frame;
+            surface.is_resizable = !is_fixed;
+            surface.dialog = dialog;
         });
         Ok(id)
     }
@@ -304,7 +354,7 @@ impl Wayland {
     /// for it then.
     pub fn has_room(&self, id: SurfaceId) -> bool {
         let surface = self.state.surfaces.get(&id);
-        surface.is_some_and(|surface| surface.has_own_frame && !surface.is_forced)
+        surface.is_some_and(|surface| surface.has_own_frame && !surface.is_forced())
     }
 
     /// Asks the compositor to blur what shines through a surface, inside of its round corners. It
@@ -388,17 +438,75 @@ impl Wayland {
         }
     }
 
-    /// Whether the compositor made the window as large as the screen.
-    pub fn is_fullscreen(&self, id: SurfaceId) -> bool {
+    /// What a window is like now. Everything is `false` until the compositor said something, and for
+    /// other surfaces.
+    pub fn window_state(&self, id: SurfaceId) -> WindowState {
         let surface = self.state.surfaces.get(&id);
-        surface.is_some_and(|surface| surface.is_fullscreen)
+        surface.map(|surface| surface.state).unwrap_or_default()
+    }
+
+    /// Asks for a window that fills the screen except for panels, or for the size that it had before.
+    pub fn set_maximized(&self, id: SurfaceId, maximized: bool) {
+        match self.window(id) {
+            Some(window) if maximized => window.set_maximized(),
+            Some(window) => window.unset_maximized(),
+            None => {}
+        }
+    }
+
+    /// Asks to hide the window until somebody wants it back.
+    pub fn minimize(&self, id: SurfaceId) {
+        if let Some(window) = self.window(id) {
+            window.set_minimized();
+        }
+    }
+
+    /// Lets the window follow the pointer until the button goes up. The button must have been pressed
+    /// on this window, or nothing happens.
+    pub fn start_move(&self, id: SurfaceId) {
+        if let Some((window, press)) = self.pressed(id) {
+            window.move_(&press.seat, press.serial);
+        }
+    }
+
+    /// Shows the menu that the compositor has for windows, at a place from the corner of the window. It
+    /// needs a button or a key that was pressed on this window.
+    pub fn show_window_menu(&self, id: SurfaceId, place: (i32, i32)) {
+        if let Some((window, press)) = self.pressed(id) {
+            window.show_window_menu(&press.seat, press.serial, place);
+        }
+    }
+
+    /// Asks to bring a window forward. The compositor decides whether somebody is disturbed by this,
+    /// and may only mark the window. What somebody did last in this application counts for it.
+    pub fn activate(&self, id: SurfaceId) {
+        let Some(all) = &self.state.activation else {
+            return;
+        };
+        let token = all.get_activation_token(&self.queue.handle(), Wanted(id));
+        if let Some(press) = &self.state.seats.last_press {
+            token.set_serial(press.serial, &press.seat);
+            if let Some(surface) = self.state.surfaces.get(&press.window) {
+                token.set_surface(surface.wl());
+            }
+        }
+        token.commit();
+    }
+
+    /// Shows the first window with the permission of whoever started the program. A session tells it in
+    /// `XDG_ACTIVATION_TOKEN`, which [`Wayland::connect`] knows.
+    pub fn use_token(&mut self, token: String) {
+        self.token = Some(token);
+    }
+
+    fn pressed(&self, id: SurfaceId) -> Option<(&Window, &Press)> {
+        let press = self.state.seats.last_press.as_ref();
+        self.window(id)
+            .zip(press.filter(|press| press.window == id))
     }
 
     fn window(&self, id: SurfaceId) -> Option<&Window> {
-        match &self.state.surfaces.get(&id)?.role {
-            Role::Window(window) => Some(window),
-            Role::Popup(_) | Role::Other(..) => None,
-        }
+        self.state.surfaces.get(&id)?.toplevel()
     }
 
     /// The size and scale for the next picture, if this is a good moment to draw one.
@@ -425,7 +533,14 @@ impl Wayland {
             return Ok(());
         };
         let compositor = &self.state.seats.compositor;
-        surface.draw(frame, &self.state.shm, compositor, &handle, paint)
+        surface.draw(frame, &self.state.shm, compositor, &handle, paint)?;
+        // The compositor ignores it for a window that it does not show yet.
+        if let (Some(_), Some(all)) = (surface.toplevel(), &self.state.activation)
+            && let Some(token) = self.token.take()
+        {
+            all.activate(sendable(&token), surface.wl());
+        }
+        Ok(())
     }
 
     /// Says that there is nothing to draw. The compositor may still wait for an answer.
@@ -610,6 +725,13 @@ impl Reading {
 }
 
 impl Surface {
+    fn toplevel(&self) -> Option<&Window> {
+        match &self.role {
+            Role::Window(window) => Some(window),
+            Role::Popup(_) | Role::Other(..) => None,
+        }
+    }
+
     /// The compositor chose a size, or left some of it to the application.
     pub(crate) fn configure(
         &mut self,
@@ -641,12 +763,26 @@ impl WindowHandler for State {
         configure: WindowConfigure,
         _: u32,
     ) {
-        let is_forced =
-            configure.is_fullscreen() || configure.is_maximized() || configure.is_tiled();
-        if let Some((_, surface)) = self.find(|surface| is_window(surface, window)) {
-            surface.is_fullscreen = configure.is_fullscreen();
-            surface.is_forced = is_forced;
-            surface.configure(configure.new_size, !is_forced);
+        let Some((id, surface)) = self.find(|surface| is_window(surface, window)) else {
+            return;
+        };
+        let nobody_draws_it = configure.decoration_mode == DecorationMode::Client;
+        surface.has_own_frame = surface.wants_own_frame || nobody_draws_it;
+        let can = |what| configure.capabilities.contains(what);
+        let state = WindowState {
+            active: configure.is_activated(),
+            maximized: configure.is_maximized(),
+            fullscreen: configure.is_fullscreen(),
+            // One edge is enough. The toolkit wants all four.
+            tiled: configure.state.intersects(Told::TILED),
+            needs_frame: surface.has_own_frame && !configure.is_fullscreen(),
+            can_maximize: surface.is_resizable && can(WindowManagerCapabilities::MAXIMIZE),
+            can_minimize: can(WindowManagerCapabilities::MINIMIZE),
+        };
+        let is_other = std::mem::replace(&mut surface.state, state) != state;
+        surface.configure(configure.new_size, !surface.is_forced());
+        if is_other {
+            self.events.push(Event::StateChanged(id, state));
         }
     }
 }
@@ -660,6 +796,23 @@ impl State {
         let mut all = self.surfaces.iter();
         all.find(|(_, surface)| surface.wl() == wl)
             .map(|(id, _)| *id)
+    }
+
+    /// Which edge of a window is at a place next to it, and the shape of the pointer there.
+    pub(crate) fn edge_at(
+        &self,
+        id: SurfaceId,
+        place: (f64, f64),
+    ) -> Option<(ResizeEdge, CursorIcon)> {
+        self.surfaces.get(&id)?.edge_at(place)
+    }
+
+    /// Lets the size of a window follow the pointer until the button goes up.
+    pub(crate) fn start_resize(&self, id: SurfaceId, edge: ResizeEdge, seat: &WlSeat, serial: u32) {
+        let surface = self.surfaces.get(&id);
+        if let Some(window) = surface.and_then(Surface::toplevel) {
+            window.resize(seat, serial, edge);
+        }
     }
 
     /// The window that a popup belongs to in the end. Another surface belongs to itself.
@@ -735,6 +888,28 @@ impl ProvidesRegistryState for State {
     registry_handlers![OutputState, SeatState];
 }
 
+/// Waits for the permission to bring this window forward.
+struct Wanted(SurfaceId);
+
+impl Dispatch2<XdgActivationTokenV1, State> for Wanted {
+    fn event(
+        &self,
+        state: &mut State,
+        own: &XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        _: &Connection,
+        _: &QueueHandle<State>,
+    ) {
+        let xdg_activation_token_v1::Event::Done { token } = event else {
+            return;
+        };
+        own.destroy();
+        if let (Some(all), Some(surface)) = (&state.activation, state.surfaces.get(&self.0)) {
+            all.activate(token, surface.wl());
+        }
+    }
+}
+
 /// For objects that never say anything.
 pub(crate) struct Ignored;
 
@@ -761,6 +936,9 @@ ignore! {
     ExtBackgroundEffectManagerV1, ext_background_effect_manager_v1::Event;
     ExtBackgroundEffectSurfaceV1, ext_background_effect_surface_v1::Event;
     ZwpTextInputManagerV3, zwp_text_input_manager_v3::Event;
+    XdgActivationV1, xdg_activation_v1::Event;
+    XdgWmDialogV1, xdg_wm_dialog_v1::Event;
+    XdgDialogV1, xdg_dialog_v1::Event;
 }
 
 delegate_registry!(State);

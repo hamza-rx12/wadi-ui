@@ -5,13 +5,13 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use wadi_ui_core::{Input, MAX_PIXELS, Tree, View, Viewport};
-use wadi_ui_wayland::{MonitorId, SurfaceId};
+use wadi_ui_core::{Derived, Input, MAX_PIXELS, Signal, Tree, View, Viewport};
+use wadi_ui_wayland::{MonitorId, SurfaceId, WindowOptions, WindowState};
 
 use crate::app::WeakApp;
 use crate::popup::Popup;
-use crate::timers::Call;
-use crate::{App, Counters};
+use crate::timers::{Call, run};
+use crate::{App, Counters, WindowError};
 
 /// A window. A clone is the same window.
 ///
@@ -37,6 +37,10 @@ pub(crate) struct Shown {
     #[cfg(feature = "gpu")]
     pub(crate) gpu: RefCell<crate::gpu::Choice>,
     pub(crate) popup: Option<Popup>,
+    /// The window that a dialog belongs to.
+    pub(crate) owner: Option<Rc<Shown>>,
+    title: Signal<String>,
+    pub(crate) state: Signal<WindowState>,
     pub(crate) on_close: RefCell<Option<Call>>,
     pub(crate) on_closed: RefCell<Vec<Box<dyn FnOnce()>>>,
 }
@@ -56,7 +60,14 @@ impl Shown {
 }
 
 impl Window {
-    pub(crate) fn new(app: &App, id: SurfaceId, size: (u32, u32), popup: Option<Popup>) -> Self {
+    pub(crate) fn new(
+        app: &App,
+        id: SurfaceId,
+        size: (u32, u32),
+        title: &str,
+        popup: Option<Popup>,
+        owner: Option<Rc<Shown>>,
+    ) -> Self {
         let viewport = first_viewport(size);
         Self {
             app: app.clone(),
@@ -72,6 +83,9 @@ impl Window {
                 #[cfg(feature = "gpu")]
                 gpu: RefCell::default(),
                 popup,
+                owner,
+                title: app.signal(title.to_owned()),
+                state: app.signal(WindowState::default()),
                 on_close: RefCell::new(None),
                 on_closed: RefCell::new(Vec::new()),
             }),
@@ -108,6 +122,18 @@ impl Window {
     pub fn set_title(&self, title: &str) {
         self.app
             .with_backend(|wayland| wayland.set_title(self.shown.id, title));
+        self.shown.title.set(title.to_owned());
+    }
+
+    /// What title bars and window lists show.
+    pub fn title(&self) -> Derived<String> {
+        Derived::from(&self.shown.title)
+    }
+
+    /// What the window is like now, such as whether it has to draw its own title bar. Bindings that
+    /// read this follow.
+    pub fn state(&self) -> Derived<WindowState> {
+        Derived::from(&self.shown.state)
     }
 
     /// Chooses when the GPU draws this window. It counts from the next frame.
@@ -131,10 +157,49 @@ impl Window {
 
     /// Whether the window is as large as the screen.
     pub fn is_fullscreen(&self) -> bool {
-        let is_it = self
-            .app
-            .with_backend(|wayland| wayland.is_fullscreen(self.shown.id));
-        is_it.unwrap_or(false)
+        self.shown.state.with(|state| state.fullscreen)
+    }
+
+    /// Asks for a window that fills the screen except for panels, or for the size that it had before.
+    pub fn set_maximized(&self, maximized: bool) {
+        self.app
+            .with_backend(|wayland| wayland.set_maximized(self.shown.id, maximized));
+    }
+
+    /// Asks to hide the window until somebody wants it back.
+    pub fn minimize(&self) {
+        self.app
+            .with_backend(|wayland| wayland.minimize(self.shown.id));
+    }
+
+    /// Lets the window follow the pointer until the button goes up. Call it from a function for
+    /// [`Event::Press`](crate::Event::Press) or [`Event::Move`](crate::Event::Move), while a button
+    /// is held. The element then gets [`Event::Cancel`](crate::Event::Cancel).
+    pub fn start_move(&self) {
+        self.app
+            .with_backend(|wayland| wayland.start_move(self.shown.id));
+    }
+
+    /// Shows the menu that the compositor has for windows, at a place from the corner of this one. Call
+    /// it from a function for a button or a key.
+    pub fn show_window_menu(&self, x: f32, y: f32) {
+        let place = (x.round() as i32, y.round() as i32);
+        self.app
+            .with_backend(|wayland| wayland.show_window_menu(self.shown.id, place));
+    }
+
+    /// Asks to bring the window forward. The compositor decides whether this would disturb somebody,
+    /// and may only mark the window. What somebody did last in this application counts for it.
+    pub fn activate(&self) {
+        self.app
+            .with_backend(|wayland| wayland.activate(self.shown.id));
+    }
+
+    /// Opens a dialog: a window that belongs to this one and has to be answered first. Until it is
+    /// closed, this window takes no input, and a click on it brings the dialog forward. It closes
+    /// together with this window.
+    pub fn open_dialog(&self, options: &WindowOptions) -> Result<Self, WindowError> {
+        self.app.open_dialog(&self.shown, options)
     }
 
     /// Runs a function when somebody wants to close the window. The window then stays open until
@@ -168,6 +233,16 @@ impl Window {
         self.shown.has_blur.set(blur);
         self.app
             .with_backend(|wayland| wayland.set_blur(self.shown.id, blur));
+    }
+
+    /// Does the same as the button of a title bar: it runs the function of [`Window::on_close`], or
+    /// closes the window if there is none.
+    pub fn ask_to_close(&self) {
+        let ask = self.shown.on_close.borrow().clone();
+        match ask {
+            Some(ask) => run(&ask),
+            None => self.close(),
+        }
     }
 
     /// Closes the window, and the popups that belong to it. Its elements are gone then.

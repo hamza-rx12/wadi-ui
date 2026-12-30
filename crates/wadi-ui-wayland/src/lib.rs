@@ -25,7 +25,7 @@ pub use connection::{Event, Reading, SurfaceId, Wayland};
 pub use error::WaylandError;
 pub use monitor::{Monitor, MonitorId};
 pub use popup::{PopupPlace, Side};
-pub use role::{RoleEvent, SurfaceRole, WindowOptions};
+pub use role::{RoleEvent, SurfaceRole, WindowOptions, WindowState};
 /// The version of the library whose types [`SurfaceRole`] uses.
 pub use wayland_client;
 /// What [`SurfaceRole::adopt_popup`] gets.

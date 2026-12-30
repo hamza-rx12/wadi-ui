@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use smithay_client_toolkit::compositor::{CompositorState, Region, Surface as OwnedSurface};
 use smithay_client_toolkit::dispatch2::Dispatch2;
+use smithay_client_toolkit::seat::pointer::CursorIcon;
 use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::shell::xdg::XdgSurface as _;
 use smithay_client_toolkit::shell::xdg::popup::Popup;
@@ -19,15 +20,23 @@ use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1:
     self, WpFractionalScaleV1,
 };
 use wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport;
+use wayland_protocols::xdg::dialog::v1::client::xdg_dialog_v1::XdgDialogV1;
 use wayland_protocols::xdg::shell::client::xdg_surface::XdgSurface;
+use wayland_protocols::xdg::shell::client::xdg_toplevel::ResizeEdge;
 
 use crate::buffer::Buffer;
 use crate::connection::State;
-use crate::{SurfaceId, SurfaceRole, WaylandError};
+use crate::{SurfaceId, SurfaceRole, WaylandError, WindowState};
 
 /// A compositor normally reads one picture, and can have the next one waiting. If it holds more,
 /// drawing waits for it.
 const MAX_BUFFERS: usize = 3;
+
+/// The part of the shadow that changes the size of a window, in logical pixels.
+const GRIP: u32 = 8;
+
+/// So far from a corner, both sides follow.
+const CORNER: f64 = 16.0;
 
 /// The unit of `wp_fractional_scale_v1`: a scale of 1.
 const WHOLE: u32 = 120;
@@ -60,11 +69,18 @@ pub(crate) struct Surface {
     pub(crate) own_size: (u32, u32),
     /// The last valid combination of size and scale.
     viewport: Viewport,
-    pub(crate) is_fullscreen: bool,
-    /// The compositor chose the size alone, because the window fills some part of the screen.
-    pub(crate) is_forced: bool,
+    /// What the compositor said about a window.
+    pub(crate) state: WindowState,
     /// The application draws the frame, and a shadow around it.
     pub(crate) has_own_frame: bool,
+    /// The application wants to do this even if the compositor offers a frame.
+    pub(crate) wants_own_frame: bool,
+    /// Somebody can choose another size at the edges.
+    pub(crate) is_resizable: bool,
+    /// Whether it was ever said which part of the picture is the window. It has to go on then.
+    has_geometry: bool,
+    /// Marks a window as one that has to be answered before the one below it.
+    pub(crate) dialog: Option<XdgDialogV1>,
     /// Without this, the pointer goes through.
     pub(crate) takes_input: bool,
     /// The window that a popup belongs to, also over other popups.
@@ -131,9 +147,12 @@ impl Surface {
             size,
             own_size: size,
             viewport,
-            is_fullscreen: false,
-            is_forced: false,
+            state: WindowState::default(),
             has_own_frame: false,
+            wants_own_frame: false,
+            is_resizable: false,
+            has_geometry: false,
+            dialog: None,
             takes_input: true,
             window: None,
             has_grab: false,
@@ -177,6 +196,50 @@ impl Surface {
     /// one.
     pub(crate) fn shown_size(&self) -> (u32, u32) {
         self.outline.size
+    }
+
+    /// The compositor chose the size alone, because the window fills some part of the screen.
+    pub(crate) fn is_forced(&self) -> bool {
+        let state = self.state;
+        state.fullscreen || state.maximized || state.tiled
+    }
+
+    /// How far the edges that change the size reach out of the window: left, top, right, bottom.
+    fn grips(&self) -> [u32; 4] {
+        let has_any = self.has_own_frame && self.is_resizable && !self.is_forced();
+        let margin = self.outline.margin;
+        let sides = [margin.left, margin.top, margin.right, margin.bottom];
+        sides.map(|side| if has_any { side.min(GRIP) } else { 0 })
+    }
+
+    /// Which edge is at a place next to the window, and the shape of the pointer there.
+    pub(crate) fn edge_at(&self, (x, y): (f64, f64)) -> Option<(ResizeEdge, CursorIcon)> {
+        if self.grips() == [0; 4] {
+            return None;
+        }
+        let Outline { margin, size, .. } = self.outline;
+        let (x, y) = (x - f64::from(margin.left), y - f64::from(margin.top));
+        let (width, height) = (f64::from(size.0), f64::from(size.1));
+        let is_inside = x >= 0.0 && y >= 0.0 && x < width && y < height;
+        if is_inside {
+            return None;
+        }
+        // In a very small window, each corner gets half of the side.
+        let near = |at: f64, length: f64| {
+            let corner = CORNER.min(length / 2.0);
+            (at < corner, at >= length - corner)
+        };
+        let ((is_left, is_right), (is_top, is_bottom)) = (near(x, width), near(y, height));
+        Some(match (is_left, is_right, is_top, is_bottom) {
+            (true, _, true, _) => (ResizeEdge::TopLeft, CursorIcon::NwResize),
+            (true, _, _, true) => (ResizeEdge::BottomLeft, CursorIcon::SwResize),
+            (_, true, true, _) => (ResizeEdge::TopRight, CursorIcon::NeResize),
+            (_, true, _, true) => (ResizeEdge::BottomRight, CursorIcon::SeResize),
+            _ if x < 0.0 => (ResizeEdge::Left, CursorIcon::WResize),
+            _ if x >= width => (ResizeEdge::Right, CursorIcon::EResize),
+            _ if y < 0.0 => (ResizeEdge::Top, CursorIcon::NResize),
+            _ => (ResizeEdge::Bottom, CursorIcon::SResize),
+        })
     }
 
     /// Takes effect with the next commit, which it asks for.
@@ -315,7 +378,8 @@ impl Surface {
         let Outline { margin, size, .. } = self.outline;
         let (left, top) = (margin.left as i32, margin.top as i32);
         let (width, height) = (size.0 as i32, size.1 as i32);
-        if self.has_own_frame
+        self.has_geometry |= self.has_own_frame;
+        if self.has_geometry
             && let Some(xdg) = self.xdg_surface()
         {
             xdg.set_window_geometry(left, top, width, height);
@@ -325,7 +389,8 @@ impl Surface {
             .then(|| Region::new(compositor).ok())
             .flatten();
         if let Some(region) = region.as_ref().filter(|_| self.takes_input) {
-            region.add(left, top, width, height);
+            let [w, n, e, s] = self.grips().map(|grip| grip as i32);
+            region.add(left - w, top - n, width + w + e, height + n + s);
         }
         self.wl()
             .set_input_region(region.as_ref().map(Region::wl_region));
@@ -362,6 +427,9 @@ impl Drop for Surface {
         }
         if let Some(blur) = &self.blur {
             blur.destroy();
+        }
+        if let Some(dialog) = &self.dialog {
+            dialog.destroy();
         }
     }
 }

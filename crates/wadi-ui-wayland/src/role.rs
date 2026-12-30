@@ -25,9 +25,11 @@ pub struct WindowOptions {
     pub max_size: Option<(u32, u32)>,
     /// Whether the window begins as large as the screen.
     pub fullscreen: bool,
-    /// Whether the application draws the frame, and no title bar is wanted. The shadow of the
-    /// root then lies around the window, except while the window fills the screen or a part of
-    /// it.
+    /// Whether the application draws the frame even if the compositor offers one. Without this it
+    /// has to only where [`WindowState::needs_frame`] says so.
+    ///
+    /// The shadow of the root then lies around the window, except while the window fills the screen
+    /// or a part of it. The part of the shadow next to the window changes its size.
     pub own_frame: bool,
 }
 
@@ -58,6 +60,25 @@ impl WindowOptions {
         let max = max.map(|size| (above(size.0, width), above(size.1, height)));
         [min, max]
     }
+}
+
+/// What a window is like now. The compositor decides this.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct WindowState {
+    /// Whether it is the one that somebody uses.
+    pub active: bool,
+    /// Whether it fills the screen, except for panels.
+    pub maximized: bool,
+    /// Whether it fills the whole screen.
+    pub fullscreen: bool,
+    /// Whether it lies against an edge of the screen or another window.
+    pub tiled: bool,
+    /// Whether nobody else draws a title bar and a frame. It can change while the window is open.
+    pub needs_frame: bool,
+    /// Whether [`Wayland::set_maximized`](crate::Wayland::set_maximized) does something.
+    pub can_maximize: bool,
+    /// Whether [`Wayland::minimize`](crate::Wayland::minimize) does something.
+    pub can_minimize: bool,
 }
 
 /// A text as the protocol can carry it: without zero bytes, and not too long for a message.

@@ -80,7 +80,7 @@ impl Shown {
     }
 
     /// Whether this is `other`, or a popup of it, or of one of its popups.
-    fn belongs_to(&self, other: &Self) -> bool {
+    pub(crate) fn belongs_to(&self, other: &Self) -> bool {
         self.id == other.id
             || self
                 .popup
@@ -110,7 +110,14 @@ impl Window {
             place: Cell::new(None),
         };
         // It gets its size and scale when it is placed.
-        let window = Self::new(app, id.unwrap_or(self.shown.id), (1, 1), Some(popup));
+        let window = Self::new(
+            app,
+            id.unwrap_or(self.shown.id),
+            (1, 1),
+            "",
+            Some(popup),
+            None,
+        );
         if id.is_none() || !self.is_open() {
             window.shown.is_open.set(false);
             return window;
@@ -157,8 +164,23 @@ impl App {
         }
     }
 
-    /// Finds out for which window an input is while menus are open. `None` means for nobody.
+    /// Finds out for which window an input is while menus or dialogs are open. `None` means for nobody.
     pub(crate) fn meant_for(&self, window: Rc<Shown>, input: &Input) -> Option<Rc<Shown>> {
+        if let Some(dialog) = self.dialog_of(&window) {
+            return match input {
+                // Something that began before must be able to end.
+                Input::PointerLeave
+                | Input::ButtonUp(_)
+                | Input::KeyUp(_)
+                | Input::Modifiers(_)
+                | Input::Active(_) => Some(window),
+                Input::ButtonDown(..) => {
+                    self.with_backend(|wayland| wayland.activate(dialog.id));
+                    None
+                }
+                _ => None,
+            };
+        }
         let Some(top) = self.top_popup() else {
             return Some(window);
         };

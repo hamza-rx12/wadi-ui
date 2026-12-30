@@ -8,7 +8,7 @@ use std::os::unix::net::UnixStream;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use wadi_ui_core::{BindingError, Derived, FontError, Fonts, Runtime, Signal, View};
+use wadi_ui_core::{BindingError, Derived, FontError, Fonts, Input, Runtime, Signal, View};
 use wadi_ui_wayland::{Monitor, SurfaceId, SurfaceRole, Wayland, WindowOptions};
 
 use crate::events::Events;
@@ -104,7 +104,34 @@ impl App {
 
     /// Opens a window. It shows up in [`App::run`]. The first one connects to the compositor.
     pub fn open(&self, options: &WindowOptions) -> Result<Window, WindowError> {
-        self.show(options.size, |wayland| wayland.open_window(options))
+        let open = |wayland: &mut Wayland| wayland.open_window(options, None);
+        self.show(options.size, &options.title, None, open)
+    }
+
+    pub(crate) fn open_dialog(
+        &self,
+        owner: &Rc<Shown>,
+        options: &WindowOptions,
+    ) -> Result<Window, WindowError> {
+        if !owner.is_open.get() {
+            return Err(
+                wadi_ui_wayland::WaylandError::Role("the window is closed".to_owned()).into(),
+            );
+        }
+        let open = |wayland: &mut Wayland| wayland.open_window(options, Some(owner.id));
+        let dialog = self.show(options.size, &options.title, Some(Rc::clone(owner)), open)?;
+        // Nothing below looks as if it could be used.
+        owner.inputs.borrow_mut().push(Input::PointerLeave);
+        Ok(dialog)
+    }
+
+    /// The dialog that has to be answered before this window, or before the one that a popup belongs to.
+    pub(crate) fn dialog_of(&self, window: &Rc<Shown>) -> Option<Rc<Shown>> {
+        let mut windows = self.windows().into_iter().rev();
+        windows.find(|dialog| {
+            let owner = dialog.owner.as_ref();
+            owner.is_some_and(|owner| window.belongs_to(owner))
+        })
     }
 
     /// Opens a surface with a role that this library does not know, such as a panel. Everything
@@ -114,16 +141,19 @@ impl App {
         role: impl SurfaceRole + 'static,
         size: (u32, u32),
     ) -> Result<Window, WindowError> {
-        self.show(size, |wayland| wayland.open_with_role(Box::new(role), size))
+        let open = |wayland: &mut Wayland| wayland.open_with_role(Box::new(role), size);
+        self.show(size, "", None, open)
     }
 
     fn show(
         &self,
         size: (u32, u32),
+        title: &str,
+        owner: Option<Rc<Shown>>,
         open: impl FnOnce(&mut Wayland) -> Result<SurfaceId, wadi_ui_wayland::WaylandError>,
     ) -> Result<Window, WindowError> {
         let id = open(&mut *self.connect()?)?;
-        let window = Window::new(self, id, size, None);
+        let window = Window::new(self, id, size, title, None, owner);
         self.add_window(&window);
         Ok(window)
     }
@@ -218,6 +248,9 @@ impl App {
         // The compositor wants them to go first.
         while let Some(popup) = self.popups_of(window.id) {
             self.close(&popup);
+        }
+        while let Some(dialog) = self.dialog_of(window) {
+            self.close(&dialog);
         }
         let on_close = window.on_close.borrow_mut().take();
         let mut windows = self.events.windows.borrow_mut();

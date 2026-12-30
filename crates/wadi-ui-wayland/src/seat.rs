@@ -56,7 +56,27 @@ struct Mouse {
     /// The surface that the pointer is over.
     on: Option<SurfaceId>,
     /// The compositor forgets it whenever the pointer enters a surface.
-    cursor: Option<Cursor>,
+    cursor: Option<CursorIcon>,
+    /// The pointer is on the edge that changes the size of a window. The application does not know.
+    is_on_edge: bool,
+    /// How many buttons went down inside of the window.
+    held: u32,
+}
+
+impl Mouse {
+    fn show(&mut self, connection: &Connection, icon: CursorIcon) {
+        if self.cursor != Some(icon) {
+            self.cursor = Some(icon);
+            // A theme without this shape is no reason to stop. The old one stays.
+            let _ = self.pointer.set_cursor(connection, icon);
+        }
+    }
+
+    fn leave(&mut self) {
+        self.on = None;
+        self.is_on_edge = false;
+        self.held = 0;
+    }
 }
 
 struct Keyboard {
@@ -95,8 +115,10 @@ impl Seats {
     /// A surface is about to go. The compositor does not say so for pointers and keyboards.
     pub(crate) fn forget(&mut self, surface: SurfaceId) {
         for seat in &mut self.seats {
-            if let Some(mouse) = &mut seat.pointer {
-                mouse.on = mouse.on.filter(|on| *on != surface);
+            if let Some(mouse) = &mut seat.pointer
+                && mouse.on == Some(surface)
+            {
+                mouse.leave();
             }
             if let Some(keyboard) = &mut seat.keyboard
                 && keyboard.on == Some(surface)
@@ -128,12 +150,8 @@ impl Seats {
             .seats
             .iter_mut()
             .filter_map(|seat| seat.pointer.as_mut());
-        for mouse in mice.filter(|mouse| mouse.on == Some(on)) {
-            if mouse.cursor != Some(cursor) {
-                mouse.cursor = Some(cursor);
-                // A theme without this shape is no reason to stop. The old one stays.
-                let _ = mouse.pointer.set_cursor(connection, icon(cursor));
-            }
+        for mouse in mice.filter(|mouse| mouse.on == Some(on) && !mouse.is_on_edge) {
+            mouse.show(connection, icon(cursor));
         }
     }
 
@@ -221,6 +239,8 @@ impl SeatHandler for State {
                         pointer,
                         on: None,
                         cursor: None,
+                        is_on_edge: false,
+                        held: 0,
                     });
                 }
             }
@@ -276,7 +296,7 @@ impl SeatHandler for State {
 impl PointerHandler for State {
     fn pointer_frame(
         &mut self,
-        _: &Connection,
+        connection: &Connection,
         _: &QueueHandle<Self>,
         pointer: &WlPointer,
         events: &[PointerEvent],
@@ -284,6 +304,7 @@ impl PointerHandler for State {
         for event in events {
             let id = self.id(&event.surface);
             let window = id.and_then(|id| self.window_of(id));
+            let edge = id.and_then(|id| self.edge_at(id, event.position));
             let mut mice = self.seats.seats.iter_mut();
             let mouse = mice.find_map(|seat| {
                 let mouse = seat.pointer.as_mut()?;
@@ -306,22 +327,52 @@ impl PointerHandler for State {
                     window,
                 });
             }
+            if let PointerEventKind::Enter { .. } = event.kind {
+                mouse.leave();
+                mouse.on = Some(id);
+                mouse.cursor = None;
+            }
+            // While a button is held, everything belongs to the place where it went down.
+            let edge = edge.filter(|_| mouse.held == 0);
+            if let Some((edge, icon)) = edge {
+                match event.kind {
+                    PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                        let was_inside = !std::mem::replace(&mut mouse.is_on_edge, true);
+                        mouse.show(connection, icon);
+                        if was_inside {
+                            self.events.push(Event::Input(id, Input::PointerLeave));
+                        }
+                        continue;
+                    }
+                    PointerEventKind::Press { button, serial, .. } if button == BTN_LEFT => {
+                        let seat = seat.clone();
+                        self.start_resize(id, edge, &seat, serial);
+                        continue;
+                    }
+                    PointerEventKind::Leave { .. } => {}
+                    _ => continue,
+                }
+            }
             let (x, y) = event.position;
             let input = match event.kind {
-                PointerEventKind::Enter { .. } => {
-                    mouse.on = Some(id);
-                    mouse.cursor = None;
+                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                    if std::mem::take(&mut mouse.is_on_edge) {
+                        mouse.cursor = None;
+                    }
                     Input::PointerMove { x, y }
                 }
                 PointerEventKind::Leave { .. } => {
-                    mouse.on = None;
+                    mouse.leave();
                     Input::PointerLeave
                 }
-                PointerEventKind::Motion { .. } => Input::PointerMove { x, y },
                 PointerEventKind::Press { button, time, .. } => {
+                    mouse.held += 1;
                     Input::ButtonDown(name(button), Duration::from_millis(time.into()))
                 }
-                PointerEventKind::Release { button, .. } => Input::ButtonUp(name(button)),
+                PointerEventKind::Release { button, .. } => {
+                    mouse.held = mouse.held.saturating_sub(1);
+                    Input::ButtonUp(name(button))
+                }
                 PointerEventKind::Axis {
                     time,
                     horizontal,
