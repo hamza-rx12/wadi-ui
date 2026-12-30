@@ -123,7 +123,7 @@ There is one exception, agreed on 30 December 2026. Desktops tell only on D-Bus 
 ## What being general-purpose adds
 
 - **Title bars.** GNOME [does not draw them for apps](https://discourse.gnome.org/t/proper-way-to-render-window-decorations-on-wayland-for-non-gtk-apps/6734), so wadi-ui must. Since U13, `Theme::frame` does, and only where the compositor does not.
-- **Text editing, input methods, clipboard, drag and drop.** Since U11 all but drag and drop exist.
+- **Text editing, input methods, clipboard, drag and drop.** All exist since U13b.
   `parley` has a plain text editor, but only its shaped lines are used, see
   [roadmap.md](roadmap.md#decisions-in-u11).
 - **Accessibility.** Every element needs a role from the start, because adding this later means changing every widget. The system link uses D-Bus and stays optional.

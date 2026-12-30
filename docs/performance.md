@@ -494,6 +494,21 @@ the field is 400 wide. Two rounds with 300 letters each, with the processor limi
   about 3.6 ms for 16 KiB. Nobody looked closer at the rest yet. The painter goes through all
   letters of a text, also if few of them can be seen.
 
+Since U13b a field can have many lines. The same benchmark with 400 pixels of width in an area that scrolls,
+in the profile "power saver", which is why the first three rows are slower than above:
+
+| Text in the field | All lines are one command | Each line is one | Pixels drawn |
+| --- | --- | --- | --- |
+| One line with 20 Latin letters | 0.25 ms | 0.25 ms | 5,250 |
+| One line with 1,000 letters | 2.4 ms | 2.4 ms | 12,228 |
+| One line with 16 KiB | 34 ms | 33 ms | 12,228 |
+| 1,000 letters in 6 paragraphs | 2.9 ms | 0.39 ms | 9,840, before 255,152 |
+| 16 KiB in 101 paragraphs | 16 ms | 0.81 ms | 9,840, before 564,176 |
+| 16 KiB in one paragraph | 20 ms | 5.6 ms | 9,840, before 564,176 |
+
+- A letter shapes its paragraph and draws its line. Lines that are scrolled out of sight are no commands.
+- Fields with one line are as fast as before U13b.
+
 The notes example in a hidden session of Sway after one letter, second by second:
 
 | | Seconds 1 to 5 | Seconds 6 to 17 |
@@ -644,6 +659,21 @@ of 3 rounds in turns. The time runs from the start of the program until the comp
 - **The notes window is still above its limit of 12 MiB PSS.** On the same day, the example of U12 took 14.1. What
   is left are 5 MiB of code, 2.2 MiB of the Chinese font, 1 MiB for the picture, and memory of `fontconfig`.
 - The title bar, the dialog and the light and dark look add nothing that can be measured.
+
+## The notes example with text and files
+
+The example of U13b lets people write several lines and drop files. In turns with the one before, three rounds in
+a hidden Sway at scale 1.6, power saver:
+
+| | Before | U13b |
+| --- | --- | --- |
+| Until the window is shown | 46 to 58 ms | 46 to 48 ms |
+| PSS | 12.6 to 12.7 MiB | 12.9 MiB |
+| Private memory | 10.0 to 10.1 MiB | 10.2 MiB |
+| Wakeups in 3 s at rest | 0 | 0 |
+| The stripped program | 6.22 MB | 6.33 MB |
+
+- The limit is 12 MiB, so this is still over it.
 
 ## Building with Ui
 

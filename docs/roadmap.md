@@ -19,7 +19,9 @@ kept outside of this repository.
 | U12 | The GPU, only while it is worth it | Done |
 | U13 | Complete windows on every desktop | Done |
 
-After U13 came a friendlier API, `Ui`. U13b to U15 follow: writing several lines and dragging, accessibility, and the first release.
+| U13b | Writing several lines, and dragging | Done |
+
+Between U13 and U13b came a friendlier API, `Ui`. U14 and U15 follow: accessibility, and the first release.
 
 ## What works now
 
@@ -55,8 +57,10 @@ After U13 came a friendlier API, `Ui`. U13b to U15 follow: writing several lines
 - A list of the monitors that follows what is plugged in, and fullscreen on one of them.
 - Areas that scroll up and down by wheel, touchpad, keys and a scrollbar, and lists of any length that build
   only the rows that can be seen. The keys choose a row, and other items leave the view where it is.
-- A field for one line of text in every language, with the clipboard, undo, input methods, and keys
-  for accents. It can have a placeholder, a limit, a filter for letters, or hide a password.
+- A field for text in every language, with one line or many, with the clipboard, undo, input methods, and
+  keys for accents. It can have a placeholder, a limit, a filter for letters, or hide a password.
+- Files and text that are copied, pasted, dragged and dropped, inside of the application and between
+  applications.
 - Adding, moving and removing at any time. An old handle never points to a newer element.
 - A role and a name on every element. They are stored and nothing reads them yet.
 - Pictures in memory at any size and scale, with a clock that only the test moves.
@@ -654,6 +658,40 @@ given it another one. `Tree::unbind` now ends what a value replaces. Letters tha
 Ctrl+N, before the next frame, were lost, also in U13. Now what a function opened is there before the next
 key.
 
+## Decisions in U13b
+
+**Every paragraph is a layout of its own.** The first try gave the whole text to `parley`, as its own editor
+does. In Arabic that did not work: after Enter the cursor stayed on the line before, and the arrow keys got
+stuck. With one layout for each paragraph, `parley` never sees a line break, and the way from one line to the
+next is our own code. It has two more advantages. A letter shapes only its paragraph, and each paragraph has
+the direction of its own letters.
+
+**Each line is drawn by itself.** A letter in a text of 16 KiB took 16 ms at first, because the whole text was
+one command, and so it was painted again. Now it takes 0.8 ms. See [performance.md](performance.md#typing).
+
+**The field grows, and something else scrolls.** A field with its own scrollbar would be a second kind of
+scrolling, with its own keys and wheel. So a field with many lines is as high as its text, and belongs into an
+element that scrolls. That one follows the cursor.
+
+**One function for what is dropped and what is pasted.** `on_receive` gets both, and `on_give` is asked by a
+drag and by Ctrl+C. An application that supports dragging has a way by keyboard for free.
+
+**Files count before text.** Every file manager offers the paths as a text too. If a field took that, nobody could
+drop a picture on a page with text. But browsers offer links as a list of addresses, like files. So what arrives
+decides, and a link is a text.
+
+**Only copies.** A move means that the source deletes something after the target said that it is safe. That is
+where data gets lost, and no example needs it.
+
+**What the review found.** Links from a browser did nothing. A slider on something that can be dragged could not
+be used. A window behind a dialog that opened in the middle never heard that a drag was over. Whoever dropped
+something on a window that closed waited for an answer. A drag named the last key instead of the button, if
+somebody pressed one meanwhile, and a compositor refuses that. All of these have a test now.
+
+**What was seen on real compositors.** `something_is_dragged_on_a_real_compositor` drags files and text in hidden
+sessions of Sway, River and Wadi. In Sway, a picture and a word also went from one notes window into another
+one, which was another process.
+
 ## Dependencies
 
 All are maintained and under permissive licences, like everything they bring along. The
@@ -701,13 +739,20 @@ from `parley`, with the tables of Unicode, and from `resvg`. The feature `gpu` b
 - An element that leaves keeps its place in its parent. If the parent gets smaller and clips, it is cut
   off.
 - A shadow is most of the work for a small panel that slides, because it is computed again for each frame.
-- Touch, gestures, and drag and drop are missing.
-- A field has one line, one style and no spelling. Text in a label cannot be selected.
+- Touch and gestures are missing.
+- A field has one style and no spelling. Text in a label cannot be selected.
+- Dragging always copies. Selected text that is dragged to another place in the same field is there twice.
+- Nothing is shown beside the pointer during a drag. Only the target shows that it would take something.
+- While something is dragged, nothing scrolls at the edge of an area.
+- Only text and files can be exchanged, and no pictures from memory. Files from a sandbox such as Flatpak have
+  paths that others cannot open, because the portal for that is not used.
+- An empty line has the height of the main font. It grows when a letter of a higher font comes, such as Arabic.
+- The field with the focus keeps some KB for each of its paragraphs, until the focus goes.
 - A dead key shows nothing while it waits for its letter.
 - A text that comes from another application is pasted where the cursor is when it arrives. Letters
   that were typed meanwhile are before it.
-- Every letter shapes and paints the whole line again. With 1,000 letters that takes 2 ms, and with
-  the most that a field takes 29 ms at 2 GHz, so about two frames.
+- In a field with one line, every letter paints the whole line again. With 1,000 letters that takes 2 ms, and
+  with the most that a field takes 29 ms at 2 GHz, so about two frames. With many lines it is less than one.
 - If the application changes what somebody typed, such as to capital letters, nothing can be undone.
 - When the pointer selects beyond the side of a field, the line only moves on while the pointer moves.
 - The memory of a password is not overwritten when its field goes.
@@ -735,7 +780,7 @@ from `parley`, with the tables of Unicode, and from `resvg`. The feature `gpu` b
 - An SVG with a pattern is refused, and text in an SVG is missing.
 - Title bars, dialogs and edges were not tested on GNOME and KDE, only on Sway, River and Wadi. There is a
   [list](desktop-checklist.md) of what to try.
-- The notes window takes 13.2 MiB, and its limit is 12.
+- The notes window takes 13 MiB, and its limit is 12.
 - The buttons of a title bar have English names, cannot be reached with Tab, and are always on the right side.
 - A press on a title bar with a finger does nothing, like every touch.
 - A program that was started with permission to come forward passes `XDG_ACTIVATION_TOKEN` on to the programs

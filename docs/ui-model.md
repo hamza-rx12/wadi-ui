@@ -301,16 +301,49 @@ tree.focus(Some(field))?;
 - One character is what a reader sees as one, also if it has several code points. The cursor never
   stands inside of it, and Backspace deletes all of it.
 - Left and right are directions on the screen, also in Arabic. Ctrl jumps over words, and Shift
-  selects. The pointer selects letters, words with two clicks and everything with three.
+  selects. The pointer selects letters, words with two clicks and the whole paragraph with three.
 - What somebody selects can be pasted with the middle button, and what they copy with Ctrl+V. In
   `Headless`, `clipboard` and `set_clipboard` are the other application.
 - Text from an input method is underlined until it is finished. The signal only gets what is finished.
 - A function of the element comes before the field, so an application can take any key. The keys
   that a field does not need go on to parents and shortcuts.
-- A field does not grow with its text. A long line moves inside of it, so that the cursor can be seen.
+- A field with one line does not grow with its text. A long line moves inside of it, so that the cursor can be
+  seen.
+- With `many_lines`, Enter begins a new line and long lines wrap. The field is as high as its text. Put it
+  into an element that scrolls, and give it `grow`, so that a click below the text reaches it.
 
 A backend asks `View::take_requests` what a field wants from the clipboard, and tells the input
 method what `View::text_input` returns.
+
+## Copying, pasting and dragging
+
+Fields copy, paste and drag text by themselves. Everything else says what it takes and what it gives:
+
+```rust
+ui.column()
+    .on_receive(Kinds::FILES, move |content| {
+        if let Content::Files(paths) = content {
+            files.update(|files| files.extend(paths.iter().cloned()));
+        }
+    })
+    .background(|look: &Look, states: States| match states.dropping {
+        true => look.track,
+        false => look.surface,
+    });
+ui.image(Image::file(&path)).on_give(move || Some(vec![path.clone()].into()));
+```
+
+- `on_receive` gets what is dropped on the element, and what is pasted while it or something inside of it has
+  the focus. `on_give` is asked when somebody drags the element or presses Ctrl+C on it.
+- The innermost element that takes something gets it. Files go to an element that takes files, also if a field
+  is above it. Files are also a text with their paths, for everyone who takes only text.
+- `States::dropping` is `true` while something is over the element that would get it. In a field, a mark shows
+  where a text would land.
+- Something inside that reacts to a press, such as a button or a slider, does not start a drag.
+- What comes from another application comes later. It goes to its element also if the focus moved on.
+- In `Headless`, `drop_at` and `take_dragged` are the other application.
+
+A backend sends `Input::DragMove`, `DragLeave` and `Drop`, and answers `Request::Accept`, `Drop` and `Drag`.
 
 ## From a change to pixels
 
@@ -327,7 +360,7 @@ Each step runs only for elements that carry its mark.
 | Scroll position | - | -, except for new rows of a long list | what scrolls |
 | Size, padding, gap, clip | - | from the nearest part with a fixed size | what looks different |
 | Text, font | this label | from the nearest part with a fixed size | what looks different |
-| Text or cursor of a field | this line, if it changed | - | what looks different |
+| Text or cursor of a field | this paragraph, if it changed | only if it gets higher or lower | what looks different, line by line |
 | Order of children | - | from the nearest part with a fixed size | what looks different |
 | Same value again | - | - | nothing |
 
