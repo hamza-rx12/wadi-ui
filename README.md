@@ -43,7 +43,7 @@ You need Rust 1.101 and the development files of `libxkbcommon`.
 
 ## State
 
-Version 0.1 is not released, and there is no licence yet. The [roadmap](docs/roadmap.md) says what works, what is
+Version 0.1 is not released yet. The [roadmap](docs/roadmap.md) says what works, what is
 known to be missing, and what has to happen before a release.
 
 | Read | For |
@@ -53,3 +53,11 @@ known to be missing, and what has to happen before a release.
 | [architecture.md](docs/architecture.md) | What belongs here, and what does not |
 | [performance.md](docs/performance.md) | Measurements |
 | [AGENTS.md](AGENTS.md) | Working on wadi-ui |
+
+## Licence
+
+You may use wadi-ui under the [MIT licence](LICENSE-MIT) or the [Apache licence 2.0](LICENSE-APACHE), whichever you
+prefer. The fonts in `tests/fonts` are only for tests, and have [their own licence](tests/fonts/OFL.txt).
+
+Whatever you contribute on purpose, as the Apache licence defines it, comes under both licences too, without further
+conditions.

@@ -768,7 +768,7 @@ application would miss them, such as the font of a label or its alignment.
 **The guide is a test.** [guide.md](guide.md) builds a list of tasks in five steps. The tests compile the steps, and
 compare the last one with `examples/tasks.rs`, so it cannot become wrong unnoticed.
 
-**No licence and no release.** Both are decisions of the owner.
+**No release.** That is a decision of the owner.
 
 ## Decisions about memory after U15
 
@@ -784,11 +784,17 @@ the environment do the same. What else was tried is in the [measurements](perfor
 become known without a change of ours. It also fails for a crate that is no longer maintained. The exceptions are in
 `.cargo/audit.toml`, each with its reason.
 
+## The licence
+
+**MIT or Apache-2.0, whichever somebody prefers,** like Rust itself. MIT is short, and fits programs under version 2 of the
+GPL. Apache-2.0 also gives a permission for patents. Each crate links to both texts, so its package contains them. All
+dependencies have permissive licences too: these two, or Unicode-3.0, BSD, Zlib and ISC. `codespan-reporting` and
+`spirv` have only Apache-2.0. They come with the feature `gpu`.
+
 ## What blocks a release
 
 | What | Who can do it |
 | --- | --- |
-| **A licence.** There is no `LICENSE` file, and no `license` in the crates. Without one, nobody may use the code. All dependencies allow MIT, Apache-2.0 or both | The owner |
 | **The names on crates.io**, and `publish = false` in `Cargo.toml` | The owner |
 | **Somebody has to follow the guide** who does not know the project | A person whom the owner chooses |
 | **GNOME and KDE**, with the [list](desktop-checklist.md) | Somebody with these desktops |
