@@ -268,6 +268,16 @@ impl Soak {
         }
     }
 
+    /// Waits for something that wakes the loop by itself. If it does not, this sleeps for too long.
+    fn until(&self, is_so: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !is_so() {
+            self.app.turn(Some(Duration::from_secs(10))).unwrap();
+            // The program can be frozen for two seconds meanwhile, and the compositor for one.
+            assert!(start.elapsed() < Duration::from_secs(6), "nothing woke it");
+        }
+    }
+
     fn open(&mut self, random: &mut Random) {
         let size = (
             200 + random.below(700) as u32,
@@ -434,8 +444,7 @@ impl Soak {
                     let count = Rc::clone(&count);
                     move || count.set(count.get() + 1)
                 });
-                self.work(Duration::from_millis(60));
-                assert!(count.get() > 0);
+                self.until(|| count.get() > 3);
                 timer.stop();
             }
             1 => {
@@ -452,8 +461,7 @@ impl Soak {
                     })
                     .collect();
                 all.into_iter().for_each(|thread| thread.join().unwrap());
-                self.work(Duration::from_millis(30));
-                assert_eq!(heard.get(), 200);
+                self.until(|| heard.get() == 200);
             }
             2 => {
                 let other = App::without_system_fonts();
