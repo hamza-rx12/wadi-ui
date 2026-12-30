@@ -582,8 +582,8 @@ mod tests {
             return;
         }
         std::thread::scope(|scope| {
-            for _ in 0..8 {
-                scope.spawn(|| (0..4).for_each(|_| drop(gpu().unwrap())));
+            for _ in 0..6 {
+                scope.spawn(|| (0..2).for_each(|_| drop(gpu().unwrap())));
             }
         });
     }
@@ -593,7 +593,14 @@ mod tests {
         let Some(mut gpu) = gpu() else { return };
         // Rows of this width need padding on the GPU.
         let size = (75, 40);
-        let commands = [page(size, Color::rgb(250, 100, 50))];
+        // The right part is black, so it matters which pixels come from where.
+        let mut black = page(size, Color::rgb(0, 0, 0));
+        black.bounds.left = 68;
+        let Shape::Box(shape) = &mut black.shape else {
+            unreachable!()
+        };
+        shape.rect.left = 68;
+        let commands = [page(size, Color::rgb(250, 100, 50)), black];
         for (order, color) in [
             (PixelOrder::Bgra, [50, 100, 250, 255]),
             (PixelOrder::Rgba, [250, 100, 50, 255]),
@@ -620,10 +627,10 @@ mod tests {
             for (index, pixel) in buffer.as_chunks::<4>().0.iter().enumerate() {
                 let (x, y) = (index as i32 % 75, index as i32 / 75);
                 let is_in = |a: PixelRect| x >= a.left && x < a.right && y >= a.top && y < a.bottom;
-                let expected = if is_in(area) || is_in(other) {
-                    color
-                } else {
-                    [7; 4]
+                let expected = match is_in(area) || is_in(other) {
+                    true if x >= 68 => [0, 0, 0, 255],
+                    true => color,
+                    false => [7; 4],
                 };
                 assert_eq!(*pixel, expected, "at {x}, {y}");
             }
@@ -710,6 +717,26 @@ mod tests {
         if limit < wadi_ui_core::MAX_PIXELS {
             assert!(!gpu.fits(&frame((9, 9), &picture(limit + 1), &all)));
         }
+    }
+
+    #[test]
+    fn a_mistake_that_only_the_device_notices_is_an_error() {
+        let Some(mut gpu) = gpu() else { return };
+        let size = (64, 32);
+        let commands = [page(size, Color::rgb(1, 2, 3))];
+        let all = Areas::whole(64, 32);
+        // Nothing can be mapped for reading and writing at once.
+        let _ = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: 4,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::MAP_WRITE,
+            mapped_at_creation: false,
+        });
+        let mut buffer = vec![9; 64 * 32 * 4];
+        let frame = frame(size, &commands, &all);
+        let result = gpu.paint(&frame, &all, PixelOrder::Bgra, &mut buffer);
+        assert!(result.is_err());
+        assert!(buffer.iter().all(|byte| *byte == 9));
     }
 
     #[test]

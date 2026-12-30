@@ -23,6 +23,9 @@
 //! assert_eq!(picture.pixel(96, 0), Some([0, 0, 0, 0]));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! With the feature `gpu`, large pictures that keep moving are drawn by the GPU, see `UseGpu`. The
+//! drivers need Vulkan. If there is no GPU that works, everything looks the same.
 
 #![forbid(unsafe_code)]
 

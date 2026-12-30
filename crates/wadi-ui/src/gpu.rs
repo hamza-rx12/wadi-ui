@@ -155,9 +155,10 @@ impl Gpu {
         matches!(self.state, State::Ready(_))
     }
 
-    /// How long it stays after its last frame.
+    /// How long it stays after its last frame. It must not go between two frames, or it would start again
+    /// for each of them.
     pub(crate) fn keep(&mut self, kept: Duration) {
-        self.kept = kept;
+        self.kept = kept.max(BREAK);
     }
 
     /// Starts it, because pictures move soon.
@@ -342,6 +343,59 @@ mod tests {
         assert!(policy.wants_gpu(at(1270), LARGE, false));
         // The window rested. A small change after that is for the CPU.
         assert!(!policy.wants_gpu(at(3000), 10, false));
+    }
+
+    #[test]
+    fn only_what_is_drawn_again_of_moving_pictures_counts() {
+        use wadi_ui_core::{BoxShape, Command, Margin, PixelRect, Transform};
+        let rect = |left, right| PixelRect {
+            left,
+            top: 0,
+            right,
+            bottom: 100,
+        };
+        let picture = |rect| Shape::Image {
+            rect,
+            raster: None,
+            tint: None,
+        };
+        let page = Shape::Box(BoxShape {
+            rect: rect(0, 1000),
+            radius: 0.0,
+            background: crate::Color::rgb(1, 2, 3),
+            border: 0,
+            border_color: crate::Color::TRANSPARENT,
+        });
+        let turned = |shape, bounds| {
+            let mut command = Command::new(shape, bounds);
+            command.transform = Some(Arc::new(Transform([0.0, 1.0, -1.0, 0.0, 0.0, 0.0])));
+            command
+        };
+        let count = |commands: &[Command], areas: &[PixelRect]| {
+            let mut changed = Areas::default();
+            areas.iter().for_each(|area| changed.add(*area));
+            moving_pixels(&Frame {
+                width: 1000,
+                height: 100,
+                margin: Margin::default(),
+                radius: 0.0,
+                time: Duration::ZERO,
+                commands,
+                changed: &changed,
+            })
+        };
+        let all = [rect(0, 1000)];
+        let at_rest = Command::new(picture(rect(0, 500)), rect(0, 500));
+        assert_eq!(count(&[at_rest], &all), 0);
+        assert_eq!(count(&[turned(page, rect(0, 1000))], &all), 0);
+        let moving = [turned(picture(rect(0, 500)), rect(0, 500))];
+        assert_eq!(count(&moving, &all), 500 * 100);
+        assert_eq!(count(&moving, &[rect(490, 600)]), 10 * 100);
+        assert_eq!(count(&moving, &[rect(0, 30), rect(400, 500)]), 130 * 100);
+        assert_eq!(count(&moving, &[]), 0);
+        // Many of them in one place are not more than what changes there.
+        let many = [&moving[..], &moving, &moving].concat();
+        assert_eq!(count(&many, &[rect(0, 600)]), 600 * 100);
     }
 
     #[test]

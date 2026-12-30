@@ -188,9 +188,12 @@ fn a_lasting_motion_goes_to_the_gpu_and_leaves_it_at_the_end() {
 
     // It goes away with one wakeup, and does not come back by itself.
     assert!(pair.session.app.has_gpu());
-    let wakeups = pair.rest(Duration::from_millis(1100));
+    let (start, wakeups) = (Instant::now(), pair.session.app.wakeups());
+    let long = Duration::from_secs(4);
+    pair.session.app.turn(Some(long)).unwrap();
+    assert!(start.elapsed() < long / 2);
     assert!(!pair.session.app.has_gpu());
-    assert!(wakeups <= 1, "{wakeups} wakeups");
+    assert_eq!(pair.session.app.wakeups(), wakeups + 1);
     assert_eq!(pair.rest(Duration::from_millis(300)), 0);
     pair.compare();
 
@@ -256,8 +259,16 @@ fn an_announced_motion_is_on_the_gpu_from_its_first_frame() {
     assert_eq!(pair.gpu_frames(), 1);
     // If nothing moves, it goes away too.
     app.keep_gpu(Duration::ZERO);
-    pair.rest(Duration::from_millis(50));
+    pair.rest(Duration::from_millis(150));
     assert!(!app.has_gpu());
+    // But it stays from one frame to the next.
+    let before = pair.gpu_frames();
+    pair.turn_until("on the GPU", |pair| pair.gpu_frames() > before);
+    for degrees in 0..5 {
+        pair.turn(degrees as f32);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(pair.gpu_frames(), before + 6);
 }
 
 /// Runs itself again with settings that make the loader of Vulkan find nothing, or a driver that is no

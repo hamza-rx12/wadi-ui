@@ -274,7 +274,7 @@ impl App {
     }
 
     /// How long the GPU stays after its last frame. Starting it takes some energy, keeping it takes
-    /// memory. At first it is five seconds.
+    /// memory. At first it is five seconds, and at least it is a tenth of one.
     #[cfg(feature = "gpu")]
     pub fn keep_gpu(&self, after: Duration) {
         self.shared().painters.gpu.keep(after);
