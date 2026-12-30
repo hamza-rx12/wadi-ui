@@ -470,3 +470,60 @@ Measured in turns with U09, medians of 3 rounds, and of 4 for the memory:
   The notes window took 12.15 MiB, and 11.99 with U09.
 - About 70 faults were put into the scrolling code on purpose. The tests missed 23 at first. Four of
   these were in code that changed nothing, which is gone. Better tests notice the other 19.
+
+## Typing
+
+`taskset -c 0 cargo bench --bench typing`: from the moment at which a key can be read until the new picture is
+on its way to the compositor. The window has 2880x1800 pixels at scale 1.6 and 100 other labels, and
+the field is 400 wide. Two rounds with 300 letters each, with the processor limited to 2 GHz.
+
+| Text in the field | Median | 10 to 90 % | Pixels drawn |
+| --- | --- | --- | --- |
+| Empty | 0.16 ms | 0.15 to 0.17 ms | 312 |
+| 20 Latin letters | 0.23 ms | 0.23 to 0.24 ms | 5,250 |
+| 20 Arabic letters | 0.29 ms | 0.28 to 0.30 ms | 3,792 |
+| 20 Chinese letters | 0.33 ms | 0.32 to 0.33 ms | 10,725 |
+| 1,000 letters | 2.1 ms | 2.1 ms | 12,228 |
+| 16 KiB, the most that a field takes | 29 ms | 28 to 29 ms | 12,228 |
+
+- Each letter shapes one line, lays out nothing, and draws only a part of the field. Tests decide
+  this.
+- The compositor is not part of it, and neither is the time until the monitor shows the picture.
+- In long lines, shaping is a small part of it. `parley` alone takes 0.22 ms for 1,000 letters and
+  about 3.6 ms for 16 KiB. Nobody looked closer at the rest yet. The painter goes through all
+  letters of a text, also if few of them can be seen.
+
+The notes example in a hidden session of Sway after one letter, second by second:
+
+| | Seconds 1 to 5 | Seconds 6 to 17 |
+| --- | --- | --- |
+| Wakeups per second | 4 or 5 | 0 |
+
+- The cursor changes twice per second, and each change is one wakeup for the time and one for the
+  answer of the compositor.
+
+Measured in turns with U10, medians of 4 rounds:
+
+| | U10 | U11 |
+| --- | --- | --- |
+| The stripped notes example | 6.58 MiB | 6.91 MiB |
+| PSS of its window | 11.7 MiB | 12.04 MiB |
+| Private memory of it | 9.6 MiB | 10.0 MiB |
+
+And the benchmarks of before, medians of 3 rounds in turns:
+
+| | U10 | U11 |
+| --- | --- | --- |
+| One changed text among 100 elements | 74.3 us | 75.2 us |
+| One changed colour among them | 45.3 us | 46.5 us |
+| Everything in that window | 2.36 ms | 2.40 ms |
+| Shape a short text | 21.4 us | 21.9 us |
+
+- One changed text is still well below its limit of 200 us.
+- The program grew by 0.33 MiB, for fields, clipboards and input methods, and the memory by the
+  same. The limit is 12 MiB, so this is slightly over it. The day decides on which side the window
+  is, because of the font files, see above.
+- One of the four rounds of U11 had only 9.9 MiB.
+- 61 faults were put into the code for fields on purpose. The tests missed 20 at first. One of these
+  was in code that did nothing, which is gone, and one only copies a text more often. Better tests
+  notice the other 18.

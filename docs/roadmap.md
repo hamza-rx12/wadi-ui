@@ -15,8 +15,9 @@ kept outside of this repository.
 | U08 | Images and icons | Done |
 | U09 | Animation | Done |
 | U10 | Scrolling and long lists | Done |
+| U11 | A text field | Ready for review |
 
-U11 to U15 follow: text fields, the GPU, desktop windows, accessibility and the first release.
+U12 to U15 follow: the GPU, desktop windows, accessibility and the first release.
 
 ## What works now
 
@@ -38,13 +39,15 @@ U11 to U15 follow: text fields, the GPU, desktop windows, accessibility and the 
 - Surfaces with a role from outside of the library, such as a panel.
 - Pointer, touchpad and keyboard, with every layout of the system, key repeat, shortcuts for each
   window, and shapes of the pointer. Focus moves with Tab and shows a ring only for the keyboard.
-- A button, a switch and a slider. They use only what applications can use too.
+- A button, a switch, a slider and a field. They use only what applications can use too.
 - Popups that stay on the screen and follow their element. On top of them menus with submenus, for
   the pointer and the keyboard, and tooltips.
 - Shadows, windows that draw their own frame, and a wish for blur behind them.
 - A list of the monitors that follows what is plugged in, and fullscreen on one of them.
 - Areas that scroll up and down by wheel, touchpad, keys and a scrollbar, and lists of any length that build
   only the rows that can be seen. The keys choose a row, and other items leave the view where it is.
+- A field for one line of text in every language, with the clipboard, undo, input methods, and keys
+  for accents. It can have a placeholder, a limit, a filter for letters, or hide a password.
 - Adding, moving and removing at any time. An old handle never points to a newer element.
 - A role and a name on every element. They are stored and nothing reads them yet.
 - Pictures in memory at any size and scale, with a clock that only the test moves.
@@ -483,17 +486,74 @@ that a partial drawing has the pixels of a complete one stays.
 **Choosing rows with the keyboard is a function of its own.** `Tree::choose_with_keys` needs only a
 signal with the key of the chosen row. A list without it scrolls with the same keys.
 
+## Decisions in U11
+
+**The text is ours, and `parley` says where letters are.** `parley` has an editor for plain text,
+and the plan was to build on it. An experiment gave it six texts with characters that consist of
+several code points, and pressed Backspace once:
+
+| Text | Left by the editor of `parley` | Left by ours |
+| --- | --- | --- |
+| `e` with an accent of its own | `e` | nothing |
+| An Arabic letter with a vowel sign | the letter | nothing |
+| The flag of Morocco | half of the flag | nothing |
+| A Korean syllable of three parts | two parts | nothing |
+| An astronaut, an emoji made of two | nothing | nothing |
+| A thumb with a colour of skin | nothing | nothing |
+
+Its cursor does stop only between characters. So the text, the selection and what can be undone are in
+`edit.rs`, and moving, selecting and pointing ask the shaped line of `parley`. The places between
+characters come from `icu_segmenter`, which `parley` uses too.
+
+**The text is in a signal of the application,** and both sides may change it. If the application
+sets another text, the cursor stays beside the same letters, and nothing can be undone any more. The
+library never decides what a text means: Enter, Escape and the keys up and down go to the
+application.
+
+**A field is a label that shows something else than its text.** For a password that is a dot for
+each character. So nothing that reads elements can come across a password by accident. It is not
+copied, no input method gets it, nothing of it can be undone, and a double click does not show where
+its words are.
+
+**A letter shapes one line and lays out nothing.** The size of a field does not depend on its text,
+so the property table has a new kind for this. Its height comes from the font and not from the
+letters, or it would jump with the first Chinese one. The shaped line takes some KB, so only the
+field with the focus keeps it.
+
+**The cursor blinks for five seconds after the last key, and then stays.** Each change of it is two
+wakeups and draws only the cursor. In a hidden window, without the focus, or with
+`App::reduce_motion` it does not blink.
+
+**A paste is asked for and comes later.** Another application can be slow or never answer. So the text
+comes through a pipe that the loop watches, and after five seconds nobody waits any more. An own text
+is there at once, and comes before the letters that are typed after it. At most 1 MiB is read,
+and a field takes 16 KiB.
+
+**An input method is told about a field after each frame.** Both sides talk at the same time. So
+everything that it says about an earlier field is ignored, and it has to begin again when the cursor
+moves, the application changes the text, or another field gets the focus.
+
+**What the review found.** An accent was lost right after a click. Sway told a window nothing about
+its fields, because we asked for that only together with the first keyboard. A long text was drawn
+over the padding of its field. The random drawing test hardly ever showed a cursor or a selection,
+so it has a part of its own for fields now.
+
+**Accents are read from the table of the system.** The dead keys and the Compose key work as in
+other applications, also with the own file of a person. The table is read with the first such key,
+because most people have none. That takes 2.5 ms and 0.1 MiB.
+
 ## Dependencies
 
 All are maintained and under permissive licences, like everything they bring along. The
 library uses 121 crates of others. In U01 it was 27, and 82 before there were windows. The
-stripped notes example has 6.6 MiB, up from 5.2 in U07. Most of it comes from `parley`, with
-the tables of Unicode, and from `resvg`.
+stripped notes example has 6.9 MiB, up from 5.2 in U07. Most of it comes from `parley`, with
+the tables of Unicode, and from `resvg`. U11 brought no new crate.
 
 | Crate | Licence | For | Instead of |
 | --- | --- | --- | --- |
 | `taffy` 0.17 | MIT | Flexbox | Writing our own, which would not pay off |
 | `parley` 0.14 | Apache-2.0 or MIT | Shaping, line breaks, both directions, fallback | `cosmic-text`, see the [research](stack-research.md) |
+| `icu_segmenter` 2.4 | Unicode-3.0 | Where a character begins and ends. From the Unicode project. `parley` brings it with the same tables, so it adds nothing | `unicode-segmentation`, which would bring the tables a second time |
 | `fontique` 0.14 | Apache-2.0 or MIT | Part of `parley`. Named only to load fontconfig late | |
 | `vello_cpu` 0.5 | Apache-2.0 or MIT | Drawing | `tiny-skia`, 4 to 7 times slower with pictures in the research |
 | `glifo` 0.6 | Apache-2.0 or MIT | Part of `vello_cpu`. Named only to make letters bolder | |
@@ -519,9 +579,20 @@ the tables of Unicode, and from `resvg`.
 - An element that leaves keeps its place in its parent. If the parent gets smaller and clips, it is cut
   off.
 - A shadow is most of the work for a small panel that slides, because it is computed again for each frame.
-- Touch, gestures, and drag and drop are missing. Dead keys and input methods come with text fields
-  (U11).
-- Two seats, for two people at one computer, work like one: they share the focus and the states.
+- Touch, gestures, and drag and drop are missing.
+- A field has one line, one style and no spelling. Text in a label cannot be selected.
+- A dead key shows nothing while it waits for its letter.
+- A text that comes from another application is pasted where the cursor is when it arrives. Letters
+  that were typed meanwhile are before it.
+- Every letter shapes and paints the whole line again. With 1,000 letters that takes 2 ms, and with
+  the most that a field takes 29 ms at 2 GHz, so about two frames.
+- If the application changes what somebody typed, such as to capital letters, nothing can be undone.
+- When the pointer selects beyond the side of a field, the line only moves on while the pointer moves.
+- The memory of a password is not overwritten when its field goes.
+- Wadi has no input methods yet. They were tested in Sway, with one that a script plays, and not
+  with a person who writes Chinese.
+- Two seats, for two people at one computer, work like one: they share the focus and the states. A
+  paste comes from the clipboard of the seat that was used last.
 - Only up and down can be scrolled, not to the side.
 - In an area that is not a long list, content that gets higher above the view moves what is seen.
 - Shift+Tab into a long list goes to the last row that exists, and not to the last item.
@@ -561,7 +632,7 @@ the tables of Unicode, and from `resvg`.
 - A changed text always runs layout, also if the label keeps its size.
 - A long text with a line limit is still shaped completely. 10,000 letters take 2 ms, and 1 ms
   more for each new width.
-- A tab is shown as a single space. Tab stops can come with text fields (U11).
+- A tab is shown as a single space, and pasted as one into a field. There are no tab stops.
 - Labels of different sizes cannot stand on one common line. `Align` has no value for it.
 - Thai and similar scripts wrap in the middle of words. The dictionaries of `parley` for them
   would add 3 MB to every program.

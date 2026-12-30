@@ -225,6 +225,33 @@ tree.choose_with_keys(list, move || items.get(), |id| *id, &chosen)?;
 - `Tree::scrolled` is a derived value with the position and the part that can be seen.
   `Property::ScrollPosition` goes the other way. The scrollbar uses only these two.
 
+## Fields
+
+Since U11 somebody can write into a line of text:
+
+```rust
+let text = app.signal(String::new());
+let options = Field { placeholder: "Search".into(), max_length: Some(80), ..Field::default() };
+let field = look.field(tree, parent, "Search", &text, options)?;
+tree.focus(Some(field))?;
+```
+
+- The text belongs to the application. A field and everything else that reads the signal follow it,
+  and a field follows the application.
+- One character is what a reader sees as one, also if it has several code points. The cursor never
+  stands inside of it, and Backspace deletes all of it.
+- Left and right are directions on the screen, also in Arabic. Ctrl jumps over words, and Shift
+  selects. The pointer selects letters, words with two clicks and everything with three.
+- What somebody selects can be pasted with the middle button, and what they copy with Ctrl+V. In
+  `Headless`, `clipboard` and `set_clipboard` are the other application.
+- Text from an input method is underlined until it is finished. The signal only gets what is finished.
+- A function of the element comes before the field, so an application can take any key. The keys
+  that a field does not need go on to parents and shortcuts.
+- A field does not grow with its text. A long line moves inside of it, so that the cursor can be seen.
+
+A backend asks `View::take_requests` what a field wants from the clipboard, and tells the input
+method what `View::text_input` returns.
+
 ## From a change to pixels
 
 ```
@@ -240,6 +267,7 @@ Each step runs only for elements that carry its mark.
 | Scroll position | - | -, except for new rows of a long list | what scrolls |
 | Size, padding, gap, clip | - | from the nearest part with a fixed size | what looks different |
 | Text, font | this label | from the nearest part with a fixed size | what looks different |
+| Text or cursor of a field | this line, if it changed | - | what looks different |
 | Order of children | - | from the nearest part with a fixed size | what looks different |
 | Same value again | - | - | nothing |
 
@@ -332,9 +360,11 @@ the picture. That would turn the expensive text case into the cheap picture case
 - After the last frame of a motion there is one more wakeup, for the answer of the compositor, and then
   none.
 - Clocks wait for the next moment at which the shown text changes, not one second.
-- A blinking text cursor stops after a few quiet seconds.
+- A blinking text cursor stops after five quiet seconds.
 - A window that was quiet for five seconds gives its second buffer back. At 2880x1800 it takes
   20 MiB.
+- A text on its way from or to another application is waited for like a file, for at most five
+  seconds.
 - A held key wakes the process for each repetition, and only until it goes up.
 - The answer of the compositor to a picture ends the sleep too. So a change is two wakeups:
   one for its reason, and one shortly after for the answer.

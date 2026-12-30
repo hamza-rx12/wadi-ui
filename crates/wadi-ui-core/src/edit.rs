@@ -10,7 +10,8 @@ use icu_segmenter::{GraphemeClusterSegmenter, GraphemeClusterSegmenterBorrowed};
 use parley::Affinity;
 
 /// The number of bytes that a field can have because somebody typed or pasted them. Every letter
-/// shapes the whole line again, and with so many that takes about 5 ms. An application can set a longer text.
+/// shapes and paints the whole line again. With so many that takes about as long as two frames on a
+/// slow processor. An application can set a longer text.
 pub const MAX_ENTERED: usize = 16 * 1024;
 
 /// How many steps can be undone.

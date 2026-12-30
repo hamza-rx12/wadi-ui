@@ -47,10 +47,10 @@ Dependencies point one way, from the shell repository to the library.
 
 | Dependency | Belongs to |
 |---|---|
-| `taffy`, `parley` with its `fontique` and `skrifa` | `wadi-ui-core` |
+| `taffy`, `parley` with its `fontique`, `skrifa` and `icu_segmenter` | `wadi-ui-core` |
 | `vello_cpu` with its `glifo` and `skrifa`; `vello_gpu` and `wgpu` when `gpu` is on | `wadi-ui-render` |
 | `wayland-client`, `wayland-protocols`, `smithay-client-toolkit`, `xkbcommon` | `wadi-ui-wayland` |
-| `rustix`, for waiting on files and timers | `wadi-ui` |
+| `rustix`, for waiting on files and timers | `wadi-ui`, and `wadi-ui-wayland` for the pipes of the clipboard |
 | `accesskit` (optional system link) | `wadi-ui-core` and the backend |
 | `wayland-protocols-wlr` | `wadi-layer-shell` |
 | `mlua`, `zbus` | `wadi-shell` |
@@ -122,7 +122,9 @@ An application can send messages to the UI thread from any thread, set timers, a
 ## What being general-purpose adds
 
 - **Title bars.** GNOME [does not draw them for apps](https://discourse.gnome.org/t/proper-way-to-render-window-decorations-on-wayland-for-non-gtk-apps/6734), so wadi-ui must.
-- **Text editing, input methods, clipboard, drag and drop.** `parley` already has a plain text editor with input-method composition.
+- **Text editing, input methods, clipboard, drag and drop.** Since U11 all but drag and drop exist.
+  `parley` has a plain text editor, but only its shaped lines are used, see
+  [roadmap.md](roadmap.md#decisions-in-u11).
 - **Accessibility.** Every element needs a role from the start, because adding this later means changing every widget. The system link uses D-Bus and stays optional.
 - **Ordinary windows on GNOME work.** Only the shell is ruled out there, because GNOME lacks the panel protocol.
 
