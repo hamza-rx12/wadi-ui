@@ -346,6 +346,8 @@ impl App {
 
     /// Runs a function again and again. Needs [`App::run`].
     ///
+    /// It goes on until [`Timer::stop`], also if nobody keeps the timer, and the program wakes up each time.
+    ///
     /// The rhythm does not drift. When the computer slept, it goes on without catching up.
     pub fn every(&self, period: Duration, run: impl FnMut() + 'static) -> Timer {
         self.start_timer(period, Some(period), Rc::new(RefCell::new(run)))
