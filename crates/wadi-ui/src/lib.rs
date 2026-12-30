@@ -103,3 +103,8 @@ pub use wadi_ui_wayland::{
     XdgPopup,
 };
 pub use window::Window;
+
+/// The programs in the guide are built with the tests.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guide.md")]
+struct Guide;

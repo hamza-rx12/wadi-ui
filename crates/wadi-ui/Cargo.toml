@@ -33,9 +33,13 @@ wayland-protocols = { workspace = true, features = ["server", "unstable"] }
 wayland-server.workspace = true
 accesskit_consumer.workspace = true
 
-# It has a test, which shows how an application looks for elements without a name.
+# They have tests, which show how an application tests itself.
 [[example]]
 name = "notes"
+test = true
+
+[[example]]
+name = "tasks"
 test = true
 
 [[bench]]
