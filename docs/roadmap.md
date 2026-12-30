@@ -815,6 +815,9 @@ from `parley`, with the tables of Unicode, and from `resvg`. The feature `gpu` b
   [prevent most of it](performance.md#hours-of-random-use).
 - A popup or window that closes while it waits for its picture to be shown leaves less than 200 bytes behind, because
   `wayland-backend` forgets an object only after an answer. In a test, that was one of 20 popups.
+- Each time that something is copied while a window has the keyboard, or dragged over it, some hundred bytes stay. The
+  toolkit, also in its newest version 0.21.1, keeps an offer inside of its own data, which is a circle. The compositor
+  gets the offer back. Nobody has reported these two to their authors yet.
 - Nobody has listened to an app with Orca yet, only a script. There is a
   [list](desktop-checklist.md#the-notes-app-with-a-screen-reader) for it.
 - Readers do not learn where single letters are, so a magnifier cannot follow the cursor in a text.
