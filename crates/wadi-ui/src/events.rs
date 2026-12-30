@@ -81,7 +81,9 @@ pub(crate) struct Events {
     pub(crate) monitors: OnceCell<Signal<Vec<Monitor>>>,
     /// The same for what the desktop prefers.
     #[cfg(feature = "desktop")]
-    pub(crate) color_scheme: OnceCell<Signal<crate::ColorScheme>>,
+    pub(crate) preferences: OnceCell<crate::desktop::Preferences>,
+    /// Whether the application decided itself what moves.
+    pub(crate) is_motion_chosen: Rc<Cell<bool>>,
     /// What waited for windows that are closed now.
     pub(crate) closed: RefCell<VecDeque<Box<dyn FnOnce()>>>,
     pub(crate) on_error: RefCell<Option<OnError>>,
@@ -118,7 +120,8 @@ impl Events {
             waker: OnceCell::new(),
             monitors: OnceCell::new(),
             #[cfg(feature = "desktop")]
-            color_scheme: OnceCell::new(),
+            preferences: OnceCell::new(),
+            is_motion_chosen: Rc::default(),
             closed: RefCell::new(VecDeque::new()),
             on_error: RefCell::new(None),
             wakeups: Cell::new(0),

@@ -44,6 +44,8 @@
 
 mod app;
 #[cfg(feature = "desktop")]
+mod bus;
+#[cfg(feature = "desktop")]
 mod desktop;
 mod elements;
 mod events;

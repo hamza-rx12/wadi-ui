@@ -131,10 +131,10 @@ struct Notes {
 }
 
 impl Notes {
-    fn new(app: &App) -> Self {
+    fn new(app: &App, theme: Theme) -> Self {
         let notes = Self {
             app: app.clone(),
-            theme: Theme::light_or_dark(app, light(), dark()),
+            theme,
             search: app.signal(String::new()),
             is_new: Rc::default(),
             all: app.signal(Vec::new()),
@@ -285,7 +285,7 @@ impl Notes {
 fn main() -> Result<(), Box<dyn Error>> {
     let mut arguments = std::env::args().skip(1);
     let app = App::new();
-    let notes = Notes::new(&app);
+    let notes = Notes::new(&app, Theme::light_or_dark(&app, light(), dark()));
     match arguments.next() {
         Some(path) => {
             let scale = arguments.next().map_or(Ok(1.0), |scale| scale.parse())?;
@@ -693,7 +693,7 @@ mod tests {
     #[test]
     fn everything_has_a_name() -> Result<(), Box<dyn Error>> {
         let app = App::without_system_fonts();
-        let notes = Notes::new(&app);
+        let notes = Notes::new(&app, Theme::new(light()));
         let mut page = Headless::new(&app, Viewport::new(SIZE.0, SIZE.1, 1.0)?);
         page.build(&notes.theme, |ui| build(ui, &notes, None))?;
         let files = ["/home/a/beach.png", "/home/a/tickets.pdf"].map(PathBuf::from);

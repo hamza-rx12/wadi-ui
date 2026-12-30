@@ -150,6 +150,62 @@ impl Look {
     }
 }
 
+impl Look {
+    /// The same look for people who need more contrast: the text is black or white, and what is behind a label
+    /// or beside the surface is far enough from it.
+    #[must_use]
+    pub fn with_more_contrast(self) -> Self {
+        let black = Color {
+            r: 0,
+            g: 0,
+            b: 0,
+            ..self.on_surface
+        };
+        let white = Color::rgb(255, 255, 255);
+        let is_better = contrast(black, self.surface) > contrast(white, self.surface);
+        Self {
+            on_surface: if is_better { black } else { white },
+            // As much as is wanted for text, and for the parts of controls.
+            accent: away_from(self.accent, self.on_accent, 7.0),
+            track: away_from(self.track, self.surface, 4.5),
+            ..self
+        }
+    }
+}
+
+/// How much two opaque colours differ for the eye, from 1 to 21. This is the formula of the Web Content
+/// Accessibility Guidelines.
+fn contrast(one: Color, other: Color) -> f32 {
+    let light = |color: Color| {
+        let linear = |part: u8| match f32::from(part) / 255.0 {
+            part if part <= 0.04045 => part / 12.92,
+            part => ((part + 0.055) / 1.055).powf(2.4),
+        };
+        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b) + 0.05
+    };
+    let (one, other) = (light(one), light(other));
+    one.max(other) / one.min(other)
+}
+
+/// The nearest shade of a colour with so much contrast to another one, or black or white.
+fn away_from(color: Color, other: Color, wanted: f32) -> Color {
+    let black = Color::rgb(0, 0, 0);
+    let is_dark = contrast(color, black) < contrast(other, black);
+    let end = if is_dark { 0 } else { 255 };
+    let shade = |step: u32| {
+        let part = |part: u8| ((u32::from(part) * (20 - step) + end * step) / 20) as u8;
+        Color {
+            r: part(color.r),
+            g: part(color.g),
+            b: part(color.b),
+            ..color
+        }
+    };
+    let mut shades = (0..20).map(shade);
+    let found = shades.find(|shade| contrast(*shade, other) >= wanted);
+    found.unwrap_or(shade(20))
+}
+
 /// Makes the ready-made elements, all in one [`Look`]. A clone makes the same.
 ///
 /// The look can be a signal, or follow from one. The colours of every element then follow it, for example from light to
@@ -615,4 +671,25 @@ fn at_share(share: f64, range: &RangeInclusive<f64>) -> f64 {
     let share = share.clamp(0.0, 1.0);
     // Written like this, the ends are exact.
     range.start() * (1.0 - share) + range.end() * share
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn more_contrast_is_enough_contrast() {
+        let (black, white) = (Color::rgb(0, 0, 0), Color::rgb(255, 255, 255));
+        assert!((contrast(black, white) - 21.0).abs() < 0.01);
+        assert_eq!(contrast(white, white), 1.0);
+        for look in [Look::light(), Look::dark()] {
+            let new = look.clone().with_more_contrast();
+            assert!(contrast(new.on_surface, new.surface) >= 12.0, "{new:?}");
+            assert!(contrast(new.accent, new.on_accent) >= 7.0, "{new:?}");
+            assert!(contrast(new.track, new.surface) >= 4.5, "{new:?}");
+            // It is still the same colour, only another shade.
+            assert!(new.accent.b > new.accent.r.max(new.accent.g));
+            assert_eq!(new.clone().with_more_contrast(), new);
+        }
+    }
 }

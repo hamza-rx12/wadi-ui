@@ -279,9 +279,10 @@ impl App {
     }
 
     /// Makes every new value appear at once, for people who do not like things to move. It counts for
-    /// all windows, also for those that are open. An application asks the system, or a setting of its
-    /// own, whether somebody wants this.
+    /// all windows, also for those that are open. Without this, an application that asks what the desktop
+    /// prefers, for example with [`Theme::light_or_dark`](crate::Theme::light_or_dark), follows it here too.
     pub fn reduce_motion(&self, reduce: bool) {
+        self.events.is_motion_chosen.set(true);
         self.runtime().reduce_motion(reduce);
     }
 
