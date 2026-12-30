@@ -23,7 +23,7 @@ use compositor::{
 use random::Random;
 use session::{Session, options};
 use wadi_ui::{
-    BoxStyle, Color, Cursor, ElementId, Event, Field, Headless, Length, Look, Picture,
+    BoxStyle, Color, Cursor, ElementId, Event, Field, Headless, Length, Look, Menu, Picture,
     PopupOptions, Property, Reply, Theme, Viewport, Window, WindowOptions, WindowState,
 };
 
@@ -711,4 +711,43 @@ fn the_state_says_what_is_possible() {
         ..state
     };
     assert_eq!(desk.window.state().get(), tiled);
+}
+
+/// The library must not keep an application that nobody has any more, or its windows stay on the screen and
+/// answer nobody.
+#[test]
+fn an_application_that_is_dropped_takes_its_windows_along() {
+    for offer in [EVERYTHING, BARE] {
+        let mut session = Session::new(offer);
+        let window = session.open(&options(300, 200));
+        let app = &session.app;
+        let (text, is_on) = (app.signal(String::new()), app.signal(true));
+        let (volume, theme) = (app.signal(0.5), Theme::default());
+        let probe = Rc::new(());
+        let owned = Rc::clone(&probe);
+        let mut button = None;
+        window
+            .build(&theme, |ui| {
+                let click = move || drop(Rc::clone(&owned));
+                let made = ui.button("Button").tooltip(&window, "What it does");
+                button = Some(made.on_click(click).id());
+                ui.switch("Switch", &is_on);
+                ui.slider("Slider", &volume, 0.0..=1.0);
+                ui.field("Field", &text, "");
+                let area = ui.column().scrollable().id();
+                ui.scrollbar(area);
+            })
+            .unwrap();
+        session.settle();
+        let menu = Menu::new().item("Entry", || {});
+        theme
+            .open_menu(&window, PopupOptions::beside(button.unwrap()), menu)
+            .unwrap();
+        session.settle();
+        let known = Rc::downgrade(&probe);
+        drop((probe, text, is_on, volume, window));
+        assert!(known.upgrade().is_some());
+        drop(session);
+        assert!(known.upgrade().is_none(), "somebody still has it");
+    }
 }

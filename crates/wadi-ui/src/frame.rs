@@ -64,12 +64,16 @@ impl Theme {
             let kind = (state.can_minimize, state.can_maximize);
             state.needs_frame.then_some(kind).into_iter().collect()
         });
-        let (theme, window) = (self.clone(), window.clone());
+        // The window owns this, so it must not own the window.
+        let (theme, window) = (self.clone(), window.downgrade());
         tree.bind_list(
             place,
             kinds,
             |kind| *kind,
-            move |tree, bar, kind| theme.title_bar(tree, bar, &window, kind.get()),
+            move |tree, bar, kind| match window.upgrade() {
+                Some(window) => theme.title_bar(tree, bar, &window, kind.get()),
+                None => Ok(()),
+            },
         )?;
         let content = BoxStyle {
             grow: 1.0,

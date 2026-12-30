@@ -15,7 +15,9 @@ use crate::{App, Counters, WindowError};
 
 /// A window. A clone is the same window.
 ///
-/// It stays open if nobody keeps this. The compositor or [`Window::close`] closes it.
+/// It stays open if nobody keeps this. The compositor or [`Window::close`] closes it, and so does the end of
+/// the last [`App`]. A function of an element that owns a window or an application keeps both until the window
+/// is closed.
 #[derive(Clone)]
 pub struct Window {
     pub(crate) app: App,

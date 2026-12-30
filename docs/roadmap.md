@@ -687,6 +687,11 @@ be used. A window behind a dialog that opened in the middle never heard that a d
 something on a window that closed waited for an answer. A drag named the last key instead of the button, if
 somebody pressed one meanwhile, and a compositor refuses that. All of these have a test now.
 
+**A window stayed when its application was gone.** The sessions of River found this. Since U13 the title bar
+owned its window, and the window owned the title bar. A program that closes its windows never noticed. One that
+only dropped its `App` left a window on the screen that answered nobody. A test with every ready-made element
+now looks for such circles.
+
 **What was seen on real compositors.** `something_is_dragged_on_a_real_compositor` drags files and text in hidden
 sessions of Sway, River and Wadi. In Sway, a picture and a word also went from one notes window into another
 one, which was another process.
