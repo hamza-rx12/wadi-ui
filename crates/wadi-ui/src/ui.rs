@@ -538,6 +538,18 @@ impl Element<'_> {
         self
     }
 
+    /// Lets the element scroll if its children do not fit, see [`Tree::set_scrollable`].
+    #[track_caller]
+    pub fn scrollable(self) -> Self {
+        self.with(|tree, element| tree.set_scrollable(element, true))
+    }
+
+    /// Lets people reach the element with Tab, see [`Tree::set_focusable`].
+    #[track_caller]
+    pub fn focusable(self) -> Self {
+        self.with(|tree, element| tree.set_focusable(element, true))
+    }
+
     /// Runs a function when somebody clicks on the element, see [`Tree::on_click`].
     #[track_caller]
     pub fn on_click(self, run: impl FnMut() + 'static) -> Self {

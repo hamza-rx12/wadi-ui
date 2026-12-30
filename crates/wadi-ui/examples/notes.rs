@@ -8,7 +8,9 @@
 //! Everything works with the pointer and with the keyboard: Tab goes from one thing to the next, and
 //! Enter and the space bar use it. In the list, the arrow keys open another note, and Delete
 //! removes the one that is open. Ctrl+N adds one from everywhere, and its title can be written at
-//! once. Ctrl+F looks for a word, and Escape shows all notes again. The menu of the page changes the
+//! once. Ctrl+F looks for a word, and Escape shows all notes again. Files can be dragged from a file
+//! manager onto the page or pasted into it, and from there into other applications. Delete takes
+//! them away again. Selected text can be dragged too. The menu of the page changes the
 //! text or removes the note, and a right click on a note does too. A dialog asks before a note is
 //! gone. The colours follow the desktop, and where that draws no title bar, the app does. Whoever
 //! rests on the button for a new note sees its shortcut. Notes fade and grow when they come, shrink
@@ -21,14 +23,15 @@ use std::cell::Cell;
 use std::error::Error;
 use std::fs::File;
 use std::io::BufWriter;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
 
 use wadi_ui::{
-    Align, App, Button, Color, Cursor, Curve, Derived, Direction, Element, Event, Field, Headless,
-    Image, Input, Insets, Justify, Key, KeyCode, Look, Menu, Modifiers, Motion, PopupOptions,
-    Property, Reply, Role, Shortcut, Signal, States, TextStyle, Theme, Ui, Viewport, Window,
-    WindowOptions, clone,
+    Align, App, Button, Color, Content, Cursor, Curve, Derived, Direction, Element, Event, Field,
+    Headless, Image, Input, Insets, Justify, Key, KeyCode, Kinds, Look, Menu, Modifiers, Motion,
+    PopupOptions, Property, Reply, Role, Shortcut, Signal, States, TextStyle, Theme, Ui, Viewport,
+    Window, WindowOptions, clone,
 };
 
 const SIZE: (u32, u32) = (560, 360);
@@ -85,15 +88,27 @@ const NOTES: [(&str, &str); 3] = [
 #[derive(Clone, PartialEq)]
 struct Note {
     id: usize,
-    /// Somebody can write it, and everything that shows it follows.
+    /// Somebody can write both, and everything that shows them follows.
     title: Signal<String>,
-    content: String,
+    content: Signal<String>,
+    files: Signal<Vec<PathBuf>>,
 }
 
 impl Note {
     fn contains(&self, word: &str) -> bool {
         let is_in = |text: &String| text.to_lowercase().contains(word);
-        self.title.with(is_in) || is_in(&self.content)
+        self.title.with(is_in) || self.content.with(is_in)
+    }
+
+    /// Each file is there once.
+    fn add_files(&self, paths: &[PathBuf]) {
+        self.files.update(|files| {
+            for path in paths {
+                if !files.contains(path) {
+                    files.push(path.clone());
+                }
+            }
+        });
     }
 }
 
@@ -129,16 +144,21 @@ impl Notes {
             bold: app.signal(false),
         };
         for (title, content) in NOTES {
-            notes.add(title, content);
+            notes.add(title, content, &[]);
         }
         notes
     }
 
-    fn add(&self, title: &str, content: &str) -> usize {
+    fn add(&self, title: &str, content: &str, files: &[PathBuf]) -> usize {
         let id = self.next.get();
         self.next.set(id + 1);
-        let (title, content) = (self.app.signal(title.into()), content.into());
-        self.all.update(|all| all.push(Note { id, title, content }));
+        let note = Note {
+            id,
+            title: self.app.signal(title.into()),
+            content: self.app.signal(content.into()),
+            files: self.app.signal(files.to_vec()),
+        };
+        self.all.update(|all| all.push(note));
         id
     }
 
@@ -146,8 +166,7 @@ impl Notes {
     fn add_and_open(&self) {
         self.search.set(String::new());
         self.is_new.set(true);
-        self.open
-            .set(Some(self.add("", "Only the title can be written yet.")));
+        self.open.set(Some(self.add("", "", &[])));
     }
 
     /// The notes with the word that somebody looks for.
@@ -156,7 +175,8 @@ impl Notes {
         self.app.derived(move || {
             let word = search.with(|word| word.trim().to_lowercase());
             let found = |all: &Vec<Note>| {
-                let found = all.iter().filter(|note| note.contains(&word));
+                let is_right = |note: &&Note| word.is_empty() || note.contains(&word);
+                let found = all.iter().filter(is_right);
                 found.cloned().collect()
             };
             all.with(found)
@@ -180,8 +200,9 @@ impl Notes {
             .all
             .with(|all| all.iter().find(|note| note.id == id).cloned());
         if let Some(note) = note {
-            self.open
-                .set(Some(self.add(&note.title.get(), &note.content)));
+            let (title, content) = (note.title.get(), note.content.get());
+            let copy = self.add(&title, &content, &note.files.get());
+            self.open.set(Some(copy));
         }
     }
 
@@ -425,7 +446,9 @@ fn list(ui: &mut Ui<'_>, notes: &Notes, window: Option<&Window>) {
 
 /// One note in the sidebar.
 fn entry(row: Element<'_>, note: &Derived<Note>, notes: &Notes, window: Option<&Window>) {
-    let (id, title) = note.with(|note| (note.id, note.title.clone()));
+    let Note {
+        id, title, content, ..
+    } = note.get();
     let (open, this) = (notes.open.clone(), row.id());
     let (notes, window) = (notes.clone(), window.cloned());
     row.set(Property::Direction, Direction::Column)
@@ -465,8 +488,9 @@ fn entry(row: Element<'_>, note: &Derived<Note>, notes: &Notes, window: Option<&
                 title => title.to_owned(),
             });
             ui.label(title).max_lines(1);
-            let content = note.map(|note| note.content.clone());
-            let content = ui.label(content).font_size(11).max_lines(1);
+            let start =
+                content.map(|text| text.trim_start().lines().next().unwrap_or("").to_owned());
+            let content = ui.label(start).font_size(11).max_lines(1);
             content.color(|look: &Look| shade(look, 150));
         });
 }
@@ -474,43 +498,20 @@ fn entry(row: Element<'_>, note: &Derived<Note>, notes: &Notes, window: Option<&
 /// The note that is open.
 fn page(ui: &mut Ui<'_>, notes: &Notes, window: Option<&Window>) {
     let (all, open) = (notes.all.clone(), notes.open.clone());
-    let note = notes.app.derived(move || {
+    let shown = notes.app.derived(move || {
         let id = open.get();
-        all.with(|all| all.iter().find(|note| Some(note.id) == id).cloned())
+        let is_open = |note: &&Note| Some(note.id) == id;
+        all.with(|all| all.iter().filter(is_open).cloned().collect::<Vec<_>>())
     });
-    let page = ui.column().grow(1).padding(28).gap(12);
-    page.role(Role::Group).name("Note").children(|ui| {
-        let head = ui.row().align(Align::Center).gap(12).shrink(0);
-        head.children(|ui| {
-            // Each note has a field of its own, so nothing of one can be undone in another.
-            let shown = note.map(|note| note.iter().cloned().collect());
-            let is_new = Rc::clone(&notes.is_new);
-            let title = move |row: Element<'_>, note: &Derived<Note>| {
-                let title = note.with(|note| note.title.clone());
-                row.children(|ui| heading(ui, &title, is_new.replace(false)));
-            };
-            ui.list(shown, |note: &Note| note.id, title).grow(1);
-            let more = ui.button("More").disabled(note.map(Option::is_none));
-            let id = more.id();
-            let (notes, window) = (notes.clone(), window.cloned());
-            more.on_click(move || {
-                let options = PopupOptions {
-                    align: Align::End,
-                    gap: 4,
-                    ..PopupOptions::beside(id)
-                };
-                if let Some(open) = notes.open.get() {
-                    notes.show_menu(open, window.as_ref(), options);
-                }
-            });
+    ui.column().grow(1).children(|ui| {
+        // Each note has fields of its own, so nothing of one can be undone in another.
+        let window = window.cloned();
+        let sheet = clone!(notes => move |row: Element<'_>, note: &Derived<Note>| {
+            sheet(row.grow(1), &note.get(), &notes, window.as_ref());
         });
-        let content = |note: &Option<Note>| note.as_ref().map(|note| note.content.clone());
-        ui.label(note.map(move |note| content(note).unwrap_or_default()))
-            .font_size(notes.size.map(|size| *size as f32))
-            .font_weight(notes.bold.map(|bold| if *bold { 700 } else { 400 }));
-        // So that the settings are at the bottom.
-        ui.space();
-        ui.row().align(Align::Center).gap(10).children(|ui| {
+        ui.list(&shown, |note: &Note| note.id, sheet).grow(1);
+        let settings = ui.row().align(Align::Center).gap(10).shrink(0);
+        settings.padding((28, 14)).children(|ui| {
             ui.label("Size").font_size(12);
             ui.slider("Size", &notes.size, 10.0..=24.0);
             ui.label("Bold").font_size(12);
@@ -519,27 +520,157 @@ fn page(ui: &mut Ui<'_>, notes: &Notes, window: Option<&Window>) {
     });
 }
 
+/// Everything of a note: its title, its text and its files. More files can be dropped everywhere on it.
+fn sheet(row: Element<'_>, note: &Note, notes: &Notes, window: Option<&Window>) {
+    let take = clone!(note => move |content: &Content| {
+        if let Content::Files(paths) = content {
+            note.add_files(paths);
+        }
+    });
+    let inside = Insets {
+        bottom: 0.0,
+        ..Insets::all(28.0)
+    };
+    let row = row.set(Property::Direction, Direction::Column);
+    let row = row
+        .role(Role::Group)
+        .name("Note")
+        .on_receive(Kinds::FILES, take);
+    let row = row.background(|look: &Look, states: States| match states.dropping {
+        true => shade(look, 30),
+        false => Color::TRANSPARENT,
+    });
+    row.padding(inside).gap(12).children(|ui| {
+        let head = ui.row().align(Align::Center).gap(12).shrink(0);
+        head.children(|ui| {
+            heading(ui, &note.title, notes.is_new.replace(false));
+            more(ui, note.id, notes, window);
+        });
+        ui.row().grow(1).children(|ui| {
+            let area = ui.column().grow(1).gap(10).scrollable();
+            let area = area.children(|ui| {
+                text(ui, &note.content, notes);
+                files(ui, &note.files);
+            });
+            let area = area.id();
+            ui.scrollbar(area);
+        });
+    });
+}
+
+fn more(ui: &mut Ui<'_>, note: usize, notes: &Notes, window: Option<&Window>) {
+    let (notes, window) = (notes.clone(), window.cloned());
+    let more = ui.button("More");
+    let id = more.id();
+    more.on_click(move || {
+        let options = PopupOptions {
+            align: Align::End,
+            gap: 4,
+            ..PopupOptions::beside(id)
+        };
+        notes.show_menu(note, window.as_ref(), options);
+    });
+}
+
+/// The files of a note. They can be dragged into other applications.
+fn files(ui: &mut Ui<'_>, files: &Signal<Vec<PathBuf>>) {
+    let all = files.clone();
+    let card = move |row: Element<'_>, path: &Derived<PathBuf>| {
+        let path = path.get();
+        let remove = clone!(all, path => move || all.update(|all| all.retain(|one| *one != path)));
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        let name = name.to_string_lossy().into_owned();
+        let given = path.clone();
+        row.focusable()
+            .role(Role::ListItem)
+            .name(&name)
+            .cursor(Cursor::Grab)
+            .align(Align::Center)
+            .padding(6)
+            .gap(10)
+            .border(1)
+            .radius(8)
+            .border_color(line)
+            .on_give(move || Some(vec![given.clone()].into()))
+            .on_key(KeyCode::Delete, remove.clone())
+            .children(|ui| {
+                preview(ui, &path);
+                ui.label(name).font_size(12).max_lines(1).grow(1);
+                ui.button("Remove").on_click(remove);
+            });
+    };
+    ui.list(files, PathBuf::clone, card).gap(6).shrink(0);
+}
+
+/// A picture shows itself, and every other file a sheet of paper.
+fn preview(ui: &mut Ui<'_>, path: &Path) {
+    let ending = path.extension().unwrap_or_default().to_ascii_lowercase();
+    let is_picture = ["png", "jpg", "jpeg", "svg"]
+        .iter()
+        .any(|one| ending == *one);
+    let paper = r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.2"><path d="M4 2H9L12 5V14H4ZM9 2V5H12"/></svg>"#;
+    let image = match is_picture {
+        true => ui.image(Image::file(path)),
+        false => ui
+            .image(Image::svg(paper, Color::default()))
+            .set(Property::Image, move |look: &Look| {
+                Image::svg(paper, shade(look, 150))
+            }),
+    };
+    image.width(64).height(48).shrink(0).radius(4);
+}
+
+/// The text of a note. Like the title, it looks like a part of the page.
+fn text(ui: &mut Ui<'_>, content: &Signal<String>, notes: &Notes) {
+    let options = Field {
+        many_lines: true,
+        ..Field::default()
+    };
+    writing(
+        ui,
+        content,
+        "Text",
+        "Write something, or drop files here",
+        options,
+    )
+    .grow(1)
+    .font_size(notes.size.map(|size| *size as f32))
+    .font_weight(notes.bold.map(|bold| if *bold { 700 } else { 400 }));
+}
+
 /// The title of a note. It looks like a heading until somebody writes.
 fn heading(ui: &mut Ui<'_>, title: &Signal<String>, is_new: bool) {
-    let style = TextStyle {
-        size: 22.0,
-        weight: 700,
-        ..TextStyle::default()
-    };
-    let field = ui.add(|tree, _, parent| tree.add_field(parent, title, style, Field::default()));
+    let field = writing(ui, title, "Title", "Title", Field::default());
     let field = field
-        .name("Title")
+        .grow(1)
         .color(Look::accent)
-        .set(Property::Field, |look: &Look| Field {
-            placeholder: "Title".into(),
+        .font_size(22)
+        .font_weight(700);
+    if is_new {
+        field.focus();
+    }
+}
+
+/// Something to write without a box around it.
+fn writing<'a>(
+    ui: &'a mut Ui<'_>,
+    text: &Signal<String>,
+    name: &str,
+    hint: &'static str,
+    options: Field,
+) -> Element<'a> {
+    let style = TextStyle::default();
+    let field = ui.add(|tree, _, parent| tree.add_field(parent, text, style, options.clone()));
+    field
+        .name(name)
+        .color(Look::on_surface)
+        .set(Property::Field, move |look: &Look| Field {
+            placeholder: hint.into(),
             placeholder_color: shade(look, 110),
             selection_color: Color {
                 a: 70,
                 ..look.accent
             },
-            ..Field::default()
-        });
-    if is_new {
-        field.focus();
-    }
+            ..options.clone()
+        })
 }
