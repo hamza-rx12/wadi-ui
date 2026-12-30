@@ -48,6 +48,15 @@ impl Default for WindowOptions {
 }
 
 impl WindowOptions {
+    /// A window with a title and a size, and with nothing else that is special.
+    pub fn new(title: &str, size: (u32, u32)) -> Self {
+        Self {
+            title: title.to_owned(),
+            size,
+            ..Self::default()
+        }
+    }
+
     /// The limits as the protocol wants them. It ends the connection for negative numbers, and
     /// for a maximum below the minimum.
     pub(crate) fn limits(&self) -> [Option<(u32, u32)>; 2] {

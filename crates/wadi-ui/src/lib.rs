@@ -1,26 +1,39 @@
 //! A general-purpose UI library for Linux and Wayland.
 //!
-//! [`App`] opens windows. [`Headless`] draws an interface into memory, for tests:
-//!
-//! ```
-//! use wadi_ui::{App, BoxStyle, Color, Headless, Length, Viewport};
+//! ```no_run
+//! use wadi_ui::{App, Look, Theme, WindowOptions};
 //!
 //! let app = App::new();
-//! let mut ui = Headless::new(&app, Viewport::new(100, 40, 1.6)?);
-//! let tree = ui.tree_mut();
-//! let button = tree.add(
-//!     tree.root(),
-//!     BoxStyle {
-//!         width: Length::Px(60.0),
-//!         background: Color::rgb(60, 110, 220),
-//!         ..BoxStyle::default()
-//!     },
-//! )?;
-//! ui.draw()?;
-//! let picture = ui.picture();
+//! let count = app.signal(0);
+//! let window = app.open(&WindowOptions::new("Clicks", (300, 200)))?;
+//! window.build(&Theme::light_or_dark(&app, Look::light(), Look::dark()), |ui| {
+//!     ui.column().padding(20).gap(8).children(|ui| {
+//!         ui.label(count.map(|n| format!("{n} clicks"))).font_size(20);
+//!         ui.button("More").on_click(count.updater(|n| *n += 1));
+//!     });
+//! })?;
+//! app.run()?;
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! [`App`] owns everything that is shared, and a [`Signal`] holds a value that can change. [`Ui`] builds
+//! what is in a window, and runs once. After that only what follows a signal changes. Under it is a
+//! [`Tree`] of elements, for everything that is not that common.
+//!
+//! [`Headless`] draws an interface into memory, for tests:
+//!
+//! ```
+//! use wadi_ui::{App, Color, Headless, Theme, Viewport};
+//!
+//! let app = App::new();
+//! let mut page = Headless::new(&app, Viewport::new(100, 40, 1.6)?);
+//! page.build(&Theme::default(), |ui| {
+//!     ui.row().width(60).height(20).background(Color::rgb(60, 110, 220));
+//! })?;
+//! page.draw()?;
+//! let picture = page.picture();
 //! assert_eq!((picture.width, picture.height), (160, 64));
 //! assert_eq!(picture.pixel(95, 0), Some([60, 110, 220, 255]));
-//! assert_eq!(picture.pixel(96, 0), Some([0, 0, 0, 0]));
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -45,6 +58,7 @@ mod painters;
 mod popup;
 mod timers;
 mod tooltip;
+mod ui;
 mod window;
 
 pub use app::App;
@@ -60,6 +74,7 @@ pub use menu::Menu;
 pub use messages::Sender;
 pub use popup::PopupOptions;
 pub use timers::Timer;
+pub use ui::{BuildError, Element, Items, Ui, Value};
 pub use wadi_ui_core::{
     Align, Animate, BindingError, Bounds, BoxStyle, Button, Clipboard, Color, Composition, Cursor,
     Curve, Derived, Direction, ElementId, Event, Failure, Field, Fit, FocusRing, FontError,

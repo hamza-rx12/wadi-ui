@@ -48,6 +48,34 @@ pub struct Look {
     pub motion: Motion,
 }
 
+/// The colours as functions, for [`Element`](crate::Element): `label.color(Look::accent)`.
+impl Look {
+    /// See the field [`accent`](Self::accent).
+    pub fn accent(&self) -> Color {
+        self.accent
+    }
+
+    /// See the field [`on_accent`](Self::on_accent).
+    pub fn on_accent(&self) -> Color {
+        self.on_accent
+    }
+
+    /// See the field [`track`](Self::track).
+    pub fn track(&self) -> Color {
+        self.track
+    }
+
+    /// See the field [`surface`](Self::surface).
+    pub fn surface(&self) -> Color {
+        self.surface
+    }
+
+    /// See the field [`on_surface`](Self::on_surface).
+    pub fn on_surface(&self) -> Color {
+        self.on_surface
+    }
+}
+
 impl Default for Look {
     fn default() -> Self {
         Self::light()
@@ -158,6 +186,7 @@ impl Theme {
     }
 
     /// Gives an element a value from the look, and keeps it up to date if the look can change.
+    #[track_caller]
     pub fn bind<T: 'static>(
         &self,
         tree: &mut Tree,

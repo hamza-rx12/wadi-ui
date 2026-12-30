@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use wadi_ui_core::{Derived, Signal};
 
-use crate::App;
+use crate::{App, Look, Theme};
 
 /// So long the first window waits for an answer. It would show the wrong colours for a moment
 /// otherwise. Later answers count too.
@@ -44,14 +44,10 @@ impl App {
     /// a second. An application that does not call this has no connection to D-Bus.
     ///
     /// ```no_run
-    /// use wadi_ui::{App, ColorScheme, Look, Theme};
+    /// use wadi_ui::{App, ColorScheme};
     ///
     /// let app = App::new();
-    /// let look = app.color_scheme().map(|scheme| match scheme {
-    ///     ColorScheme::Light => Look::light(),
-    ///     ColorScheme::Dark => Look::dark(),
-    /// });
-    /// let theme = Theme::following(app.derived(look));
+    /// let is_dark = app.color_scheme().map(|scheme| *scheme == ColorScheme::Dark);
     /// ```
     pub fn color_scheme(&self) -> Derived<ColorScheme> {
         let known = self.events().color_scheme.get().cloned();
@@ -84,6 +80,17 @@ impl App {
             let scheme = scheme.clone();
             self.watch(socket, move |socket| bus.read(socket, &scheme));
         }
+    }
+}
+
+impl Theme {
+    /// Looks light or dark, as the desktop prefers, see [`App::color_scheme`].
+    pub fn light_or_dark(app: &App, light: Look, dark: Look) -> Self {
+        let look = app.color_scheme().map(move |scheme| match scheme {
+            ColorScheme::Light => light.clone(),
+            ColorScheme::Dark => dark.clone(),
+        });
+        Self::following(app.derived(look))
     }
 }
 

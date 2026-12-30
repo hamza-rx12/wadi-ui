@@ -59,5 +59,9 @@ harness = false
 name = "typing"
 harness = false
 
+[[bench]]
+name = "build"
+harness = false
+
 [lints]
 workspace = true
