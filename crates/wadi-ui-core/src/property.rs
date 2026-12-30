@@ -37,11 +37,13 @@ pub(crate) struct Definition<T> {
 }
 
 enum Field<T> {
-    Box(fn(&mut BoxStyle) -> &mut T),
-    Text(fn(&mut TextStyle) -> &mut T),
+    Box(fn(&mut BoxStyle) -> &mut T, Differs<T>),
+    Text(fn(&mut TextStyle) -> &mut T, Differs<T>),
     Content(fn(&T) -> &str),
     Set(fn(&mut Tree, ElementId, T) -> Result<(), TreeError>),
 }
+
+type Differs<T> = fn(&T, &T) -> bool;
 
 /// Makes a [`Property`] of every line, and a comparison of every group. A field that is in a
 /// style but not in its group does not compile.
@@ -57,7 +59,7 @@ macro_rules! table {
                     pub const $name: Self = Self(&Definition {
                         name: stringify!($name),
                         affects: Affects::$affects,
-                        field: Field::$kind(|style| &mut style.$field),
+                        field: Field::$kind(|style| &mut style.$field, |old, new| old != new),
                     });
                 }
             )*
@@ -199,8 +201,8 @@ impl<T> Definition<T> {
 
     fn value<'a>(&self, styles: &'a mut Styles) -> Option<&'a mut T> {
         match self.field {
-            Field::Box(field) => Some(field(&mut styles.own)),
-            Field::Text(field) => styles.text.as_mut().map(field),
+            Field::Box(field, _) => Some(field(&mut styles.own)),
+            Field::Text(field, _) => styles.text.as_mut().map(field),
             Field::Content(_) | Field::Set(_) => None,
         }
     }
@@ -261,15 +263,40 @@ impl Tree {
         value: T,
     ) -> Result<(), TreeError> {
         match property.0.field {
-            Field::Box(field) => {
+            Field::Box(field, _) if self.element(element)?.has_tracks() => {
                 let mut style = *self.style(element)?;
                 *field(&mut style) = value;
                 self.set_style(element, style)
             }
-            Field::Text(field) => {
+            // Bindings do this all the time, so it touches nothing but the one value.
+            Field::Box(field, differs) => {
+                let style = &mut self.element_mut(element)?.style;
+                let old = std::mem::replace(field(style), value);
+                if let Err(error) = style.check() {
+                    *field(style) = old;
+                    return Err(error);
+                }
+                if differs(&old, field(style)) {
+                    self.mark(element, property.0.affects);
+                }
+                Ok(())
+            }
+            Field::Text(field, _) if self.element(element)?.has_tracks() => {
                 let mut style = self.text_style(element)?.clone();
                 *field(&mut style) = value;
                 self.set_text_style(element, style)
+            }
+            Field::Text(field, differs) => {
+                let style = &mut self.label_mut(element)?.style;
+                let old = std::mem::replace(field(style), value);
+                if let Err(error) = style.check() {
+                    *field(style) = old;
+                    return Err(error);
+                }
+                if differs(&old, field(style)) {
+                    self.mark(element, property.0.affects);
+                }
+                Ok(())
             }
             Field::Content(text) => self.set_text(element, text(&value)),
             Field::Set(set) => set(self, element, value),

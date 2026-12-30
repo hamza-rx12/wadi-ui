@@ -554,7 +554,7 @@ impl Tree {
         label.ok_or(TreeError::NotALabel)
     }
 
-    fn label_mut(&mut self, id: ElementId) -> Result<&mut Label, TreeError> {
+    pub(crate) fn label_mut(&mut self, id: ElementId) -> Result<&mut Label, TreeError> {
         let label = self.element_mut(id)?.label.as_deref_mut();
         label.ok_or(TreeError::NotALabel)
     }
