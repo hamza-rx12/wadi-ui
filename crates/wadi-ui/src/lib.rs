@@ -30,6 +30,8 @@
 #![forbid(unsafe_code)]
 
 mod app;
+#[cfg(feature = "desktop")]
+mod desktop;
 mod elements;
 mod events;
 #[cfg(feature = "gpu")]
@@ -45,6 +47,8 @@ mod tooltip;
 mod window;
 
 pub use app::App;
+#[cfg(feature = "desktop")]
+pub use desktop::ColorScheme;
 pub use elements::Look;
 pub use events::WindowError;
 #[cfg(feature = "gpu")]

@@ -79,6 +79,9 @@ pub(crate) struct Events {
     waker: OnceCell<Arc<Waker>>,
     /// Kept up to date once somebody asked for it.
     pub(crate) monitors: OnceCell<Signal<Vec<Monitor>>>,
+    /// The same for what the desktop prefers.
+    #[cfg(feature = "desktop")]
+    pub(crate) color_scheme: OnceCell<Signal<crate::ColorScheme>>,
     /// What waited for windows that are closed now.
     pub(crate) closed: RefCell<VecDeque<Box<dyn FnOnce()>>>,
     pub(crate) on_error: RefCell<Option<OnError>>,
@@ -114,6 +117,8 @@ impl Events {
             watches: RefCell::new(Vec::new()),
             waker: OnceCell::new(),
             monitors: OnceCell::new(),
+            #[cfg(feature = "desktop")]
+            color_scheme: OnceCell::new(),
             closed: RefCell::new(VecDeque::new()),
             on_error: RefCell::new(None),
             wakeups: Cell::new(0),

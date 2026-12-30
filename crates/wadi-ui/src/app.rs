@@ -236,7 +236,7 @@ impl App {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn events(&self) -> &Events {
         &self.events
     }

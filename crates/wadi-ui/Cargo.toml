@@ -15,8 +15,12 @@ jpeg-decoder.workspace = true
 resvg.workspace = true
 
 [features]
+default = ["desktop"]
 # Draws pictures that keep moving on the GPU, with Vulkan.
 gpu = ["wadi-ui-render/gpu"]
+# Lets an application ask whether the desktop prefers light or dark. It needs no other crate, and
+# costs nothing until somebody asks.
+desktop = []
 
 [dev-dependencies]
 wayland-client.workspace = true
