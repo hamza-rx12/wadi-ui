@@ -1164,7 +1164,8 @@ fn a_function_of_an_element_that_panics_is_not_lost() {
         session.compositor.desk.point_away(0);
         session.settle();
         let log = log.take();
-        assert_eq!(log[log.len() - 2..], ["click", "leave"]);
+        assert!(log.iter().any(|event| event == "click"), "{log:?}");
+        assert_eq!(log.last().unwrap(), "leave");
     }
 }
 

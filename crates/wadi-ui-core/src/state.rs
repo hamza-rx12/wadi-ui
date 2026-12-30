@@ -718,6 +718,19 @@ impl<T> Derived<T> {
     }
 }
 
+/// The same value, but only to read. It costs nothing.
+impl<T> From<&Signal<T>> for Derived<T> {
+    fn from(signal: &Signal<T>) -> Self {
+        Self(Rc::clone(&signal.0))
+    }
+}
+
+impl<T> From<&Derived<T>> for Derived<T> {
+    fn from(derived: &Derived<T>) -> Self {
+        derived.clone()
+    }
+}
+
 impl<T> Clone for Derived<T> {
     fn clone(&self) -> Self {
         Self(Rc::clone(&self.0))

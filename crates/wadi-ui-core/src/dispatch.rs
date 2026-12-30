@@ -473,8 +473,11 @@ impl View {
             self.tree.attend(|attention| attention.pressed = None);
             let is_over = |id: &ElementId| self.tree.attention.hovered.contains(id);
             if let Some(pressed) = pressed.filter(is_over) {
-                let path = self.tree.ancestors(pressed).collect();
-                self.send_enabled(Event::Click, path);
+                let path: Vec<_> = self.tree.ancestors(pressed).collect();
+                self.send_enabled(Event::Click, path.clone());
+                if self.dispatch.clicks.is_multiple_of(2) {
+                    self.send_enabled(Event::DoubleClick, path);
+                }
             }
         }
         if is_last {

@@ -223,6 +223,8 @@ pub enum Event {
     /// The element was used: by pressing and releasing the primary button on it, or by Enter or
     /// the space bar while it has the focus.
     Click,
+    /// The second of two quick clicks at one place. It comes after its [`Event::Click`].
+    DoubleClick,
     /// A wheel turned, or fingers moved on a touchpad.
     Scroll(Scroll, Pointer),
     /// A key went down while the element has the focus. If nothing has it, this goes to the root.
