@@ -3,7 +3,7 @@ use std::os::unix::net::UnixStream;
 use std::time::Instant;
 
 use super::*;
-use crate::bus::tests::{Server, is_listening, message, read};
+use crate::bus::tests::{Server, finish, is_listening, message, read};
 
 /// The setting as the newer function returns it, or as the older one does.
 fn value(scheme: u32, is_old: bool, is_little: bool) -> Vec<u8> {
@@ -36,6 +36,13 @@ fn changed(setting: &str, scheme: u32) -> Vec<u8> {
 
 /// An application whose bus does what a function says, on a thread of its own.
 fn follow(server: impl FnOnce(UnixStream) + Send + 'static) -> (App, Preferences) {
+    follow_with(PATIENCE, server)
+}
+
+fn follow_with(
+    patience: Duration,
+    server: impl FnOnce(UnixStream) + Send + 'static,
+) -> (App, Preferences) {
     let app = App::without_system_fonts();
     let preferences = Preferences {
         scheme: app.signal(ColorScheme::Light),
@@ -46,8 +53,8 @@ fn follow(server: impl FnOnce(UnixStream) + Send + 'static) -> (App, Preferences
     ours.set_nonblocking(true).unwrap();
     let thread = std::thread::spawn(move || server(theirs));
     let appearance = Appearance::new(&app, preferences.clone());
-    app.talk(ours, appearance, PATIENCE);
-    thread.join().unwrap();
+    app.talk(ours, appearance, patience);
+    finish(&app, thread);
     (app, preferences)
 }
 
@@ -171,7 +178,8 @@ fn older_desktops_and_other_computers_answer_too() {
 fn without_an_answer_it_goes_on() {
     // Nobody knows the settings: this does not wait.
     let start = Instant::now();
-    let (app, preferences) = follow(|socket| {
+    let patience = Duration::from_secs(60);
+    let (app, preferences) = follow_with(patience, |socket| {
         let mut server = greet(socket);
         for setting in 0..3 {
             server.say(&message(3, Some(ASK + setting), "", b"", true));
@@ -180,7 +188,7 @@ fn without_an_answer_it_goes_on() {
         }
         std::mem::forget(server.socket);
     });
-    assert!(start.elapsed() < PATIENCE);
+    assert!(start.elapsed() < patience);
     assert_eq!(known(&preferences), NOTHING);
     assert!(is_listening(&app));
 

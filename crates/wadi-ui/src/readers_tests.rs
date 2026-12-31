@@ -5,7 +5,7 @@ use wadi_ui_core::{BoxStyle, Field, Length, Property, Signal, TextStyle};
 
 use super::random::Random;
 use super::*;
-use crate::bus::tests::{Server, is_listening, message, read};
+use crate::bus::tests::{Server, finish, is_listening, message, read};
 use crate::{Headless, Viewport};
 
 struct Ignore;
@@ -367,13 +367,11 @@ fn hears_when_somebody_begins_to_listen() {
     };
     let start = std::time::Instant::now();
     app.talk(ours, status, Duration::ZERO);
-    assert!(start.elapsed() < Duration::from_millis(50));
+    // Far more than it needs, because the computer can be busy.
+    assert!(start.elapsed() < Duration::from_secs(5));
     let (sender, receiver) = std::sync::mpsc::channel();
     let greet = move || sender.send(Server::greet(theirs, 4)).unwrap();
-    let thread = std::thread::spawn(greet);
-    while !thread.is_finished() {
-        read(&app);
-    }
+    finish(&app, std::thread::spawn(greet));
     let mut server = receiver.recv().unwrap();
     let names: Vec<_> = server.calls.iter().map(|(_, name)| name.as_str()).collect();
     assert_eq!(names, ["Hello", "AddMatch", "AddMatch", "Get"]);

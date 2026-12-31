@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 use std::os::unix::net::UnixStream;
 use std::rc::Rc;
+use std::thread::JoinHandle;
 
 use super::*;
 
@@ -92,6 +93,17 @@ pub(crate) fn read(app: &App) {
             app.events().watches.borrow_mut().clear();
         }
     }
+}
+
+/// Goes on until the other side has said everything, and hears it. That can take longer than the patience of
+/// [`App::talk`] on a busy computer, and the other side waits for our words too.
+pub(crate) fn finish(app: &App, other_side: JoinHandle<()>) {
+    while !other_side.is_finished() {
+        read(app);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    other_side.join().unwrap();
+    read(app);
 }
 
 pub(crate) fn is_listening(app: &App) -> bool {
